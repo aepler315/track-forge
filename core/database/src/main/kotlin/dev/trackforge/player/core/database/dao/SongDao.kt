@@ -32,6 +32,9 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE missing = 1 ORDER BY fileName")
     fun observeMissing(): Flow<List<Song>>
 
+    @Query("SELECT * FROM songs WHERE missing = 0")
+    suspend fun getAllActive(): List<Song>
+
     @Upsert
     suspend fun upsert(song: Song): Long
 

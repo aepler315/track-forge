@@ -1,8 +1,10 @@
 package dev.trackforge.player.core.data.search
 
+import dev.trackforge.player.core.common.damerauLevenshtein
 import dev.trackforge.player.core.data.excludedFolderIds
 import dev.trackforge.player.core.database.dao.FolderDao
 import dev.trackforge.player.core.database.dao.SearchDao
+import dev.trackforge.player.core.database.dao.SongDao
 import dev.trackforge.player.core.model.FolderFlag
 import dev.trackforge.player.core.model.Song
 import java.text.Normalizer
@@ -12,6 +14,7 @@ import javax.inject.Singleton
 @Singleton
 class DefaultSearchRepository @Inject constructor(
     private val searchDao: SearchDao,
+    private val songDao: SongDao,
     private val folderDao: FolderDao,
 ) : SearchRepository {
 
@@ -20,16 +23,31 @@ class DefaultSearchRepository @Inject constructor(
         val tokens = folded.split(Regex("""\s+""")).map { it.filter(Char::isLetterOrDigit) }.filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return emptyList()
 
+        val excludedFolderIds = excludedFolderIds(folderDao.getAll(), FolderFlag.EXCL_SEARCH)
+
         // OR-of-prefix-tokens: AND semantics would drop items matching only some query words,
         // but §7's golden test expects those to rank *below* strong matches, not vanish.
         val candidates = searchDao.searchSongCandidates(tokens.joinToString(" OR ") { "$it*" })
-        val excludedFolderIds = excludedFolderIds(folderDao.getAll(), FolderFlag.EXCL_SEARCH)
-
-        return candidates
             .filterNot { it.folderId in excludedFolderIds }
+
+        val strict = candidates
             .map { song -> song to tier(song, folded) }
             .sortedWith(compareBy({ it.second }, { fold(it.first.title ?: it.first.fileName) }))
             .map { it.first }
+
+        // The FTS prefix index can miss a query entirely when a typo lands early in a word (e.g.
+        // a transposed first letter breaks every remaining prefix match), so a thin strict result
+        // falls back to a full scan scored by edit distance instead of assuming there's nothing close.
+        if (strict.size >= FUZZY_FALLBACK_THRESHOLD) return strict
+
+        val strictIds = strict.mapTo(HashSet()) { it.id }
+        val fuzzy = songDao.getAllActive()
+            .filterNot { it.id in strictIds || it.folderId in excludedFolderIds }
+            .mapNotNull { song -> fuzzyScore(song, tokens)?.let { score -> song to score } }
+            .sortedWith(compareBy({ it.second }, { fold(it.first.title ?: it.first.fileName) }))
+            .map { it.first }
+
+        return strict + fuzzy
     }
 
     /**
@@ -58,6 +76,47 @@ class DefaultSearchRepository @Inject constructor(
         }
     }
 
+    /**
+     * Tier 10 (fuzzy fallback, below every strict tier): a song qualifies only if *every* query
+     * token is close to some whole word in one of its searchable fields — this fills in near-exact
+     * matches the index missed, it does not relax the OR-partial semantics already covered by tier
+     * 9. Tokens under 5 characters skip fuzzy matching and require an exact/prefix word match
+     * instead, since an edit-distance-1 net over a 2-4 letter token catches almost everything.
+     * Returns the summed best-per-token distance (for ranking within the tier), or null if any
+     * token has no qualifying word.
+     */
+    private fun fuzzyScore(song: Song, tokens: List<String>): Int? {
+        val words = searchableWords(song)
+        var total = 0
+        for (token in tokens) {
+            val threshold = fuzzyThreshold(token.length)
+            val best = words.minOfOrNull { word ->
+                if (threshold == 0) {
+                    if (word == token || word.startsWith(token)) 0 else Int.MAX_VALUE
+                } else {
+                    val distance = damerauLevenshtein(word, token)
+                    if (distance <= threshold) distance else Int.MAX_VALUE
+                }
+            } ?: Int.MAX_VALUE
+            if (best == Int.MAX_VALUE) return null
+            total += best
+        }
+        return total
+    }
+
+    private fun fuzzyThreshold(termLength: Int): Int = when {
+        termLength >= 9 -> 2
+        termLength >= 5 -> 1
+        else -> 0
+    }
+
+    private fun searchableWords(song: Song): List<String> {
+        val fields = listOf(song.title, song.artist, song.albumArtist, song.album, song.fileName)
+        return fields.filterNotNull()
+            .flatMap { fold(it).split(Regex("""[^\p{L}\p{N}]+""")) }
+            .filter { it.isNotEmpty() }
+    }
+
     private fun containsWholeWords(haystack: String, needle: String): Boolean {
         if (needle.isEmpty() || haystack.isEmpty()) return false
         val pattern = Regex("""(?<![\p{L}\p{N}])${Regex.escape(needle)}(?![\p{L}\p{N}])""")
@@ -68,5 +127,9 @@ class DefaultSearchRepository @Inject constructor(
     private fun fold(s: String): String {
         val decomposed = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
         return decomposed.filterNot { Character.getType(it) == Character.NON_SPACING_MARK.toInt() }
+    }
+
+    private companion object {
+        const val FUZZY_FALLBACK_THRESHOLD = 10
     }
 }

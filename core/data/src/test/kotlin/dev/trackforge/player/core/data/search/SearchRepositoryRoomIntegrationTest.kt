@@ -33,7 +33,7 @@ class SearchRepositoryRoomIntegrationTest {
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        repository = DefaultSearchRepository(db.searchDao(), db.folderDao())
+        repository = DefaultSearchRepository(db.searchDao(), db.songDao(), db.folderDao())
         folderId = runBlocking { db.folderDao().upsert(Folder(rootId = 1, relPath = "")) }
     }
 
@@ -138,5 +138,39 @@ class SearchRepositoryRoomIntegrationTest {
         val results = repository.searchSongs("The Black")
 
         assertThat(results.map { it.title }).containsExactly("The Black")
+    }
+
+    @Test
+    fun `fuzzy fallback matches a typo the FTS prefix index misses when strict results are sparse`() = runBlocking<Unit> {
+        // A substituted letter (d -> f) breaks every remaining prefix match in "wonderwall",
+        // so the strict FTS pass returns nothing at all; the fallback should still find it.
+        insertSong("Wonderwall", artist = "Oasis")
+        insertSong("Champagne Supernova", artist = "Oasis")
+
+        val results = repository.searchSongs("Wonferwall")
+
+        assertThat(results.map { it.title }).containsExactly("Wonderwall")
+    }
+
+    @Test
+    fun `fuzzy fallback requires every query token to be close, not just one`() = runBlocking {
+        insertSong("Wonderwall", artist = "Oasis")
+
+        // "wonferwall" is edit-distance 1 from "wonderwall", but "zzz" is close to nothing —
+        // the fallback is an AND across tokens, not a partial-match relaxation.
+        val results = repository.searchSongs("Wonferwall zzz")
+
+        assertThat(results).isEmpty()
+    }
+
+    @Test
+    fun `fuzzy fallback rejects short tokens that only fuzzy-resemble a word`() = runBlocking {
+        insertSong("The Black")
+
+        // "teh" is a classic transposition typo of "the", but tokens under 5 characters require
+        // an exact or prefix word match instead of edit distance — too short to be meaningful.
+        val results = repository.searchSongs("teh")
+
+        assertThat(results).isEmpty()
     }
 }
