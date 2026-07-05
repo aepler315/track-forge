@@ -35,12 +35,14 @@ android {
     ndkVersion = "28.2.13676358"
 
     buildFeatures {
-        // Publish libtrackforge_engine headers/.so to consumers (:app).
+        // prefab: consume the Oboe AAR's prefab package (find_package(oboe)).
         prefab = true
+        // prefabPublishing: publish libtrackforge_engine headers/.so to consumers (:app).
+        prefabPublishing = true
     }
 
     // Registers libtrackforge_engine as a prefab-published library (§B.1).
-    prefabPublishing {
+    prefab {
         create("trackforge_engine") {
             headers = "src/main/cpp/engine"
         }
