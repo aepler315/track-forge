@@ -1,0 +1,41 @@
+pluginManagement {
+    repositories {
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    @Suppress("UnstableApiUsage")
+    repositories {
+        google()
+        mavenCentral()
+        maven { url = uri("https://jitpack.io") }
+    }
+}
+
+rootProject.name = "TrackForge"
+
+include(":app")
+
+include(":core:common")
+include(":core:model")
+include(":core:database")
+include(":core:data")
+include(":core:ui")
+include(":core:settings")
+
+include(":engine:audio")
+
+include(":feature:folders")
+include(":feature:songs")
+include(":feature:queue")
+include(":feature:nowplaying")
+include(":feature:settings")

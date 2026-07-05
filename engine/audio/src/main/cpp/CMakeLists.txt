@@ -1,0 +1,81 @@
+# TrackForge native audio engine — top-level CMake entry (§B.2).
+#
+# §2 LGPL invariant: each third-party lib builds as its OWN shared library
+# (libffmpeg.so, libtaglib.so, libsoxr.so, libsignalsmith_stretch.so).
+# Oboe (Apache-2.0) is statically linked into libtrackforge_engine.so.
+#
+# Each third_party subdirectory is guarded by EXISTS so the project configures
+# and builds the engine shell even before the vendored sources are fetched
+# (see third_party/*/README.md for the pinned versions + fetch commands).
+# When the source is present, behavior matches the plan's unconditional
+# add_subdirectory. The guards exist solely to keep incremental development
+# and the CI scaffold-verification green without ~hundreds of MB of source.
+
+cmake_minimum_required(VERSION 3.22.1)
+project(trackforge_audio LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Oboe from the AAR prefab (com.google.oboe:oboe).
+find_package(oboe REQUIRED CONFIG)
+
+# --- Third-party LGPL libs (each its own SHARED .so) -----------------------
+set(TF_THIRD_PARTY_LIBS "")
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ffmpeg/CMakeLists.txt")
+    add_subdirectory(third_party/ffmpeg)
+    list(APPEND TF_THIRD_PARTY_LIBS ffmpeg)
+else()
+    message(STATUS "trackforge: third_party/ffmpeg not vendored yet — building without libffmpeg.so. See third_party/ffmpeg/README.md.")
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/taglib/CMakeLists.txt")
+    add_subdirectory(third_party/taglib)
+    list(APPEND TF_THIRD_PARTY_LIBS taglib)
+else()
+    message(STATUS "trackforge: third_party/taglib not vendored yet — building without libtaglib.so. See third_party/taglib/README.md.")
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/soxr/CMakeLists.txt")
+    add_subdirectory(third_party/soxr)
+    list(APPEND TF_THIRD_PARTY_LIBS soxr)
+else()
+    message(STATUS "trackforge: third_party/soxr not vendored yet — building without libsoxr.so. See third_party/soxr/README.md.")
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/signalsmith-stretch/CMakeLists.txt")
+    add_subdirectory(third_party/signalsmith-stretch)
+    list(APPEND TF_THIRD_PARTY_LIBS signalsmith_stretch)
+else()
+    message(STATUS "trackforge: third_party/signalsmith-stretch not vendored yet — building without libsignalsmith_stretch.so. See third_party/signalsmith-stretch/README.md.")
+endif()
+
+# --- googletest (test-only) ------------------------------------------------
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/googletest/CMakeLists.txt")
+    enable_testing()
+    add_subdirectory(third_party/googletest)
+endif()
+
+# --- Engine sources --------------------------------------------------------
+file(GLOB_RECURSE ENGINE_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/engine/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/jni/*.cpp"
+)
+
+add_library(trackforge_engine SHARED ${ENGINE_SOURCES})
+
+target_include_directories(trackforge_engine PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/jni"
+)
+
+# Oboe is statically linked (Apache-2.0, allowed by §2). The LGPL libs are
+# linked as their own .so dependencies — never collapsed.
+target_link_libraries(trackforge_engine
+    PRIVATE
+        ${TF_THIRD_PARTY_LIBS}
+        oboe::oboe
+        log
+        android
+)
