@@ -9,6 +9,7 @@ import dev.trackforge.player.core.database.dao.PlaylistDao
 import dev.trackforge.player.core.database.dao.PlaylistItemDao
 import dev.trackforge.player.core.database.dao.QueueDao
 import dev.trackforge.player.core.database.dao.RootDao
+import dev.trackforge.player.core.database.dao.SearchDao
 import dev.trackforge.player.core.database.dao.SettingsDao
 import dev.trackforge.player.core.database.dao.SongDao
 import dev.trackforge.player.core.database.dao.StemDao
@@ -42,6 +43,7 @@ import dev.trackforge.player.core.model.Variant
         PlaybackState::class,
         Playlist::class,
         PlaylistItem::class,
+        SongFts::class,
     ],
     version = 1,
     // No exported schema history yet — first-cut M1 schema, not shipped. Turn on once migrations matter.
@@ -61,4 +63,5 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun playbackStateDao(): PlaybackStateDao
     abstract fun playlistDao(): PlaylistDao
     abstract fun playlistItemDao(): PlaylistItemDao
+    abstract fun searchDao(): SearchDao
 }

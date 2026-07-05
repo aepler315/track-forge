@@ -17,6 +17,9 @@ interface FolderDao {
     @Query("SELECT * FROM folders WHERE rootId = :rootId AND relPath = :relPath LIMIT 1")
     suspend fun findByRelPath(rootId: Long, relPath: String): Folder?
 
+    @Query("SELECT * FROM folders")
+    suspend fun getAll(): List<Folder>
+
     @Upsert
     suspend fun upsert(folder: Folder): Long
 }

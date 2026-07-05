@@ -105,6 +105,50 @@ class FolderScannerRoomIntegrationTest {
     }
 
     @Test
+    fun `a vanished file is marked missing on rescan and resurrected when it returns`() = runBlocking {
+        db.rootDao().upsert(mainRoot)
+        fun scannerFor(currentTree: Map<String, List<FileTreeEntry>>) = FolderScanner(
+            fileTreeSource = FakeFileTreeSource(currentTree),
+            tagExtractor = NullTagExtractor(),
+            rootDao = db.rootDao(),
+            folderDao = db.folderDao(),
+            songDao = db.songDao(),
+            variantDao = db.variantDao(),
+            stemSetDao = db.stemSetDao(),
+            stemDao = db.stemDao(),
+            stemRegistryDao = db.stemRegistryDao(),
+            settingsRepository = DefaultSettingsRepository(db.settingsDao()),
+        )
+        val fullTree = mapOf(
+            "main" to listOf(dir("main/Artist", "Artist")),
+            "main/Artist" to listOf(
+                file("main/Artist/Keeper.flac", "Keeper.flac"),
+                file("main/Artist/Goner.flac", "Goner.flac"),
+            ),
+        )
+        val treeWithoutGoner = mapOf(
+            "main" to listOf(dir("main/Artist", "Artist")),
+            "main/Artist" to listOf(file("main/Artist/Keeper.flac", "Keeper.flac")),
+        )
+
+        scannerFor(fullTree).scanAll()
+        assertThat(db.songDao().observeAll().first()).hasSize(2)
+
+        // File disappears: row is flagged missing (kept for history), and browse no longer shows it.
+        scannerFor(treeWithoutGoner).scanAll()
+        val afterVanish = db.songDao().observeAll().first()
+        assertThat(afterVanish.map { it.fileName }).containsExactly("Keeper.flac")
+        val gonerId = db.songDao().findByDocUri("main/Artist/Goner.flac")!!.id
+        assertThat(db.songDao().getById(gonerId)!!.missing).isTrue()
+
+        // File returns: same row resurrects rather than duplicating.
+        scannerFor(fullTree).scanAll()
+        val afterReturn = db.songDao().observeAll().first()
+        assertThat(afterReturn.map { it.fileName }).containsExactly("Keeper.flac", "Goner.flac")
+        assertThat(db.songDao().getById(gonerId)!!.missing).isFalse()
+    }
+
+    @Test
     fun `scanAll reads the instrumental suffix from settings, not a hardcoded default`() = runBlocking {
         val customTree = mapOf(
             "main" to listOf(file("main/Song.flac", "Song.flac")),

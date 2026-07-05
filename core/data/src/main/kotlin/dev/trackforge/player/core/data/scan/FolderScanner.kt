@@ -136,6 +136,7 @@ class FolderScanner @Inject constructor(
 
     private suspend fun scanMainRoot(root: Root, settings: ScanSettings) {
         val nodes = fileTreeSource.walk(root.treeUri)
+        val persistedDocUris = mutableSetOf<String>()
 
         // §19.1: a folder (or any ancestor) carrying a ".nomedia" marker is excluded, recursively.
         val excludedDirs = if (settings.respectNoMedia) {
@@ -200,6 +201,16 @@ class FolderScanner @Inject constructor(
                 missing = false,
             )
             songDao.upsert(song)
+            persistedDocUris += node.docUri
+        }
+
+        // Reconciliation (§5 "missing files" health bucket): anything under this root that this
+        // walk didn't persist has vanished (or is newly filtered out). Rows are kept and flagged,
+        // never deleted — stats/history reference them, and Library Health offers Locate/Ignore.
+        val vanished = songDao.getByRoot(root.id).filter { !it.missing && it.docUri !in persistedDocUris }
+        if (vanished.isNotEmpty()) {
+            Timber.i("Marking %d songs missing under root %d", vanished.size, root.id)
+            songDao.markMissing(vanished.map { it.id })
         }
     }
 

@@ -12,6 +12,8 @@ import dev.trackforge.player.core.data.scan.FileTreeSource
 import dev.trackforge.player.core.data.scan.MediaMetadataRetrieverTagExtractor
 import dev.trackforge.player.core.data.scan.SafFileTreeSource
 import dev.trackforge.player.core.data.scan.TagExtractor
+import dev.trackforge.player.core.data.search.DefaultSearchRepository
+import dev.trackforge.player.core.data.search.SearchRepository
 import javax.inject.Singleton
 
 @Module
@@ -26,6 +28,9 @@ abstract class DataModule {
 
     @Binds
     abstract fun bindPlaylistRepository(impl: DefaultPlaylistRepository): PlaylistRepository
+
+    @Binds
+    abstract fun bindSearchRepository(impl: DefaultSearchRepository): SearchRepository
 
     @Binds
     abstract fun bindFileTreeSource(impl: SafFileTreeSource): FileTreeSource

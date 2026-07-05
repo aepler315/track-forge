@@ -15,6 +15,7 @@ import dev.trackforge.player.core.database.dao.PlaylistDao
 import dev.trackforge.player.core.database.dao.PlaylistItemDao
 import dev.trackforge.player.core.database.dao.QueueDao
 import dev.trackforge.player.core.database.dao.RootDao
+import dev.trackforge.player.core.database.dao.SearchDao
 import dev.trackforge.player.core.database.dao.SettingsDao
 import dev.trackforge.player.core.database.dao.SongDao
 import dev.trackforge.player.core.database.dao.StemDao
@@ -85,4 +86,7 @@ object DatabaseModule {
 
     @Provides
     fun providePlaylistItemDao(database: AppDatabase): PlaylistItemDao = database.playlistItemDao()
+
+    @Provides
+    fun provideSearchDao(database: AppDatabase): SearchDao = database.searchDao()
 }

@@ -26,6 +26,9 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE docUri = :docUri LIMIT 1")
     suspend fun findByDocUri(docUri: String): Song?
 
+    @Query("SELECT songs.* FROM songs JOIN folders ON songs.folderId = folders.id WHERE folders.rootId = :rootId")
+    suspend fun getByRoot(rootId: Long): List<Song>
+
     @Upsert
     suspend fun upsert(song: Song): Long
 
