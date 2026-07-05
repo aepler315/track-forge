@@ -119,6 +119,7 @@ class FolderScannerTest {
             stemSetDao = stemSetDao,
             stemDao = stemDao,
             stemRegistryDao = stemRegistryDao,
+            settingsRepository = fakeSettingsRepository(),
         )
 
         scanner.scanAll()

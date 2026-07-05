@@ -11,6 +11,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.trackforge.player.core.database.dao.FolderDao
 import dev.trackforge.player.core.database.dao.RootDao
+import dev.trackforge.player.core.database.dao.SettingsDao
 import dev.trackforge.player.core.database.dao.SongDao
 import dev.trackforge.player.core.database.dao.StemDao
 import dev.trackforge.player.core.database.dao.StemRegistryDao
@@ -65,4 +66,7 @@ object DatabaseModule {
 
     @Provides
     fun provideStemRegistryDao(database: AppDatabase): StemRegistryDao = database.stemRegistryDao()
+
+    @Provides
+    fun provideSettingsDao(database: AppDatabase): SettingsDao = database.settingsDao()
 }

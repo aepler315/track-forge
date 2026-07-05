@@ -7,6 +7,7 @@ import dev.trackforge.player.core.database.AppDatabase
 import dev.trackforge.player.core.database.DefaultStemRegistry
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootType
+import dev.trackforge.player.core.settings.DefaultSettingsRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -73,6 +74,7 @@ class FolderScannerRoomIntegrationTest {
             stemSetDao = db.stemSetDao(),
             stemDao = db.stemDao(),
             stemRegistryDao = db.stemRegistryDao(),
+            settingsRepository = DefaultSettingsRepository(db.settingsDao()),
         )
 
         // Registry starts empty in this real DB — exercises FolderScanner's seed-if-empty fallback,
@@ -100,5 +102,37 @@ class FolderScannerRoomIntegrationTest {
         scanner.scanAll()
         assertThat(db.songDao().observeAll().first()).hasSize(1)
         assertThat(db.stemDao().observeByStemSet(stemSet.id).first()).hasSize(2)
+    }
+
+    @Test
+    fun `scanAll reads the instrumental suffix from settings, not a hardcoded default`() = runBlocking {
+        val customTree = mapOf(
+            "main" to listOf(file("main/Song.flac", "Song.flac")),
+            "inst" to listOf(file("inst/Song (Inst Version).flac", "Song (Inst Version).flac")),
+        )
+        db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main"))
+        db.rootDao().upsert(Root(type = RootType.INSTRUMENTAL, treeUri = "inst"))
+
+        val settingsRepository = DefaultSettingsRepository(db.settingsDao())
+        settingsRepository.setInstrumentalSuffixes(listOf(" (Inst Version)"))
+
+        val scanner = FolderScanner(
+            fileTreeSource = FakeFileTreeSource(customTree),
+            tagExtractor = NullTagExtractor(),
+            rootDao = db.rootDao(),
+            folderDao = db.folderDao(),
+            songDao = db.songDao(),
+            variantDao = db.variantDao(),
+            stemSetDao = db.stemSetDao(),
+            stemDao = db.stemDao(),
+            stemRegistryDao = db.stemRegistryDao(),
+            settingsRepository = settingsRepository,
+        )
+
+        scanner.scanAll()
+
+        val song = db.songDao().observeAll().first().single()
+        // Would be zero if the scanner still used VariantMatching.DEFAULT_INSTRUMENTAL_SUFFIXES.
+        assertThat(db.variantDao().observeBySong(song.id).first()).hasSize(1)
     }
 }
