@@ -29,6 +29,8 @@ internal fun fakeSettingsRepository(
     ignorePatterns: List<String> = emptyList(),
     minimumDurationFilterEnabled: Boolean = false,
     minimumDurationSeconds: Int = 0,
+    statsCountThresholdPercent: Int = 50,
+    statsCountThresholdMinutes: Int = 4,
 ): SettingsRepository = object : SettingsRepository {
     override val instrumentalSuffixes = flowOf(instrumentalSuffixes)
     override val stemsSuffixes = flowOf(stemsSuffixes)
@@ -37,6 +39,8 @@ internal fun fakeSettingsRepository(
     override val ignorePatterns = flowOf(ignorePatterns)
     override val minimumDurationFilterEnabled = flowOf(minimumDurationFilterEnabled)
     override val minimumDurationSeconds = flowOf(minimumDurationSeconds)
+    override val statsCountThresholdPercent = flowOf(statsCountThresholdPercent)
+    override val statsCountThresholdMinutes = flowOf(statsCountThresholdMinutes)
 
     override suspend fun setInstrumentalSuffixes(value: List<String>) = Unit
     override suspend fun setStemsSuffixes(value: List<String>) = Unit
@@ -45,4 +49,6 @@ internal fun fakeSettingsRepository(
     override suspend fun setIgnorePatterns(value: List<String>) = Unit
     override suspend fun setMinimumDurationFilterEnabled(value: Boolean) = Unit
     override suspend fun setMinimumDurationSeconds(value: Int) = Unit
+    override suspend fun setStatsCountThresholdPercent(value: Int) = Unit
+    override suspend fun setStatsCountThresholdMinutes(value: Int) = Unit
 }

@@ -1,11 +1,10 @@
 package dev.trackforge.player.core.data.search
 
+import dev.trackforge.player.core.data.excludedFolderIds
 import dev.trackforge.player.core.database.dao.FolderDao
 import dev.trackforge.player.core.database.dao.SearchDao
-import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.FolderFlag
 import dev.trackforge.player.core.model.Song
-import dev.trackforge.player.core.model.hasFlag
 import java.text.Normalizer
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,7 +23,7 @@ class DefaultSearchRepository @Inject constructor(
         // OR-of-prefix-tokens: AND semantics would drop items matching only some query words,
         // but §7's golden test expects those to rank *below* strong matches, not vanish.
         val candidates = searchDao.searchSongCandidates(tokens.joinToString(" OR ") { "$it*" })
-        val excludedFolderIds = excludedFolderIds(folderDao.getAll())
+        val excludedFolderIds = excludedFolderIds(folderDao.getAll(), FolderFlag.EXCL_SEARCH)
 
         return candidates
             .filterNot { it.folderId in excludedFolderIds }
@@ -69,25 +68,5 @@ class DefaultSearchRepository @Inject constructor(
     private fun fold(s: String): String {
         val decomposed = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
         return decomposed.filterNot { Character.getType(it) == Character.NON_SPACING_MARK.toInt() }
-    }
-
-    /**
-     * §7: exclusion is evaluated at query time so flag changes never require a reindex. A folder
-     * is excluded if it carries EXCL_SEARCH itself, or any ancestor carries it with the
-     * recursive bit set.
-     */
-    private fun excludedFolderIds(folders: List<Folder>): Set<Long> {
-        val byId = folders.associateBy { it.id }
-        return folders.filter { folder ->
-            if (folder.flags.hasFlag(FolderFlag.EXCL_SEARCH)) return@filter true
-            var parent = folder.parentId?.let(byId::get)
-            while (parent != null) {
-                if (parent.flags.hasFlag(FolderFlag.EXCL_SEARCH) && parent.flagsRecursive.hasFlag(FolderFlag.EXCL_SEARCH)) {
-                    return@filter true
-                }
-                parent = parent.parentId?.let(byId::get)
-            }
-            false
-        }.map { it.id }.toSet()
     }
 }

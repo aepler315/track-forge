@@ -7,6 +7,7 @@ import dev.trackforge.player.core.model.RepeatMode
 import dev.trackforge.player.core.model.RootType
 import dev.trackforge.player.core.model.ShuffleMode
 import dev.trackforge.player.core.model.TagMaskField
+import dev.trackforge.player.core.model.VariantMode
 import dev.trackforge.player.core.model.VariantStatus
 import dev.trackforge.player.core.model.VariantType
 import kotlinx.serialization.builtins.ListSerializer
@@ -72,4 +73,10 @@ internal class Converters {
 
     @TypeConverter
     fun repeatModeFromString(value: String): RepeatMode = RepeatMode.valueOf(value)
+
+    @TypeConverter
+    fun variantModeToString(value: VariantMode): String = value.name
+
+    @TypeConverter
+    fun variantModeFromString(value: String): VariantMode = VariantMode.valueOf(value)
 }

@@ -36,6 +36,12 @@ class DefaultSettingsRepository @Inject constructor(
     override val minimumDurationSeconds: Flow<Int> =
         intSetting(SettingsKeys.MINIMUM_DURATION_SECONDS, default = 0)
 
+    override val statsCountThresholdPercent: Flow<Int> =
+        intSetting(SettingsKeys.STATS_COUNT_THRESHOLD_PERCENT, default = 50)
+
+    override val statsCountThresholdMinutes: Flow<Int> =
+        intSetting(SettingsKeys.STATS_COUNT_THRESHOLD_MINUTES, default = 4)
+
     override suspend fun setInstrumentalSuffixes(value: List<String>) =
         putStringList(SettingsKeys.INSTRUMENTAL_SUFFIXES, value)
 
@@ -56,6 +62,12 @@ class DefaultSettingsRepository @Inject constructor(
 
     override suspend fun setMinimumDurationSeconds(value: Int) =
         putInt(SettingsKeys.MINIMUM_DURATION_SECONDS, value)
+
+    override suspend fun setStatsCountThresholdPercent(value: Int) =
+        putInt(SettingsKeys.STATS_COUNT_THRESHOLD_PERCENT, value)
+
+    override suspend fun setStatsCountThresholdMinutes(value: Int) =
+        putInt(SettingsKeys.STATS_COUNT_THRESHOLD_MINUTES, value)
 
     private fun stringListSetting(key: String, default: List<String>): Flow<List<String>> =
         settingsDao.observe(key).map { entry ->

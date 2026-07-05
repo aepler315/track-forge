@@ -11,6 +11,8 @@ interface SettingsRepository {
     val ignorePatterns: Flow<List<String>>
     val minimumDurationFilterEnabled: Flow<Boolean>
     val minimumDurationSeconds: Flow<Int>
+    val statsCountThresholdPercent: Flow<Int>
+    val statsCountThresholdMinutes: Flow<Int>
 
     suspend fun setInstrumentalSuffixes(value: List<String>)
     suspend fun setStemsSuffixes(value: List<String>)
@@ -19,4 +21,6 @@ interface SettingsRepository {
     suspend fun setIgnorePatterns(value: List<String>)
     suspend fun setMinimumDurationFilterEnabled(value: Boolean)
     suspend fun setMinimumDurationSeconds(value: Int)
+    suspend fun setStatsCountThresholdPercent(value: Int)
+    suspend fun setStatsCountThresholdMinutes(value: Int)
 }

@@ -9,7 +9,9 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dev.trackforge.player.core.database.dao.DailyStatsDao
 import dev.trackforge.player.core.database.dao.FolderDao
+import dev.trackforge.player.core.database.dao.PlayEventDao
 import dev.trackforge.player.core.database.dao.PlaybackStateDao
 import dev.trackforge.player.core.database.dao.PlaylistDao
 import dev.trackforge.player.core.database.dao.PlaylistItemDao
@@ -89,4 +91,10 @@ object DatabaseModule {
 
     @Provides
     fun provideSearchDao(database: AppDatabase): SearchDao = database.searchDao()
+
+    @Provides
+    fun providePlayEventDao(database: AppDatabase): PlayEventDao = database.playEventDao()
+
+    @Provides
+    fun provideDailyStatsDao(database: AppDatabase): DailyStatsDao = database.dailyStatsDao()
 }
