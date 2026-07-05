@@ -35,6 +35,8 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
+    // Processes @HiltViewModel (SongsViewModel) — the Dagger compiler above does not.
+    ksp(libs.androidx.hilt.compiler)
     implementation(libs.hilt.navigation.compose)
     implementation(libs.timber)
     debugImplementation(libs.compose.ui.tooling)

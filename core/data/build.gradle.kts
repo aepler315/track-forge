@@ -32,6 +32,8 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.hilt.work)
+    // Processes @HiltWorker (ScanWorker) — the Dagger compiler above does not.
+    ksp(libs.androidx.hilt.compiler)
     implementation(libs.timber)
 
     testImplementation(libs.junit.jupiter)

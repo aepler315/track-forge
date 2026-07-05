@@ -63,6 +63,10 @@ work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version
 # Hilt DI
 hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
 hilt-compiler = { group = "com.google.dagger", name = "hilt-android-compiler", version.ref = "hilt" }
+# Separate from the Dagger compiler above — this one processes @HiltViewModel/@HiltWorker
+# specifically. Both are required wherever either annotation is used; Dagger's own compiler
+# does not generate their factory bindings.
+androidx-hilt-compiler = { group = "androidx.hilt", name = "hilt-compiler", version = "1.2.0" }
 hilt-navigation-compose = { group = "androidx.hilt", name = "hilt-navigation-compose", version.ref = "hilt-navigation-compose" }
 hilt-work = { group = "androidx.hilt", name = "hilt-work", version = "1.2.0" }
 
