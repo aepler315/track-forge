@@ -1,0 +1,68 @@
+package dev.trackforge.player.core.database
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import dev.trackforge.player.core.database.dao.FolderDao
+import dev.trackforge.player.core.database.dao.RootDao
+import dev.trackforge.player.core.database.dao.SongDao
+import dev.trackforge.player.core.database.dao.StemDao
+import dev.trackforge.player.core.database.dao.StemRegistryDao
+import dev.trackforge.player.core.database.dao.StemSetDao
+import dev.trackforge.player.core.database.dao.VariantDao
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import javax.inject.Provider
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object DatabaseModule {
+
+    @Provides
+    @Singleton
+    fun provideAppDatabase(
+        @ApplicationContext context: Context,
+        // Deferred Provider so the seeding callback can reach the DAOs of the very database
+        // it's a callback on, without a circular constructor dependency.
+        databaseProvider: Provider<AppDatabase>,
+    ): AppDatabase = Room.databaseBuilder(context, AppDatabase::class.java, "trackforge.db")
+        .addCallback(object : RoomDatabase.Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                super.onCreate(db)
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    databaseProvider.get().stemRegistryDao().upsertAll(DefaultStemRegistry.seed())
+                }
+            }
+        })
+        .build()
+
+    @Provides
+    fun provideRootDao(database: AppDatabase): RootDao = database.rootDao()
+
+    @Provides
+    fun provideFolderDao(database: AppDatabase): FolderDao = database.folderDao()
+
+    @Provides
+    fun provideSongDao(database: AppDatabase): SongDao = database.songDao()
+
+    @Provides
+    fun provideVariantDao(database: AppDatabase): VariantDao = database.variantDao()
+
+    @Provides
+    fun provideStemSetDao(database: AppDatabase): StemSetDao = database.stemSetDao()
+
+    @Provides
+    fun provideStemDao(database: AppDatabase): StemDao = database.stemDao()
+
+    @Provides
+    fun provideStemRegistryDao(database: AppDatabase): StemRegistryDao = database.stemRegistryDao()
+}

@@ -1,0 +1,40 @@
+package dev.trackforge.player.core.database.dao
+
+import androidx.room.Dao
+import androidx.room.Query
+import androidx.room.Upsert
+import dev.trackforge.player.core.model.Song
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface SongDao {
+    @Query("SELECT * FROM songs WHERE missing = 0 ORDER BY title")
+    fun observeAll(): Flow<List<Song>>
+
+    @Query("SELECT * FROM songs WHERE folderId = :folderId AND missing = 0")
+    fun observeByFolder(folderId: Long): Flow<List<Song>>
+
+    @Query("SELECT * FROM songs WHERE id = :id")
+    suspend fun getById(id: Long): Song?
+
+    @Query("SELECT * FROM songs WHERE folderId = :folderId")
+    suspend fun getByFolder(folderId: Long): List<Song>
+
+    @Query("SELECT * FROM songs WHERE normKey = :normKey LIMIT 1")
+    suspend fun findByNormKey(normKey: String): Song?
+
+    @Query("SELECT * FROM songs WHERE docUri = :docUri LIMIT 1")
+    suspend fun findByDocUri(docUri: String): Song?
+
+    @Upsert
+    suspend fun upsert(song: Song): Long
+
+    @Query("UPDATE songs SET missing = 1 WHERE id IN (:ids)")
+    suspend fun markMissing(ids: List<Long>)
+
+    @Query("UPDATE songs SET missing = 0 WHERE id IN (:ids)")
+    suspend fun markPresent(ids: List<Long>)
+
+    @Query("DELETE FROM songs WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+}

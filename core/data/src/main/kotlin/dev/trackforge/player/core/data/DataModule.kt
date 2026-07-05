@@ -1,0 +1,35 @@
+package dev.trackforge.player.core.data
+
+import android.content.Context
+import androidx.work.WorkManager
+import dagger.Binds
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import dev.trackforge.player.core.data.scan.FileTreeSource
+import dev.trackforge.player.core.data.scan.MediaMetadataRetrieverTagExtractor
+import dev.trackforge.player.core.data.scan.SafFileTreeSource
+import dev.trackforge.player.core.data.scan.TagExtractor
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+abstract class DataModule {
+
+    @Binds
+    abstract fun bindLibraryRepository(impl: DefaultLibraryRepository): LibraryRepository
+
+    @Binds
+    abstract fun bindFileTreeSource(impl: SafFileTreeSource): FileTreeSource
+
+    @Binds
+    abstract fun bindTagExtractor(impl: MediaMetadataRetrieverTagExtractor): TagExtractor
+
+    companion object {
+        @Provides
+        @Singleton
+        fun provideWorkManager(@ApplicationContext context: Context): WorkManager = WorkManager.getInstance(context)
+    }
+}

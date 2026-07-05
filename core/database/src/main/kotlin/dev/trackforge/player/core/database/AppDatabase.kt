@@ -1,0 +1,44 @@
+package dev.trackforge.player.core.database
+
+import androidx.room.Database
+import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
+import dev.trackforge.player.core.database.dao.FolderDao
+import dev.trackforge.player.core.database.dao.RootDao
+import dev.trackforge.player.core.database.dao.SongDao
+import dev.trackforge.player.core.database.dao.StemDao
+import dev.trackforge.player.core.database.dao.StemRegistryDao
+import dev.trackforge.player.core.database.dao.StemSetDao
+import dev.trackforge.player.core.database.dao.VariantDao
+import dev.trackforge.player.core.model.Folder
+import dev.trackforge.player.core.model.Root
+import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.model.Stem
+import dev.trackforge.player.core.model.StemRegistryEntry
+import dev.trackforge.player.core.model.StemSet
+import dev.trackforge.player.core.model.Variant
+
+@Database(
+    entities = [
+        Root::class,
+        Folder::class,
+        Song::class,
+        Variant::class,
+        StemSet::class,
+        Stem::class,
+        StemRegistryEntry::class,
+    ],
+    version = 1,
+    // No exported schema history yet — first-cut M1 schema, not shipped. Turn on once migrations matter.
+    exportSchema = false,
+)
+@TypeConverters(Converters::class)
+abstract class AppDatabase : RoomDatabase() {
+    abstract fun rootDao(): RootDao
+    abstract fun folderDao(): FolderDao
+    abstract fun songDao(): SongDao
+    abstract fun variantDao(): VariantDao
+    abstract fun stemSetDao(): StemSetDao
+    abstract fun stemDao(): StemDao
+    abstract fun stemRegistryDao(): StemRegistryDao
+}
