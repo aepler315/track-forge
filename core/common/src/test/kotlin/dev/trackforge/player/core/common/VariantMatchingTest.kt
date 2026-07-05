@@ -96,6 +96,21 @@ class VariantMatchingTest {
     }
 
     @Test
+    fun `stems directory match survives a period in the title`() {
+        // Regression: stripLastSegmentExtension must be false for a directory target, or
+        // "Mr. Brightside (Stems)" gets truncated at the period as if it were a file extension.
+        val mainKey = VariantMatching.normalizeRelPath("The Killers/Mr. Brightside.flac")
+        val stemsDirKey = VariantMatching.normalizeRelPath(
+            relPath = "The Killers (Stems)/Mr. Brightside (Stems)",
+            suffixes = VariantMatching.DEFAULT_STEMS_SUFFIXES,
+            stripLastSegmentExtension = false,
+        )
+
+        assertThat(stemsDirKey).isEqualTo(mainKey)
+        assertThat(mainKey).isEqualTo("the killers/mr. brightside")
+    }
+
+    @Test
     fun `orphan paths under different roots do not collide`() {
         val main = VariantMatching.normalizeRelPath("Artist/Album/Track One.flac")
         val unrelated = VariantMatching.normalizeRelPath(

@@ -2,8 +2,13 @@ package dev.trackforge.player.core.database
 
 import dev.trackforge.player.core.model.StemRegistryEntry
 
-/** Pre-seeded canonical stems (§10): the htdemucs_6s set plus common extras. All rows are user-editable/deletable after seeding. */
-internal object DefaultStemRegistry {
+/**
+ * Pre-seeded canonical stems (§10): the htdemucs_6s set plus common extras. All rows are
+ * user-editable/deletable after seeding. Public (not internal) so core:data's FolderScanner can
+ * seed on demand too — the Room onCreate callback seeds fire-and-forget, so a scan that runs
+ * before it lands would otherwise see an empty registry and skip canonical-name resolution.
+ */
+object DefaultStemRegistry {
 
     fun seed(): List<StemRegistryEntry> = listOf(
         entry("Vocals", "mic", 0xFFE91E63.toInt(), 0, listOf("Vox")),

@@ -20,16 +20,22 @@ object VariantMatching {
     /**
      * normKey for a path relative to a root. [suffixes] is tried at every segment (directories
      * and the final filename-stem alike, per §6); at most one suffix is stripped per segment.
+     *
+     * [stripLastSegmentExtension] must be false when [relPath] names a *directory* (the stems
+     * match target, §6) — a directory name has no real extension, and stripping "everything
+     * after the last dot" would truncate any title containing a period (e.g. "Mr. Brightside")
+     * at the wrong point. Leave it true (the default) for file paths, main and instrumental alike.
      */
     fun normalizeRelPath(
         relPath: String,
         suffixes: List<String> = emptyList(),
         stripLeadingTrackNumber: Boolean = false,
+        stripLastSegmentExtension: Boolean = true,
     ): String {
         val segments = relPath.split('/').filter { it.isNotEmpty() }
         return segments.mapIndexed { index, segment ->
             var s = segment
-            if (index == segments.lastIndex) {
+            if (index == segments.lastIndex && stripLastSegmentExtension) {
                 s = stripExtension(s)
             }
             s = stripOneTrailingSuffix(s, suffixes)

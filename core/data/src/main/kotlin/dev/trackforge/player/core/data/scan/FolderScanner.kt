@@ -1,6 +1,7 @@
 package dev.trackforge.player.core.data.scan
 
 import dev.trackforge.player.core.common.VariantMatching
+import dev.trackforge.player.core.database.DefaultStemRegistry
 import dev.trackforge.player.core.database.dao.FolderDao
 import dev.trackforge.player.core.database.dao.RootDao
 import dev.trackforge.player.core.database.dao.SongDao
@@ -78,7 +79,15 @@ class FolderScanner @Inject constructor(
 
     suspend fun scanAll() {
         val roots = rootDao.getAllEnabled()
-        val registry = stemRegistryDao.observeAll().first()
+        // The Room onCreate callback seeds the registry fire-and-forget (DatabaseModule); a scan
+        // that races ahead of it would otherwise see an empty registry and skip canonical-name
+        // resolution for every stem. Seeding here is idempotent (upsert) so this is a safe no-op
+        // once the callback has already landed.
+        var registry = stemRegistryDao.observeAll().first()
+        if (registry.isEmpty()) {
+            stemRegistryDao.upsertAll(DefaultStemRegistry.seed())
+            registry = stemRegistryDao.observeAll().first()
+        }
 
         roots.filter { it.type == RootType.MAIN }.forEach { scanMainRoot(it) }
         roots.filter { it.type == RootType.INSTRUMENTAL }.forEach { scanInstrumentalRoot(it) }
@@ -157,7 +166,13 @@ class FolderScanner @Inject constructor(
         val nodes = fileTreeSource.walk(root.treeUri)
 
         for (dirNode in nodes.filter { it.isDirectory }) {
-            val normKey = VariantMatching.normalizeRelPath(dirNode.relPath, VariantMatching.DEFAULT_STEMS_SUFFIXES)
+            // stripLastSegmentExtension = false: dirNode.relPath names a directory, not a file —
+            // it has no real extension to strip (see VariantMatching.normalizeRelPath kdoc).
+            val normKey = VariantMatching.normalizeRelPath(
+                dirNode.relPath,
+                VariantMatching.DEFAULT_STEMS_SUFFIXES,
+                stripLastSegmentExtension = false,
+            )
             val mainSong = songDao.findByNormKey(normKey) ?: continue
 
             val stemFiles = nodes.filter {
