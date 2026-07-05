@@ -17,6 +17,10 @@ android {
     kotlinOptions { jvmTarget = "17" }
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // The vintage engine (declared below) lets the JUnit4-style Robolectric tests keep
+        // running under the platform launcher alongside the plain JUnit Jupiter tests
+        // (FolderScannerTest) — without this, Jupiter tests silently execute as "0 tests".
+        unitTests.all { it.useJUnitPlatform() }
     }
 }
 

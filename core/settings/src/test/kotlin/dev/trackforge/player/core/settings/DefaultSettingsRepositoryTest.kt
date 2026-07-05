@@ -34,6 +34,9 @@ class DefaultSettingsRepositoryTest {
     fun `a stored list setting round-trips through JSON encoding`() = runTest {
         val stored = MutableStateFlow<SettingEntry?>(null)
         val dao = mockk<SettingsDao> {
+            // The repository's constructor eagerly wires a Flow for every declared setting, not
+            // just the one this test cares about — an unstubbed key throws under strict MockK.
+            every { observe(any()) } returns MutableStateFlow(null)
             every { observe(SettingsKeys.IGNORE_PATTERNS) } returns stored
             coEvery { upsert(any()) } answers { stored.value = firstArg() }
         }
@@ -50,6 +53,7 @@ class DefaultSettingsRepositoryTest {
         val boolStored = MutableStateFlow<SettingEntry?>(null)
         val intStored = MutableStateFlow<SettingEntry?>(null)
         val dao = mockk<SettingsDao> {
+            every { observe(any()) } returns MutableStateFlow(null)
             every { observe(SettingsKeys.RESPECT_NOMEDIA) } returns boolStored
             every { observe(SettingsKeys.MINIMUM_DURATION_SECONDS) } returns intStored
             coEvery { upsert(match { it.settingKey == SettingsKeys.RESPECT_NOMEDIA }) } answers { boolStored.value = firstArg() }

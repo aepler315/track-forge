@@ -80,6 +80,7 @@ class FolderScannerTest {
         }
         val songDao = mockk<SongDao> {
             coEvery { findByDocUri(any()) } returns null
+            coEvery { getByRoot(any()) } returns emptyList()
             coEvery { upsert(any()) } answers {
                 val song = firstArg<Song>()
                 capturedMainSong = song
