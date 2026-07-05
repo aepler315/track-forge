@@ -2,7 +2,10 @@ package dev.trackforge.player.core.database
 
 import androidx.room.TypeConverter
 import dev.trackforge.player.core.model.CompilationMode
+import dev.trackforge.player.core.model.QueueItemSource
+import dev.trackforge.player.core.model.RepeatMode
 import dev.trackforge.player.core.model.RootType
+import dev.trackforge.player.core.model.ShuffleMode
 import dev.trackforge.player.core.model.TagMaskField
 import dev.trackforge.player.core.model.VariantStatus
 import dev.trackforge.player.core.model.VariantType
@@ -51,4 +54,22 @@ internal class Converters {
     @TypeConverter
     fun stringListFromJson(value: String): List<String> =
         if (value.isBlank()) emptyList() else Json.decodeFromString(ListSerializer(String.serializer()), value)
+
+    @TypeConverter
+    fun queueItemSourceToString(value: QueueItemSource): String = value.name
+
+    @TypeConverter
+    fun queueItemSourceFromString(value: String): QueueItemSource = QueueItemSource.valueOf(value)
+
+    @TypeConverter
+    fun shuffleModeToString(value: ShuffleMode): String = value.name
+
+    @TypeConverter
+    fun shuffleModeFromString(value: String): ShuffleMode = ShuffleMode.valueOf(value)
+
+    @TypeConverter
+    fun repeatModeToString(value: RepeatMode): String = value.name
+
+    @TypeConverter
+    fun repeatModeFromString(value: String): RepeatMode = RepeatMode.valueOf(value)
 }

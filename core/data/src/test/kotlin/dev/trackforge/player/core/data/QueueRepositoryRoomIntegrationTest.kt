@@ -1,0 +1,89 @@
+package dev.trackforge.player.core.data
+
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.google.common.truth.Truth.assertThat
+import dev.trackforge.player.core.database.AppDatabase
+import dev.trackforge.player.core.model.QueueItemSource
+import dev.trackforge.player.core.model.RepeatMode
+import dev.trackforge.player.core.model.ShuffleMode
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/**
+ * §9: "Play Next inserts after the last Play-Next item; Add to Queue appends." The ordering
+ * logic is the one genuinely tricky part of QueueRepository, so this runs it against real Room
+ * rather than trusting a mocked DAO to reflect actual persisted order.
+ */
+@RunWith(RobolectricTestRunner::class)
+class QueueRepositoryRoomIntegrationTest {
+
+    private lateinit var db: AppDatabase
+    private lateinit var repository: DefaultQueueRepository
+
+    @Before
+    fun setUp() {
+        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        repository = DefaultQueueRepository(db.queueDao(), db.playbackStateDao(), db.songDao())
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    @Test
+    fun `add to queue appends, play next inserts after the last play-next item`() = runBlocking {
+        repository.addToQueue(songId = 1) // [A1]
+        repository.addToQueue(songId = 2) // [A1, A2]
+        repository.playNext(songId = 3) // [P3, A1, A2] — no play-next yet, goes to the front
+        repository.playNext(songId = 4) // [P3, P4, A1, A2] — after the last play-next item
+        repository.addToQueue(songId = 5) // [P3, P4, A1, A2, A5] — appended at the very end
+
+        val queue = repository.observeQueue().first()
+        assertThat(queue.map { it.songId }).containsExactly(3L, 4L, 1L, 2L, 5L).inOrder()
+        assertThat(queue.map { it.source }).containsExactly(
+            QueueItemSource.PLAY_NEXT, QueueItemSource.PLAY_NEXT,
+            QueueItemSource.APPEND, QueueItemSource.APPEND, QueueItemSource.APPEND,
+        ).inOrder()
+        // position is dense and matches read order.
+        assertThat(queue.map { it.position }).containsExactly(0, 1, 2, 3, 4).inOrder()
+    }
+
+    @Test
+    fun `remove and move preserve item identity, not just song order`() = runBlocking {
+        repository.addToQueue(songId = 1)
+        repository.addToQueue(songId = 2)
+        repository.addToQueue(songId = 3)
+        val queue = repository.observeQueue().first()
+        val secondItemId = queue[1].id
+
+        repository.move(fromPosition = 0, toPosition = 2)
+        assertThat(repository.observeQueue().first().map { it.songId }).containsExactly(2L, 3L, 1L).inOrder()
+
+        repository.remove(secondItemId) // removes the original song=2 item, now at position 0
+        val afterRemove = repository.observeQueue().first()
+        assertThat(afterRemove.map { it.songId }).containsExactly(3L, 1L).inOrder()
+        assertThat(afterRemove.map { it.position }).containsExactly(0, 1).inOrder()
+    }
+
+    @Test
+    fun `playback state persists shuffle, repeat, and current position independently`() = runBlocking {
+        repository.setShuffleMode(ShuffleMode.ALBUM_BLOCKS)
+        repository.setRepeatMode(RepeatMode.ONE)
+        repository.setCurrentItem(queueItemId = 42L, positionMs = 15_000L)
+
+        val state = repository.observePlaybackState().first()
+        assertThat(state.shuffleMode).isEqualTo(ShuffleMode.ALBUM_BLOCKS)
+        assertThat(state.repeatMode).isEqualTo(RepeatMode.ONE)
+        assertThat(state.currentQueueItemId).isEqualTo(42L)
+        assertThat(state.positionMs).isEqualTo(15_000L)
+    }
+}
