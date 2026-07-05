@@ -2,6 +2,7 @@ package dev.trackforge.player.core.database
 
 import androidx.room.TypeConverter
 import dev.trackforge.player.core.model.CompilationMode
+import dev.trackforge.player.core.model.HealthIssueType
 import dev.trackforge.player.core.model.QueueItemSource
 import dev.trackforge.player.core.model.RepeatMode
 import dev.trackforge.player.core.model.RootType
@@ -79,4 +80,10 @@ internal class Converters {
 
     @TypeConverter
     fun variantModeFromString(value: String): VariantMode = VariantMode.valueOf(value)
+
+    @TypeConverter
+    fun healthIssueTypeToString(value: HealthIssueType): String = value.name
+
+    @TypeConverter
+    fun healthIssueTypeFromString(value: String): HealthIssueType = HealthIssueType.valueOf(value)
 }

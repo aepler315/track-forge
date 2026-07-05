@@ -11,6 +11,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.trackforge.player.core.database.dao.DailyStatsDao
 import dev.trackforge.player.core.database.dao.FolderDao
+import dev.trackforge.player.core.database.dao.LibraryHealthDao
 import dev.trackforge.player.core.database.dao.PlayEventDao
 import dev.trackforge.player.core.database.dao.PlaybackStateDao
 import dev.trackforge.player.core.database.dao.PlaylistDao
@@ -97,4 +98,7 @@ object DatabaseModule {
 
     @Provides
     fun provideDailyStatsDao(database: AppDatabase): DailyStatsDao = database.dailyStatsDao()
+
+    @Provides
+    fun provideLibraryHealthDao(database: AppDatabase): LibraryHealthDao = database.libraryHealthDao()
 }

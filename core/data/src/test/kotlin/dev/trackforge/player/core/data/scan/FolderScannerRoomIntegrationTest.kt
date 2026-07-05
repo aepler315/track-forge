@@ -75,6 +75,7 @@ class FolderScannerRoomIntegrationTest {
             stemDao = db.stemDao(),
             stemRegistryDao = db.stemRegistryDao(),
             settingsRepository = DefaultSettingsRepository(db.settingsDao()),
+            libraryHealthDao = db.libraryHealthDao(),
         )
 
         // Registry starts empty in this real DB — exercises FolderScanner's seed-if-empty fallback,
@@ -118,6 +119,7 @@ class FolderScannerRoomIntegrationTest {
             stemDao = db.stemDao(),
             stemRegistryDao = db.stemRegistryDao(),
             settingsRepository = DefaultSettingsRepository(db.settingsDao()),
+            libraryHealthDao = db.libraryHealthDao(),
         )
         val fullTree = mapOf(
             "main" to listOf(dir("main/Artist", "Artist")),
@@ -171,6 +173,7 @@ class FolderScannerRoomIntegrationTest {
             stemDao = db.stemDao(),
             stemRegistryDao = db.stemRegistryDao(),
             settingsRepository = settingsRepository,
+            libraryHealthDao = db.libraryHealthDao(),
         )
 
         scanner.scanAll()

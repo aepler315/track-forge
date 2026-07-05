@@ -120,6 +120,7 @@ class FolderScannerTest {
             stemDao = stemDao,
             stemRegistryDao = stemRegistryDao,
             settingsRepository = fakeSettingsRepository(),
+            libraryHealthDao = mockk(relaxed = true),
         )
 
         scanner.scanAll()

@@ -5,6 +5,7 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import dev.trackforge.player.core.database.dao.DailyStatsDao
 import dev.trackforge.player.core.database.dao.FolderDao
+import dev.trackforge.player.core.database.dao.LibraryHealthDao
 import dev.trackforge.player.core.database.dao.PlayEventDao
 import dev.trackforge.player.core.database.dao.PlaybackStateDao
 import dev.trackforge.player.core.database.dao.PlaylistDao
@@ -20,6 +21,7 @@ import dev.trackforge.player.core.database.dao.StemSetDao
 import dev.trackforge.player.core.database.dao.VariantDao
 import dev.trackforge.player.core.model.DailyStat
 import dev.trackforge.player.core.model.Folder
+import dev.trackforge.player.core.model.LibraryHealthIssue
 import dev.trackforge.player.core.model.PlayEvent
 import dev.trackforge.player.core.model.PlaybackState
 import dev.trackforge.player.core.model.Playlist
@@ -50,6 +52,7 @@ import dev.trackforge.player.core.model.Variant
         SongFts::class,
         PlayEvent::class,
         DailyStat::class,
+        LibraryHealthIssue::class,
     ],
     version = 1,
     // No exported schema history yet — first-cut M1 schema, not shipped. Turn on once migrations matter.
@@ -72,4 +75,5 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun searchDao(): SearchDao
     abstract fun playEventDao(): PlayEventDao
     abstract fun dailyStatsDao(): DailyStatsDao
+    abstract fun libraryHealthDao(): LibraryHealthDao
 }

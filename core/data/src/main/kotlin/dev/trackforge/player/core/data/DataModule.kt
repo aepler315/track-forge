@@ -8,6 +8,8 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dev.trackforge.player.core.data.health.DefaultLibraryHealthRepository
+import dev.trackforge.player.core.data.health.LibraryHealthRepository
 import dev.trackforge.player.core.data.scan.FileTreeSource
 import dev.trackforge.player.core.data.scan.MediaMetadataRetrieverTagExtractor
 import dev.trackforge.player.core.data.scan.SafFileTreeSource
@@ -36,6 +38,9 @@ abstract class DataModule {
 
     @Binds
     abstract fun bindStatsRepository(impl: DefaultStatsRepository): StatsRepository
+
+    @Binds
+    abstract fun bindLibraryHealthRepository(impl: DefaultLibraryHealthRepository): LibraryHealthRepository
 
     @Binds
     abstract fun bindFileTreeSource(impl: SafFileTreeSource): FileTreeSource

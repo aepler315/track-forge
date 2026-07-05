@@ -3,6 +3,7 @@ package dev.trackforge.player.core.data.scan
 import dev.trackforge.player.core.common.VariantMatching
 import dev.trackforge.player.core.database.DefaultStemRegistry
 import dev.trackforge.player.core.database.dao.FolderDao
+import dev.trackforge.player.core.database.dao.LibraryHealthDao
 import dev.trackforge.player.core.database.dao.RootDao
 import dev.trackforge.player.core.database.dao.SongDao
 import dev.trackforge.player.core.database.dao.StemDao
@@ -10,6 +11,8 @@ import dev.trackforge.player.core.database.dao.StemRegistryDao
 import dev.trackforge.player.core.database.dao.StemSetDao
 import dev.trackforge.player.core.database.dao.VariantDao
 import dev.trackforge.player.core.model.Folder
+import dev.trackforge.player.core.model.HealthIssueType
+import dev.trackforge.player.core.model.LibraryHealthIssue
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootType
 import dev.trackforge.player.core.model.Song
@@ -104,6 +107,7 @@ class FolderScanner @Inject constructor(
     private val stemDao: StemDao,
     private val stemRegistryDao: StemRegistryDao,
     private val settingsRepository: SettingsRepository,
+    private val libraryHealthDao: LibraryHealthDao,
 ) {
 
     suspend fun scanAll() {
@@ -167,14 +171,35 @@ class FolderScanner @Inject constructor(
 
             val fileName = node.relPath.substringAfterLast('/')
             val existing = songDao.findByDocUri(node.docUri)
+            val normKey = VariantMatching.normalizeRelPath(
+                node.relPath,
+                stripLeadingTrackNumber = settings.lenientLeadingTrackNumbers,
+            )
+
+            // §5 duplicate mains: normKey collision — first root by sort order wins (roots are
+            // scanned in sortOrder; within a root, first file encountered). The loser is flagged
+            // for Library Health instead of becoming a second ambiguous song.
+            val collision = songDao.findByNormKey(normKey)
+            if (collision != null && collision.id != existing?.id) {
+                libraryHealthDao.insertIfAbsent(
+                    LibraryHealthIssue(
+                        type = HealthIssueType.DUPLICATE_MAIN,
+                        docUri = node.docUri,
+                        relPath = node.relPath,
+                        rootId = root.id,
+                        songId = collision.id,
+                        createdAt = System.currentTimeMillis(),
+                    ),
+                )
+                continue
+            }
+            // No (longer a) collision: clear any stale duplicate flag from a previous scan.
+            libraryHealthDao.deleteByTypeAndDocUri(HealthIssueType.DUPLICATE_MAIN, node.docUri)
 
             val song = Song(
                 id = existing?.id ?: 0,
                 folderId = folder.id,
-                normKey = VariantMatching.normalizeRelPath(
-                    node.relPath,
-                    stripLeadingTrackNumber = settings.lenientLeadingTrackNumbers,
-                ),
+                normKey = normKey,
                 fileName = fileName,
                 docUri = node.docUri,
                 title = tags?.title ?: fileName.substringBeforeLast('.'),
@@ -225,9 +250,20 @@ class FolderScanner @Inject constructor(
             )
             val mainSong = songDao.findByNormKey(normKey)
             if (mainSong == null) {
-                Timber.i("Orphan instrumental (no main match): %s", node.relPath)
+                // §5/§6: orphans go to Library Health, never into the library.
+                libraryHealthDao.insertIfAbsent(
+                    LibraryHealthIssue(
+                        type = HealthIssueType.ORPHAN_INSTRUMENTAL,
+                        docUri = node.docUri,
+                        relPath = node.relPath,
+                        rootId = root.id,
+                        createdAt = System.currentTimeMillis(),
+                    ),
+                )
                 continue
             }
+            // Matched (possibly after its main appeared on a later scan): clear any orphan flag.
+            libraryHealthDao.deleteByTypeAndDocUri(HealthIssueType.ORPHAN_INSTRUMENTAL, node.docUri)
             val tags = tagExtractor.extract(node.docUri)
             variantDao.upsert(
                 Variant(
@@ -255,12 +291,28 @@ class FolderScanner @Inject constructor(
                 stripLeadingTrackNumber = settings.lenientLeadingTrackNumbers,
                 stripLastSegmentExtension = false,
             )
-            val mainSong = songDao.findByNormKey(normKey) ?: continue
 
+            // Only directories that directly contain audio are stem-set candidates — an
+            // artist/album-level directory in the stems tree is structure, not an orphan.
             val stemFiles = nodes.filter {
                 !it.isDirectory && isAudioFile(it.relPath) && it.relPath.substringBeforeLast('/') == dirNode.relPath
             }
             if (stemFiles.isEmpty()) continue
+
+            val mainSong = songDao.findByNormKey(normKey)
+            if (mainSong == null) {
+                libraryHealthDao.insertIfAbsent(
+                    LibraryHealthIssue(
+                        type = HealthIssueType.ORPHAN_STEM_SET,
+                        docUri = dirNode.docUri,
+                        relPath = dirNode.relPath,
+                        rootId = root.id,
+                        createdAt = System.currentTimeMillis(),
+                    ),
+                )
+                continue
+            }
+            libraryHealthDao.deleteByTypeAndDocUri(HealthIssueType.ORPHAN_STEM_SET, dirNode.docUri)
 
             val existingStemSet = stemSetDao.getBySong(mainSong.id)
             val stemSetId = stemSetDao.upsert(

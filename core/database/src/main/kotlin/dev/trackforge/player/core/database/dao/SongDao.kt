@@ -29,6 +29,9 @@ interface SongDao {
     @Query("SELECT songs.* FROM songs JOIN folders ON songs.folderId = folders.id WHERE folders.rootId = :rootId")
     suspend fun getByRoot(rootId: Long): List<Song>
 
+    @Query("SELECT * FROM songs WHERE missing = 1 ORDER BY fileName")
+    fun observeMissing(): Flow<List<Song>>
+
     @Upsert
     suspend fun upsert(song: Song): Long
 
