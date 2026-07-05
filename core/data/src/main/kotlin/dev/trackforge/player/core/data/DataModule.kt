@@ -25,6 +25,9 @@ abstract class DataModule {
     abstract fun bindQueueRepository(impl: DefaultQueueRepository): QueueRepository
 
     @Binds
+    abstract fun bindPlaylistRepository(impl: DefaultPlaylistRepository): PlaylistRepository
+
+    @Binds
     abstract fun bindFileTreeSource(impl: SafFileTreeSource): FileTreeSource
 
     @Binds

@@ -1,0 +1,124 @@
+package dev.trackforge.player.core.data
+
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.google.common.truth.Truth.assertThat
+import dev.trackforge.player.core.database.AppDatabase
+import dev.trackforge.player.core.model.Song
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class PlaylistRepositoryRoomIntegrationTest {
+
+    private lateinit var db: AppDatabase
+    private lateinit var repository: DefaultPlaylistRepository
+
+    @Before
+    fun setUp() {
+        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        repository = DefaultPlaylistRepository(db.playlistDao(), db.playlistItemDao(), db.songDao())
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    private suspend fun insertSong(normKey: String, fileName: String): Long =
+        db.songDao().upsert(
+            Song(
+                folderId = 0,
+                normKey = normKey,
+                fileName = fileName,
+                docUri = "doc://$fileName",
+                title = fileName.substringBeforeLast('.'),
+                artist = "Some Artist",
+                albumArtist = null,
+                album = null,
+                durationMs = 200_000,
+            ),
+        )
+
+    @Test
+    fun `create, rename, add songs, reorder, and remove`() = runBlocking {
+        val songA = insertSong("a", "A.flac")
+        val songB = insertSong("b", "B.flac")
+        val songC = insertSong("c", "C.flac")
+
+        val playlistId = repository.createPlaylist("Road Trip")
+        repository.addSong(playlistId, songA, "A.flac")
+        repository.addSong(playlistId, songB, "B.flac")
+        repository.addSong(playlistId, songC, "C.flac")
+
+        repository.renamePlaylist(playlistId, "Long Road Trip")
+        assertThat(repository.observePlaylists().first().single().name).isEqualTo("Long Road Trip")
+
+        repository.move(playlistId, fromPosition = 2, toPosition = 0) // [C, A, B]
+        val afterMove = repository.observeItems(playlistId).first()
+        assertThat(afterMove.map { it.item.songId }).containsExactly(songC, songA, songB).inOrder()
+        assertThat(afterMove.map { it.item.position }).containsExactly(0, 1, 2).inOrder()
+
+        val itemToRemove = afterMove.first { it.item.songId == songA }.item.id
+        repository.removeItem(playlistId, itemToRemove)
+        val afterRemove = repository.observeItems(playlistId).first()
+        assertThat(afterRemove.map { it.item.songId }).containsExactly(songC, songB).inOrder()
+        assertThat(afterRemove.map { it.item.position }).containsExactly(0, 1).inOrder()
+    }
+
+    @Test
+    fun `deleting a playlist deletes its items too`() = runBlocking {
+        val songId = insertSong("solo", "Solo.flac")
+        val playlistId = repository.createPlaylist("Temp")
+        repository.addSong(playlistId, songId, "Solo.flac")
+
+        repository.deletePlaylist(playlistId)
+
+        assertThat(repository.observePlaylists().first()).isEmpty()
+        assertThat(db.playlistItemDao().getByPlaylist(playlistId)).isEmpty()
+    }
+
+    @Test
+    fun `importM3u8 matches known songs and keeps unresolved entries with null song`() = runBlocking {
+        val knownSongId = insertSong("artist/known song", "Known Song.flac")
+        val content = """
+            #EXTM3U
+            #EXTINF:200,Some Artist - Known Song
+            Artist/Known Song.flac
+            #EXTINF:180,Missing Artist - Missing Song
+            Artist/Missing Song.flac
+        """.trimIndent()
+
+        val playlistId = repository.importM3u8("Imported", content)
+
+        val entries = repository.observeItems(playlistId).first()
+        assertThat(entries).hasSize(2)
+        assertThat(entries[0].item.songId).isEqualTo(knownSongId)
+        assertThat(entries[0].song?.fileName).isEqualTo("Known Song.flac")
+        assertThat(entries[1].item.songId).isNull()
+        assertThat(entries[1].song).isNull()
+        assertThat(entries[1].item.relPath).isEqualTo("Artist/Missing Song.flac")
+    }
+
+    @Test
+    fun `exportM3u8 round-trips through importM3u8`() = runBlocking {
+        val songId = insertSong("artist/round trip", "Round Trip.flac")
+        val originalPlaylistId = repository.createPlaylist("Original")
+        repository.addSong(originalPlaylistId, songId, "Artist/Round Trip.flac")
+
+        val exported = repository.exportM3u8(originalPlaylistId)
+        val reimportedPlaylistId = repository.importM3u8("Reimported", exported)
+
+        val original = repository.observeItems(originalPlaylistId).first()
+        val reimported = repository.observeItems(reimportedPlaylistId).first()
+        assertThat(reimported.map { it.item.songId }).containsExactlyElementsIn(original.map { it.item.songId })
+        assertThat(reimported.single().item.relPath).isEqualTo("Artist/Round Trip.flac")
+    }
+}

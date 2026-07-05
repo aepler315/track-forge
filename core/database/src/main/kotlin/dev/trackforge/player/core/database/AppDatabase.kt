@@ -5,6 +5,8 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import dev.trackforge.player.core.database.dao.FolderDao
 import dev.trackforge.player.core.database.dao.PlaybackStateDao
+import dev.trackforge.player.core.database.dao.PlaylistDao
+import dev.trackforge.player.core.database.dao.PlaylistItemDao
 import dev.trackforge.player.core.database.dao.QueueDao
 import dev.trackforge.player.core.database.dao.RootDao
 import dev.trackforge.player.core.database.dao.SettingsDao
@@ -15,6 +17,8 @@ import dev.trackforge.player.core.database.dao.StemSetDao
 import dev.trackforge.player.core.database.dao.VariantDao
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.PlaybackState
+import dev.trackforge.player.core.model.Playlist
+import dev.trackforge.player.core.model.PlaylistItem
 import dev.trackforge.player.core.model.QueueItem
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.SettingEntry
@@ -36,6 +40,8 @@ import dev.trackforge.player.core.model.Variant
         SettingEntry::class,
         QueueItem::class,
         PlaybackState::class,
+        Playlist::class,
+        PlaylistItem::class,
     ],
     version = 1,
     // No exported schema history yet — first-cut M1 schema, not shipped. Turn on once migrations matter.
@@ -53,4 +59,6 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun settingsDao(): SettingsDao
     abstract fun queueDao(): QueueDao
     abstract fun playbackStateDao(): PlaybackStateDao
+    abstract fun playlistDao(): PlaylistDao
+    abstract fun playlistItemDao(): PlaylistItemDao
 }

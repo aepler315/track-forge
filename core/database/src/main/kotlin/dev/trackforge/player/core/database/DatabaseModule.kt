@@ -11,6 +11,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.trackforge.player.core.database.dao.FolderDao
 import dev.trackforge.player.core.database.dao.PlaybackStateDao
+import dev.trackforge.player.core.database.dao.PlaylistDao
+import dev.trackforge.player.core.database.dao.PlaylistItemDao
 import dev.trackforge.player.core.database.dao.QueueDao
 import dev.trackforge.player.core.database.dao.RootDao
 import dev.trackforge.player.core.database.dao.SettingsDao
@@ -77,4 +79,10 @@ object DatabaseModule {
 
     @Provides
     fun providePlaybackStateDao(database: AppDatabase): PlaybackStateDao = database.playbackStateDao()
+
+    @Provides
+    fun providePlaylistDao(database: AppDatabase): PlaylistDao = database.playlistDao()
+
+    @Provides
+    fun providePlaylistItemDao(database: AppDatabase): PlaylistItemDao = database.playlistItemDao()
 }
