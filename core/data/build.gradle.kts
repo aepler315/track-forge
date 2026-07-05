@@ -15,6 +15,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
@@ -35,4 +38,13 @@ dependencies {
     testImplementation(libs.truth)
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
+
+    // Real in-memory Room DB test (FolderScannerRoomIntegrationTest) — Room needs an Android
+    // Context, so this is Robolectric-backed rather than a plain JVM test. room-runtime is
+    // `implementation` (not `api`) in :core:database, so it isn't on this module's compile
+    // classpath by default; declare it directly since the test references Room/RoomDatabase.
+    testImplementation(libs.room.runtime)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.test.core.ktx)
+    testImplementation(libs.junit.vintage.engine)
 }

@@ -22,17 +22,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 
-private fun dir(docUri: String, name: String) = FileTreeEntry(name, docUri, isDirectory = true, size = 0, mtime = 0)
-private fun file(docUri: String, name: String) = FileTreeEntry(name, docUri, isDirectory = false, size = 4096, mtime = 1_700_000_000L)
-
-private class FakeFileTreeSource(private val tree: Map<String, List<FileTreeEntry>>) : FileTreeSource {
-    override suspend fun listChildren(treeUri: String): List<FileTreeEntry> = tree[treeUri].orEmpty()
-}
-
-private class NullTagExtractor : TagExtractor {
-    override suspend fun extract(docUri: String): ExtractedTags? = null
-}
-
 /** Exercises the full §5/§6 scanner wiring (tree walk, normKey matching, stem canonicalization) with fakes — no Room needed. */
 class FolderScannerTest {
 

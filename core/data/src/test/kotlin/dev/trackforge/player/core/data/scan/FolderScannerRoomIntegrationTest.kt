@@ -1,0 +1,104 @@
+package dev.trackforge.player.core.data.scan
+
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.google.common.truth.Truth.assertThat
+import dev.trackforge.player.core.database.AppDatabase
+import dev.trackforge.player.core.database.DefaultStemRegistry
+import dev.trackforge.player.core.model.Root
+import dev.trackforge.player.core.model.RootType
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/**
+ * FolderScannerTest mocks every DAO, so it never exercises real SQLite — the TypeConverters,
+ * the @Upsert-by-docUri rescan identity, or registry seeding. This runs the same pipeline
+ * against a real in-memory Room database (Robolectric-backed since Room needs an Android Context)
+ * to catch exactly the class of bug that only shows up on an actual round-trip.
+ */
+@RunWith(RobolectricTestRunner::class)
+class FolderScannerRoomIntegrationTest {
+
+    private val mainRoot = Root(type = RootType.MAIN, treeUri = "main")
+    private val instrumentalRoot = Root(type = RootType.INSTRUMENTAL, treeUri = "inst")
+    private val stemsRoot = Root(type = RootType.STEMS, treeUri = "stems")
+
+    private val tree = mapOf(
+        "main" to listOf(dir("main/Artist", "Artist")),
+        "main/Artist" to listOf(file("main/Artist/Mr. Brightside.flac", "Mr. Brightside.flac")),
+        "inst" to listOf(dir("inst/Artist (Instrumental)", "Artist (Instrumental)")),
+        "inst/Artist (Instrumental)" to listOf(
+            file("inst/Artist (Instrumental)/Mr. Brightside (Instrumental).flac", "Mr. Brightside (Instrumental).flac"),
+        ),
+        "stems" to listOf(dir("stems/Artist (Stems)", "Artist (Stems)")),
+        "stems/Artist (Stems)" to listOf(dir("stems/Artist (Stems)/Mr. Brightside (Stems)", "Mr. Brightside (Stems)")),
+        "stems/Artist (Stems)/Mr. Brightside (Stems)" to listOf(
+            file("stems/.../Mr. Brightside (Bass).flac", "Mr. Brightside (Bass).flac"),
+            file("stems/.../Mr. Brightside (Vocals).flac", "Mr. Brightside (Vocals).flac"),
+        ),
+    )
+
+    private lateinit var db: AppDatabase
+
+    @Before
+    fun setUp() {
+        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    @Test
+    fun `scanAll persists matched song, instrumental variant, and stems through real Room`() = runBlocking {
+        db.rootDao().upsert(mainRoot)
+        db.rootDao().upsert(instrumentalRoot)
+        db.rootDao().upsert(stemsRoot)
+
+        val scanner = FolderScanner(
+            fileTreeSource = FakeFileTreeSource(tree),
+            tagExtractor = NullTagExtractor(),
+            rootDao = db.rootDao(),
+            folderDao = db.folderDao(),
+            songDao = db.songDao(),
+            variantDao = db.variantDao(),
+            stemSetDao = db.stemSetDao(),
+            stemDao = db.stemDao(),
+            stemRegistryDao = db.stemRegistryDao(),
+        )
+
+        // Registry starts empty in this real DB — exercises FolderScanner's seed-if-empty fallback,
+        // not the (fire-and-forget, not present here) DatabaseModule onCreate callback.
+        assertThat(db.stemRegistryDao().observeAll().first()).isEmpty()
+
+        scanner.scanAll()
+
+        val songs = db.songDao().observeAll().first()
+        assertThat(songs).hasSize(1)
+        val song = songs.single()
+        assertThat(song.normKey).isEqualTo("artist/mr. brightside")
+        assertThat(song.title).isEqualTo("Mr. Brightside")
+
+        val variants = db.variantDao().observeBySong(song.id).first()
+        assertThat(variants).hasSize(1)
+        assertThat(variants.single().docUri).contains("Instrumental")
+
+        val stemSet = db.stemSetDao().getBySong(song.id)
+        assertThat(stemSet).isNotNull()
+        val stems = db.stemDao().observeByStemSet(stemSet!!.id).first()
+        assertThat(stems.map { it.canonicalName }).containsExactly("Bass", "Vocals")
+
+        // Rescanning must update the same rows, not duplicate them (upsert-by-docUri identity).
+        scanner.scanAll()
+        assertThat(db.songDao().observeAll().first()).hasSize(1)
+        assertThat(db.stemDao().observeByStemSet(stemSet.id).first()).hasSize(2)
+    }
+}

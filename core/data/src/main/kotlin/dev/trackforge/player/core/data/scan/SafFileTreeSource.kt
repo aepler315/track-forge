@@ -18,7 +18,15 @@ class SafFileTreeSource @Inject constructor(
 
     override suspend fun listChildren(treeUri: String): List<FileTreeEntry> {
         val parsedTreeUri = Uri.parse(treeUri)
-        val documentId = DocumentsContract.getDocumentId(parsedTreeUri)
+        // The bare tree URI ACTION_OPEN_DOCUMENT_TREE returns (root.treeUri, on the very first
+        // call) has no "/document/" segment — getDocumentId throws on it. Child URIs this class
+        // itself builds below (via buildDocumentUriUsingTree) are proper document URIs. Distinguish
+        // the two rather than assuming every call site already holds a document URI.
+        val documentId = if (DocumentsContract.isDocumentUri(context, parsedTreeUri)) {
+            DocumentsContract.getDocumentId(parsedTreeUri)
+        } else {
+            DocumentsContract.getTreeDocumentId(parsedTreeUri)
+        }
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(parsedTreeUri, documentId)
 
         val projection = arrayOf(

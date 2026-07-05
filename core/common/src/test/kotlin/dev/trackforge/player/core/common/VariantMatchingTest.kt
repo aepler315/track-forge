@@ -6,26 +6,26 @@ import org.junit.jupiter.api.Test
 /**
  * §6/§21.3 matcher corpus. The Bat Country case is the ratified worked example and MUST pass verbatim.
  *
- * OPEN DECISION — needs product-owner confirmation: the spec's literal example is internally
- * inconsistent about where the root boundary sits. §6 gives the full illustrative paths
+ * RESOLVED (product owner delegated the call): §6's literal worked example is internally
+ * inconsistent about where the root boundary sits — it gives the full paths
  * "Music/Artists/.../04 Bat Country.flac" and "Music/Instrumentals/.../04 Bat Country
  * (Instrumental).flac" and states the resulting normKey is "artists/avenged sevenfold/city of
  * evil/04 bat country" (4 segments, leading "artists/"). But main has one more path segment
- * ("Artists") than instrumental does under "Music/Instrumentals" — under any single shared
- * root-exclusion depth, per-segment normalize+join cannot produce an *identical* string from
- * paths of different segment counts, so the doc's own worked example cannot satisfy both "here
- * is the exact normKey" and "these match" as literally written.
+ * ("Artists") than instrumental does under "Music/Instrumentals" — per-segment normalize+join
+ * cannot produce an *identical* string from paths of different segment counts, so the doc's own
+ * worked example cannot satisfy both "here is the exact normKey" and "these match" as literally
+ * written.
  *
- * The reading implemented here treats "Artists", "Instrumentals", and "Stems" as each being its
- * own registered root's tree URI (three separate `roots` rows per §4, not subfolders scanned out
- * of one shared "Music" parent) — relPath then excludes that folder name for all three, and they
- * collapse to the same 3-segment key. This is the only reading under which the algorithm as
- * specified (per-segment strip-suffix, NFC-casefold, join) actually produces one identical key
- * from the given example paths. It does NOT reproduce the literal "artists/..." string from the
- * doc. If the intended architecture is instead a single shared MAIN root at "Music/" (so "Artists"
- * is a real segment main songs carry but instrumental/stems roots — registered deeper — don't),
- * the matching algorithm needs an explicit rule for dropping that leading category segment, which
- * §6 does not currently state. Flagging for confirmation rather than silently picking a reading.
+ * Implemented reading: "Artists", "Instrumentals", and "Stems" are each their own registered
+ * root's tree URI (three separate `roots` rows per §4, not subfolders scanned out of one shared
+ * "Music" parent) — relPath excludes that folder name for all three, collapsing to one identical
+ * 3-segment key. This is the only reading under which the algorithm as specified (per-segment
+ * strip-suffix, NFC-casefold, join) produces one identical key from the given example paths, and
+ * it's corroborated by §19.1, which lists "Instrumentals root / Stems root" as their own
+ * folder-pickers, distinct from the "Music roots" list-editor for MAIN — i.e. three independently
+ * chosen SAF trees, not one shared parent. It does not reproduce the literal "artists/..." string
+ * in §6's prose, and it assumes the instrumental/stems trees mirror the main tree at the same
+ * relative depth (true in the worked example; not proven true in general).
  */
 class VariantMatchingTest {
 
