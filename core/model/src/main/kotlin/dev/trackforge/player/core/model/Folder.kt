@@ -3,7 +3,12 @@ package dev.trackforge.player.core.model
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
-/** A directory within a [Root]'s tree (§4). Flags/tag-mask are inherited by children unless overridden (recursive bit). */
+/**
+ * A directory within a [Root]'s tree (§4). [flags] are inherited by children only where
+ * [flagsRecursive] opts a given bit in; [disabledTagFields] has no such opt-in and is always
+ * cumulative down the tree (a mask set on an album/artist folder is meant to cover every track
+ * underneath it) — see `FolderScanner.effectiveDisabledTagFields`.
+ */
 @Entity(tableName = "folders")
 data class Folder(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -14,7 +19,7 @@ data class Folder(
     val flags: Int = 0,
     /** Bitmask of which [flags] bits apply recursively to descendants. */
     val flagsRecursive: Int = 0,
-    /** Tag fields disabled by this folder's mask; empty = all fields enabled (§5/§19.1 default). */
+    /** Tag fields disabled by this folder's mask (and unconditionally inherited by its descendants); empty = all fields enabled (§5/§19.1 default). */
     val disabledTagFields: Set<TagMaskField> = emptySet(),
     val compilationMode: CompilationMode = CompilationMode.AUTO,
 )

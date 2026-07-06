@@ -19,6 +19,7 @@ import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.model.Stem
 import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.StemSet
+import dev.trackforge.player.core.model.TagMaskField
 import dev.trackforge.player.core.model.Variant
 import dev.trackforge.player.core.model.VariantStatus
 import dev.trackforge.player.core.model.VariantType
@@ -141,6 +142,11 @@ class FolderScanner @Inject constructor(
     private suspend fun scanMainRoot(root: Root, settings: ScanSettings) {
         val nodes = fileTreeSource.walk(root.treeUri)
         val persistedDocUris = mutableSetOf<String>()
+        // Seeded from every existing folder (not just this root's) so effectiveDisabledTagFields can
+        // walk an ancestor chain in memory; getOrCreateFolder adds newly-created folders as it goes.
+        // A lazy/partial cache would miss ancestors of folders that already existed before this scan
+        // (findByRelPath finds the leaf directly, without ever visiting its parents).
+        val folderCache = folderDao.getAll().associateByTo(mutableMapOf()) { it.id }
 
         // §19.1: a folder (or any ancestor) carrying a ".nomedia" marker is excluded, recursively.
         val excludedDirs = if (settings.respectNoMedia) {
@@ -161,7 +167,7 @@ class FolderScanner @Inject constructor(
 
         for (node in audioFiles) {
             val folderRelPath = node.relPath.substringBeforeLast('/', missingDelimiterValue = "")
-            val folder = getOrCreateFolder(root.id, folderRelPath)
+            val folder = getOrCreateFolder(root.id, folderRelPath, folderCache)
             val tags = tagExtractor.extract(node.docUri)
 
             if (settings.minimumDurationFilterEnabled) {
@@ -196,23 +202,35 @@ class FolderScanner @Inject constructor(
             // No (longer a) collision: clear any stale duplicate flag from a previous scan.
             libraryHealthDao.deleteByTypeAndDocUri(HealthIssueType.DUPLICATE_MAIN, node.docUri)
 
+            val fileNameStem = fileName.substringBeforeLast('.')
+            val folderSegments = folderRelPath.split('/').filter { it.isNotEmpty() }
+            val mask = effectiveDisabledTagFields(folder, folderCache)
+
             val song = Song(
                 id = existing?.id ?: 0,
                 folderId = folder.id,
                 normKey = normKey,
                 fileName = fileName,
                 docUri = node.docUri,
-                title = tags?.title ?: fileName.substringBeforeLast('.'),
-                artist = tags?.artist,
-                albumArtist = tags?.albumArtist,
-                album = tags?.album,
-                trackNo = tags?.trackNo,
+                title = if (TagMaskField.TITLE in mask) {
+                    TagMaskDerivation.deriveTitle(fileNameStem)
+                } else {
+                    tags?.title ?: fileNameStem
+                },
+                artist = if (TagMaskField.ARTIST in mask) TagMaskDerivation.deriveArtist(folderSegments) else tags?.artist,
+                albumArtist = if (TagMaskField.ALBUM_ARTIST in mask) {
+                    TagMaskDerivation.deriveArtist(folderSegments)
+                } else {
+                    tags?.albumArtist
+                },
+                album = if (TagMaskField.ALBUM in mask) TagMaskDerivation.deriveAlbum(folderSegments) else tags?.album,
+                trackNo = if (TagMaskField.TRACK in mask) TagMaskDerivation.deriveTrackNo(fileNameStem) else tags?.trackNo,
                 trackTotal = tags?.trackTotal,
-                discNo = tags?.discNo,
-                year = tags?.year,
-                genre = tags?.genre,
-                composer = tags?.composer,
-                comment = tags?.comment,
+                discNo = if (TagMaskField.DISC in mask) TagMaskDerivation.deriveDiscNo(folderSegments) else tags?.discNo,
+                year = if (TagMaskField.YEAR in mask) TagMaskDerivation.deriveYear(folderSegments) else tags?.year,
+                genre = if (TagMaskField.GENRE in mask) null else tags?.genre,
+                composer = if (TagMaskField.COMPOSER in mask) null else tags?.composer,
+                comment = if (TagMaskField.COMMENT in mask) null else tags?.comment,
                 durationMs = tags?.durationMs ?: 0,
                 codec = tags?.codec,
                 sampleRate = tags?.sampleRate,
@@ -347,12 +365,40 @@ class FolderScanner @Inject constructor(
             entry.canonicalName.equals(name, ignoreCase = true) || entry.aliases.any { it.equals(name, ignoreCase = true) }
         }?.canonicalName
 
-    private suspend fun getOrCreateFolder(rootId: Long, relPath: String): Folder {
-        folderDao.findByRelPath(rootId, relPath)?.let { return it }
+    private suspend fun getOrCreateFolder(rootId: Long, relPath: String, folderCache: MutableMap<Long, Folder>): Folder {
+        folderDao.findByRelPath(rootId, relPath)?.let {
+            folderCache[it.id] = it
+            return it
+        }
         val parentRelPath = relPath.substringBeforeLast('/', missingDelimiterValue = "")
-        val parent = if (relPath.isNotEmpty() && parentRelPath != relPath) getOrCreateFolder(rootId, parentRelPath) else null
+        val parent = if (relPath.isNotEmpty() && parentRelPath != relPath) {
+            getOrCreateFolder(rootId, parentRelPath, folderCache)
+        } else {
+            null
+        }
         val folder = Folder(rootId = rootId, relPath = relPath, parentId = parent?.id)
         val id = folderDao.upsert(folder)
-        return folder.copy(id = id)
+        val created = folder.copy(id = id)
+        folderCache[id] = created
+        return created
+    }
+
+    /**
+     * Union of [folder]'s own §5 tag mask with every ancestor's — a tag mask set on an album or
+     * artist folder is meant to describe every track underneath it, so unlike [FolderFlag] (which
+     * needs an explicit per-flag recursive bit), the tag mask is unconditionally cumulative.
+     *
+     * [visited] guards against a cyclic parentId chain — never expected from real autoIncrement
+     * ids, but cheap to guard against a hang outright rather than trust that invariant forever.
+     */
+    private fun effectiveDisabledTagFields(folder: Folder, folderCache: Map<Long, Folder>): Set<TagMaskField> {
+        val result = folder.disabledTagFields.toMutableSet()
+        val visited = mutableSetOf(folder.id)
+        var parent = folder.parentId?.let(folderCache::get)
+        while (parent != null && visited.add(parent.id)) {
+            result += parent.disabledTagFields
+            parent = parent.parentId?.let(folderCache::get)
+        }
+        return result
     }
 }
