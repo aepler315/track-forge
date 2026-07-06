@@ -46,6 +46,14 @@ class DefaultQueueRepository @Inject constructor(
         persistReordered(current + newItem)
     }
 
+    override suspend fun playNow(songId: Long) {
+        val current = queueDao.getAll()
+        val newItem = QueueItem(songId = songId, position = 0, source = QueueItemSource.PLAY_NEXT, addedAt = System.currentTimeMillis())
+        persistReordered(current.toMutableList().apply { add(0, newItem) })
+        val insertedId = queueDao.getAll().first().id
+        setCurrentItem(insertedId, positionMs = 0)
+    }
+
     override suspend fun remove(queueItemId: Long) {
         persistReordered(queueDao.getAll().filterNot { it.id == queueItemId })
     }

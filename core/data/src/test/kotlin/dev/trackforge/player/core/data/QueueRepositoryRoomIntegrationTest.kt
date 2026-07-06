@@ -75,6 +75,21 @@ class QueueRepositoryRoomIntegrationTest {
     }
 
     @Test
+    fun `play now inserts at the front and becomes the current item`() = runBlocking {
+        repository.addToQueue(songId = 1) // [A1]
+        repository.addToQueue(songId = 2) // [A1, A2]
+        repository.playNow(songId = 9) // [N9, A1, A2] — jumps to the front
+
+        val queue = repository.observeQueue().first()
+        assertThat(queue.map { it.songId }).containsExactly(9L, 1L, 2L).inOrder()
+
+        val newItemId = queue.first().id
+        val state = repository.observePlaybackState().first()
+        assertThat(state.currentQueueItemId).isEqualTo(newItemId)
+        assertThat(state.positionMs).isEqualTo(0L)
+    }
+
+    @Test
     fun `playback state persists shuffle, repeat, and current position independently`() = runBlocking {
         repository.setShuffleMode(ShuffleMode.ALBUM_BLOCKS)
         repository.setRepeatMode(RepeatMode.ONE)

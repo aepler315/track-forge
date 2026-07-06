@@ -26,6 +26,9 @@ interface QueueRepository {
     /** Appends to the end of the queue — §9. */
     suspend fun addToQueue(songId: Long)
 
+    /** Inserts at the very front of the queue and makes it the current item — tap-to-play (§18.1). */
+    suspend fun playNow(songId: Long)
+
     suspend fun remove(queueItemId: Long)
     suspend fun move(fromPosition: Int, toPosition: Int)
     suspend fun clear()

@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material3.Icon
@@ -25,6 +26,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.AndroidEntryPoint
 import dev.trackforge.player.feature.folders.RootsScreen
+import dev.trackforge.player.feature.queue.QueueScreen
 import dev.trackforge.player.feature.songs.SongsScreen
 
 @AndroidEntryPoint
@@ -45,6 +47,7 @@ class MainActivity : ComponentActivity() {
 private enum class TopLevelDestination(val route: String, val label: String) {
     Folders("folders", "Folders"),
     Songs("songs", "Songs"),
+    Queue("queue", "Queue"),
 }
 
 @Composable
@@ -67,10 +70,10 @@ private fun TrackForgeNavHost() {
                             }
                         },
                         icon = {
-                            val icon = if (destination == TopLevelDestination.Folders) {
-                                Icons.Filled.Folder
-                            } else {
-                                Icons.Filled.LibraryMusic
+                            val icon = when (destination) {
+                                TopLevelDestination.Folders -> Icons.Filled.Folder
+                                TopLevelDestination.Songs -> Icons.Filled.LibraryMusic
+                                TopLevelDestination.Queue -> Icons.AutoMirrored.Filled.QueueMusic
                             }
                             Icon(icon, contentDescription = destination.label)
                         },
@@ -87,6 +90,7 @@ private fun TrackForgeNavHost() {
         ) {
             composable(TopLevelDestination.Folders.route) { RootsScreen() }
             composable(TopLevelDestination.Songs.route) { SongsScreen() }
+            composable(TopLevelDestination.Queue.route) { QueueScreen() }
         }
     }
 }

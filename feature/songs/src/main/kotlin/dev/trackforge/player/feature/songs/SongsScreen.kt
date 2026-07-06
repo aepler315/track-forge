@@ -1,5 +1,6 @@
 package dev.trackforge.player.feature.songs
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,6 +32,7 @@ fun SongsScreen(viewModel: SongsViewModel = hiltViewModel()) {
                     ListItem(
                         headlineContent = { Text(song.title ?: song.fileName) },
                         supportingContent = { Text(song.artist ?: "Unknown artist") },
+                        modifier = Modifier.clickable { viewModel.play(song.id) },
                     )
                 }
             }
