@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +28,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.AndroidEntryPoint
 import dev.trackforge.player.feature.folders.RootsScreen
+import dev.trackforge.player.feature.nowplaying.NowPlayingScreen
 import dev.trackforge.player.feature.queue.QueueScreen
 import dev.trackforge.player.feature.settings.SettingsScreen
 import dev.trackforge.player.feature.songs.SongsScreen
@@ -49,6 +51,7 @@ class MainActivity : ComponentActivity() {
 private enum class TopLevelDestination(val route: String, val label: String) {
     Folders("folders", "Folders"),
     Songs("songs", "Songs"),
+    NowPlaying("nowplaying", "Now Playing"),
     Queue("queue", "Queue"),
     Settings("settings", "Settings"),
 }
@@ -76,6 +79,7 @@ private fun TrackForgeNavHost() {
                             val icon = when (destination) {
                                 TopLevelDestination.Folders -> Icons.Filled.Folder
                                 TopLevelDestination.Songs -> Icons.Filled.LibraryMusic
+                                TopLevelDestination.NowPlaying -> Icons.Filled.PlayCircle
                                 TopLevelDestination.Queue -> Icons.AutoMirrored.Filled.QueueMusic
                                 TopLevelDestination.Settings -> Icons.Filled.Settings
                             }
@@ -94,6 +98,7 @@ private fun TrackForgeNavHost() {
         ) {
             composable(TopLevelDestination.Folders.route) { RootsScreen() }
             composable(TopLevelDestination.Songs.route) { SongsScreen() }
+            composable(TopLevelDestination.NowPlaying.route) { NowPlayingScreen() }
             composable(TopLevelDestination.Queue.route) { QueueScreen() }
             composable(TopLevelDestination.Settings.route) { SettingsScreen() }
         }

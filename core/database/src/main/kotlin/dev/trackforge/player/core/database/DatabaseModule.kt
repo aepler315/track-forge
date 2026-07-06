@@ -16,6 +16,9 @@ import dev.trackforge.player.core.database.dao.PlayEventDao
 import dev.trackforge.player.core.database.dao.PlaybackStateDao
 import dev.trackforge.player.core.database.dao.PlaylistDao
 import dev.trackforge.player.core.database.dao.PlaylistItemDao
+import dev.trackforge.player.core.database.dao.PracticeLoopDao
+import dev.trackforge.player.core.database.dao.PracticeMarkerDao
+import dev.trackforge.player.core.database.dao.PracticeStateDao
 import dev.trackforge.player.core.database.dao.QueueDao
 import dev.trackforge.player.core.database.dao.RootDao
 import dev.trackforge.player.core.database.dao.SearchDao
@@ -101,4 +104,13 @@ object DatabaseModule {
 
     @Provides
     fun provideLibraryHealthDao(database: AppDatabase): LibraryHealthDao = database.libraryHealthDao()
+
+    @Provides
+    fun providePracticeLoopDao(database: AppDatabase): PracticeLoopDao = database.practiceLoopDao()
+
+    @Provides
+    fun providePracticeMarkerDao(database: AppDatabase): PracticeMarkerDao = database.practiceMarkerDao()
+
+    @Provides
+    fun providePracticeStateDao(database: AppDatabase): PracticeStateDao = database.practiceStateDao()
 }
