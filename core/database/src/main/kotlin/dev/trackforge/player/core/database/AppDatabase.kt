@@ -10,6 +10,9 @@ import dev.trackforge.player.core.database.dao.PlayEventDao
 import dev.trackforge.player.core.database.dao.PlaybackStateDao
 import dev.trackforge.player.core.database.dao.PlaylistDao
 import dev.trackforge.player.core.database.dao.PlaylistItemDao
+import dev.trackforge.player.core.database.dao.PracticeLoopDao
+import dev.trackforge.player.core.database.dao.PracticeMarkerDao
+import dev.trackforge.player.core.database.dao.PracticeStateDao
 import dev.trackforge.player.core.database.dao.QueueDao
 import dev.trackforge.player.core.database.dao.RootDao
 import dev.trackforge.player.core.database.dao.SearchDao
@@ -26,6 +29,9 @@ import dev.trackforge.player.core.model.PlayEvent
 import dev.trackforge.player.core.model.PlaybackState
 import dev.trackforge.player.core.model.Playlist
 import dev.trackforge.player.core.model.PlaylistItem
+import dev.trackforge.player.core.model.PracticeLoop
+import dev.trackforge.player.core.model.PracticeMarker
+import dev.trackforge.player.core.model.PracticeState
 import dev.trackforge.player.core.model.QueueItem
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.SettingEntry
@@ -53,6 +59,9 @@ import dev.trackforge.player.core.model.Variant
         PlayEvent::class,
         DailyStat::class,
         LibraryHealthIssue::class,
+        PracticeLoop::class,
+        PracticeMarker::class,
+        PracticeState::class,
     ],
     version = 1,
     // No exported schema history yet — first-cut M1 schema, not shipped. Turn on once migrations matter.
@@ -76,4 +85,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun playEventDao(): PlayEventDao
     abstract fun dailyStatsDao(): DailyStatsDao
     abstract fun libraryHealthDao(): LibraryHealthDao
+    abstract fun practiceLoopDao(): PracticeLoopDao
+    abstract fun practiceMarkerDao(): PracticeMarkerDao
+    abstract fun practiceStateDao(): PracticeStateDao
 }

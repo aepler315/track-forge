@@ -43,6 +43,9 @@ abstract class DataModule {
     abstract fun bindLibraryHealthRepository(impl: DefaultLibraryHealthRepository): LibraryHealthRepository
 
     @Binds
+    abstract fun bindPracticeRepository(impl: DefaultPracticeRepository): PracticeRepository
+
+    @Binds
     abstract fun bindFileTreeSource(impl: SafFileTreeSource): FileTreeSource
 
     @Binds
