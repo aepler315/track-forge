@@ -47,6 +47,8 @@ object DatabaseModule {
         // it's a callback on, without a circular constructor dependency.
         databaseProvider: Provider<AppDatabase>,
     ): AppDatabase = Room.databaseBuilder(context, AppDatabase::class.java, "trackforge.db")
+        // M1 pre-ship: destructive on version bumps is acceptable; switch to real migrations before release.
+        .fallbackToDestructiveMigration()
         .addCallback(object : RoomDatabase.Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)

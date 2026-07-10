@@ -58,4 +58,10 @@ class SafFileTreeSource @Inject constructor(
         }
         return entries
     }
+
+    override suspend fun readBytes(docUri: String): ByteArray? {
+        return runCatching {
+            context.contentResolver.openInputStream(Uri.parse(docUri))?.use { it.readBytes() }
+        }.getOrNull()
+    }
 }

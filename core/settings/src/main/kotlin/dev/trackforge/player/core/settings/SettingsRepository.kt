@@ -21,6 +21,8 @@ interface SettingsRepository {
     val ignorePatterns: Flow<List<String>>
     val minimumDurationFilterEnabled: Flow<Boolean>
     val minimumDurationSeconds: Flow<Int>
+    val preferCueSplit: Flow<Boolean>
+    val hideCueSource: Flow<Boolean>
     val statsCountThresholdPercent: Flow<Int>
     val statsCountThresholdMinutes: Flow<Int>
 
@@ -31,6 +33,8 @@ interface SettingsRepository {
     suspend fun setIgnorePatterns(value: List<String>)
     suspend fun setMinimumDurationFilterEnabled(value: Boolean)
     suspend fun setMinimumDurationSeconds(value: Int)
+    suspend fun setPreferCueSplit(value: Boolean)
+    suspend fun setHideCueSource(value: Boolean)
     suspend fun setStatsCountThresholdPercent(value: Int)
     suspend fun setStatsCountThresholdMinutes(value: Int)
 }

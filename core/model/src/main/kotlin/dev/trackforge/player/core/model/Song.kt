@@ -36,6 +36,11 @@ data class Song(
     val r128TrackGain: Float? = null,
     val r128AlbumGain: Float? = null,
     val isCueChild: Boolean = false,
+    /**
+     * True when this row is the full FILE referenced by a cue sheet and "hide cue source"
+     * is on (§5/§19.1) — excluded from browse/search while cue children remain visible.
+     */
+    val isCueSource: Boolean = false,
     val cueSourceSongId: Long? = null,
     val cueStartMs: Long? = null,
     val cueEndMs: Long? = null,

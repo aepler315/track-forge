@@ -8,11 +8,14 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface SongDao {
-    @Query("SELECT * FROM songs WHERE missing = 0 ORDER BY title")
+    @Query("SELECT * FROM songs WHERE missing = 0 AND isCueSource = 0 ORDER BY title")
     fun observeAll(): Flow<List<Song>>
 
-    @Query("SELECT * FROM songs WHERE folderId = :folderId AND missing = 0")
+    @Query("SELECT * FROM songs WHERE folderId = :folderId AND missing = 0 AND isCueSource = 0")
     fun observeByFolder(folderId: Long): Flow<List<Song>>
+
+    @Query("SELECT * FROM songs WHERE cueSourceSongId = :sourceSongId")
+    suspend fun getCueChildren(sourceSongId: Long): List<Song>
 
     @Query("SELECT * FROM songs WHERE id = :id")
     suspend fun getById(id: Long): Song?

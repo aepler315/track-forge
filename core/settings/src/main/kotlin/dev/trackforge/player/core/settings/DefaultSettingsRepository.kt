@@ -47,6 +47,12 @@ class DefaultSettingsRepository @Inject constructor(
     override val minimumDurationSeconds: Flow<Int> =
         intSetting(SettingsKeys.MINIMUM_DURATION_SECONDS)
 
+    override val preferCueSplit: Flow<Boolean> =
+        booleanSetting(SettingsKeys.PREFER_CUE_SPLIT)
+
+    override val hideCueSource: Flow<Boolean> =
+        booleanSetting(SettingsKeys.HIDE_CUE_SOURCE)
+
     override val statsCountThresholdPercent: Flow<Int> =
         intSetting(SettingsKeys.STATS_COUNT_THRESHOLD_PERCENT)
 
@@ -73,6 +79,12 @@ class DefaultSettingsRepository @Inject constructor(
 
     override suspend fun setMinimumDurationSeconds(value: Int) =
         setValue(SettingsKeys.MINIMUM_DURATION_SECONDS, value.toString())
+
+    override suspend fun setPreferCueSplit(value: Boolean) =
+        setValue(SettingsKeys.PREFER_CUE_SPLIT, value.toString())
+
+    override suspend fun setHideCueSource(value: Boolean) =
+        setValue(SettingsKeys.HIDE_CUE_SOURCE, value.toString())
 
     override suspend fun setStatsCountThresholdPercent(value: Int) =
         setValue(SettingsKeys.STATS_COUNT_THRESHOLD_PERCENT, value.toString())

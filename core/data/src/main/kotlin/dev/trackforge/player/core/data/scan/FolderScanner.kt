@@ -1,5 +1,6 @@
 package dev.trackforge.player.core.data.scan
 
+import dev.trackforge.player.core.common.CueSheetParser
 import dev.trackforge.player.core.common.VariantMatching
 import dev.trackforge.player.core.database.DefaultStemRegistry
 import dev.trackforge.player.core.database.dao.FolderDao
@@ -88,11 +89,13 @@ private data class ScanSettings(
     val ignorePatterns: List<String>,
     val minimumDurationFilterEnabled: Boolean,
     val minimumDurationSeconds: Int,
+    val preferCueSplit: Boolean,
+    val hideCueSource: Boolean,
 )
 
 /**
- * §5 scan pipeline, M1 slice: enumerate each root → tag extraction → §6 variant/stem matching →
- * persist. Quick-scan diffing, cue resolution, and FTS indexing are separate later milestones;
+ * §5 scan pipeline, M1 slice: enumerate each root → tag extraction → cue sidecar split →
+ * §6 variant/stem matching → persist. Quick-scan diffing and FTS indexing are later milestones;
  * this always does a full walk + upsert (existing rows are matched and updated by docUri/songId,
  * not blindly duplicated). Runs off the main thread — [ScanWorker] supplies the dispatcher.
  */
@@ -137,6 +140,8 @@ class FolderScanner @Inject constructor(
         ignorePatterns = settingsRepository.ignorePatterns.first(),
         minimumDurationFilterEnabled = settingsRepository.minimumDurationFilterEnabled.first(),
         minimumDurationSeconds = settingsRepository.minimumDurationSeconds.first(),
+        preferCueSplit = settingsRepository.preferCueSplit.first(),
+        hideCueSource = settingsRepository.hideCueSource.first(),
     )
 
     private suspend fun scanMainRoot(root: Root, settings: ScanSettings) {
@@ -247,13 +252,140 @@ class FolderScanner @Inject constructor(
             persistedDocUris += node.docUri
         }
 
+        if (settings.preferCueSplit) {
+            resolveCueSheets(root, nodes, folderCache, settings, persistedDocUris)
+        }
+
         // Reconciliation (§5 "missing files" health bucket): anything under this root that this
         // walk didn't persist has vanished (or is newly filtered out). Rows are kept and flagged,
         // never deleted — stats/history reference them, and Library Health offers Locate/Ignore.
+        // Cue children use synthetic docUris (source#cue=N) and are counted via persistedDocUris.
         val vanished = songDao.getByRoot(root.id).filter { !it.missing && it.docUri !in persistedDocUris }
         if (vanished.isNotEmpty()) {
             Timber.i("Marking %d songs missing under root %d", vanished.size, root.id)
             songDao.markMissing(vanished.map { it.id })
+        }
+    }
+
+    /**
+     * §5 cue support: sidecar `.cue` next to a main audio file becomes one [Song] row per TRACK
+     * with cueStartMs/cueEndMs. Source row is flagged [Song.isCueSource] when hide is on.
+     */
+    private suspend fun resolveCueSheets(
+        root: Root,
+        nodes: List<TreeNode>,
+        folderCache: MutableMap<Long, Folder>,
+        settings: ScanSettings,
+        persistedDocUris: MutableSet<String>,
+    ) {
+        val cueFiles = nodes.filter { !it.isDirectory && it.relPath.lowercase().endsWith(".cue") }
+        for (cueNode in cueFiles) {
+            val bytes = fileTreeSource.readBytes(cueNode.docUri) ?: continue
+            val sheet = try {
+                CueSheetParser.parse(CueSheetParser.decodeCueBytes(bytes))
+            } catch (t: Throwable) {
+                Timber.w(t, "Broken cue: %s", cueNode.relPath)
+                libraryHealthDao.insertIfAbsent(
+                    LibraryHealthIssue(
+                        type = HealthIssueType.BROKEN_CUE,
+                        docUri = cueNode.docUri,
+                        relPath = cueNode.relPath,
+                        rootId = root.id,
+                        createdAt = System.currentTimeMillis(),
+                    ),
+                )
+                continue
+            }
+            libraryHealthDao.deleteByTypeAndDocUri(HealthIssueType.BROKEN_CUE, cueNode.docUri)
+            if (sheet.tracks.isEmpty()) continue
+
+            val dir = cueNode.relPath.substringBeforeLast('/', missingDelimiterValue = "")
+            val referencedName = sheet.fileName
+                ?: cueNode.relPath.substringAfterLast('/').removeSuffix(".cue") + ".flac"
+            val sourceNode = nodes.firstOrNull { node ->
+                !node.isDirectory &&
+                    isAudioFile(node.relPath) &&
+                    node.relPath.substringBeforeLast('/', missingDelimiterValue = "") == dir &&
+                    node.relPath.substringAfterLast('/').equals(referencedName, ignoreCase = true)
+            } ?: nodes.firstOrNull { node ->
+                // Fallback: same basestem as the .cue (album.cue → album.flac).
+                !node.isDirectory &&
+                    isAudioFile(node.relPath) &&
+                    node.relPath.substringBeforeLast('/', "") == dir &&
+                    node.relPath.substringAfterLast('/').substringBeforeLast('.')
+                        .equals(cueNode.relPath.substringAfterLast('/').substringBeforeLast('.'), ignoreCase = true)
+            }
+            if (sourceNode == null) {
+                libraryHealthDao.insertIfAbsent(
+                    LibraryHealthIssue(
+                        type = HealthIssueType.BROKEN_CUE,
+                        docUri = cueNode.docUri,
+                        relPath = cueNode.relPath,
+                        rootId = root.id,
+                        createdAt = System.currentTimeMillis(),
+                    ),
+                )
+                continue
+            }
+
+            val sourceSong = songDao.findByDocUri(sourceNode.docUri) ?: continue
+            val sourceDuration = sourceSong.durationMs
+            val tracksWithEnds = sheet.tracks.mapIndexed { index, track ->
+                val end = track.endMs ?: sourceDuration.takeIf { it > 0 }
+                track.copy(endMs = end)
+            }
+
+            for (track in tracksWithEnds) {
+                val childDocUri = "${sourceSong.docUri}#cue=${track.number}"
+                val existing = songDao.findByDocUri(childDocUri)
+                val endMs = track.endMs
+                val durationMs = if (endMs != null && endMs > track.startMs) endMs - track.startMs else 0L
+                val child = Song(
+                    id = existing?.id ?: 0,
+                    folderId = sourceSong.folderId,
+                    normKey = "${sourceSong.normKey}/cue/${track.number}",
+                    fileName = sourceSong.fileName,
+                    docUri = childDocUri,
+                    title = track.title ?: "Track ${track.number}",
+                    artist = track.performer ?: sourceSong.artist,
+                    albumArtist = sourceSong.albumArtist,
+                    album = sheet.title ?: sourceSong.album,
+                    trackNo = track.number,
+                    trackTotal = tracksWithEnds.size,
+                    discNo = sourceSong.discNo,
+                    year = sourceSong.year,
+                    genre = sourceSong.genre,
+                    composer = sourceSong.composer,
+                    comment = sourceSong.comment,
+                    durationMs = durationMs,
+                    codec = sourceSong.codec,
+                    sampleRate = sourceSong.sampleRate,
+                    bitDepth = sourceSong.bitDepth,
+                    bitrate = sourceSong.bitrate,
+                    channels = sourceSong.channels,
+                    isCueChild = true,
+                    isCueSource = false,
+                    cueSourceSongId = sourceSong.id,
+                    cueStartMs = track.startMs,
+                    cueEndMs = track.endMs,
+                    rating = existing?.rating ?: 0,
+                    favorite = existing?.favorite ?: false,
+                    addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+                    fileMtime = sourceNode.mtime,
+                    fileSize = sourceNode.size,
+                    missing = false,
+                )
+                songDao.upsert(child)
+                persistedDocUris += childDocUri
+            }
+
+            // Hide the continuous source file when the setting is on (default).
+            if (settings.hideCueSource) {
+                songDao.upsert(sourceSong.copy(isCueSource = true, isCueChild = false))
+            } else if (sourceSong.isCueSource) {
+                songDao.upsert(sourceSong.copy(isCueSource = false))
+            }
+            persistedDocUris += sourceSong.docUri
         }
     }
 

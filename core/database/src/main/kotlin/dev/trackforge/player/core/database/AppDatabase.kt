@@ -63,7 +63,7 @@ import dev.trackforge.player.core.model.Variant
         PracticeMarker::class,
         PracticeState::class,
     ],
-    version = 1,
+    version = 2,
     // No exported schema history yet — first-cut M1 schema, not shipped. Turn on once migrations matter.
     exportSchema = false,
 )

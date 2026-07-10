@@ -16,4 +16,7 @@ data class FileTreeEntry(
 interface FileTreeSource {
     /** Immediate children of [treeUri] (a root's tree URI, or a child directory's document URI). */
     suspend fun listChildren(treeUri: String): List<FileTreeEntry>
+
+    /** Read a document's full bytes (cue sidecars, small tags). Null if unreadable. */
+    suspend fun readBytes(docUri: String): ByteArray? = null
 }

@@ -12,6 +12,8 @@ object SettingsKeys {
     const val IGNORE_PATTERNS = "library.ignorePatterns"
     const val MINIMUM_DURATION_FILTER_ENABLED = "library.minimumDurationFilterEnabled"
     const val MINIMUM_DURATION_SECONDS = "library.minimumDurationSeconds"
+    const val PREFER_CUE_SPLIT = "library.preferCueSplit"
+    const val HIDE_CUE_SOURCE = "library.hideCueSource"
 
     // §14/§19.11 counting rule — a play counts at >=percent listened OR >=minutes, both editable.
     const val STATS_COUNT_THRESHOLD_PERCENT = "stats.countThresholdPercent"

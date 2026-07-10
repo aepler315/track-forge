@@ -80,8 +80,18 @@ object SettingsRegistry {
                 summary = "Seconds; used when the filter is on",
                 keywords = listOf("duration", "seconds"),
             )
-            toggle("library.preferCueSplit", "Prefer cue-split tracks", default = true, keywords = listOf("cue", "cuesheet"))
-            toggle("library.hideCueSource", "Hide cue source file", default = true, keywords = listOf("cue", "source"))
+            toggle(
+                key = SettingsKeys.PREFER_CUE_SPLIT,
+                title = "Prefer cue-split tracks",
+                default = true,
+                keywords = listOf("cue", "cuesheet"),
+            )
+            toggle(
+                key = SettingsKeys.HIDE_CUE_SOURCE,
+                title = "Hide cue source file",
+                default = true,
+                keywords = listOf("cue", "source"),
+            )
             editor("library.folderRules", "Folder Rules", summary = "Per-folder flags and recursion", keywords = listOf("flags", "private", "shuffle", "search", "stats"))
             editor("library.tagMask", "Tag mask (per folder)", summary = "Enable/disable tag fields with derivation fallback", keywords = listOf("tags", "mask", "filename"))
             dropdown(

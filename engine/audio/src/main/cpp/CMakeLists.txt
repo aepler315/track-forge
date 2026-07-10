@@ -57,13 +57,12 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/googletest/
     add_subdirectory(third_party/googletest)
 endif()
 
-# --- Engine sources --------------------------------------------------------
-file(GLOB_RECURSE ENGINE_SOURCES
-    "${CMAKE_CURRENT_SOURCE_DIR}/engine/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/jni/*.cpp"
+# --- Engine sources (explicit list so new files are not missed by GLOB cache) ---
+add_library(trackforge_engine SHARED
+    engine/engine.cpp
+    engine/dsp_bus.cpp
+    jni/jni_bridge.cpp
 )
-
-add_library(trackforge_engine SHARED ${ENGINE_SOURCES})
 
 target_include_directories(trackforge_engine PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/engine"
