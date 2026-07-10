@@ -3,104 +3,123 @@ package dev.trackforge.player.feature.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.trackforge.player.core.settings.SettingDefinition
+import dev.trackforge.player.core.settings.SettingsRegistry
 import dev.trackforge.player.core.settings.SettingsRepository
+import dev.trackforge.player.core.settings.SettingsSearch
+import dev.trackforge.player.core.settings.SettingsSection
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-data class SettingsUiState(
-    val instrumentalSuffixes: List<String> = emptyList(),
-    val stemsSuffixes: List<String> = emptyList(),
-    val lenientIgnoreLeadingTrackNumbers: Boolean = false,
-    val respectNoMedia: Boolean = true,
-    val ignorePatterns: List<String> = emptyList(),
-    val minimumDurationFilterEnabled: Boolean = false,
-    val minimumDurationSeconds: Int = 0,
-    val statsCountThresholdPercent: Int = 50,
-    val statsCountThresholdMinutes: Int = 4,
+data class SettingRowState(
+    val definition: SettingDefinition,
+    val value: String,
 )
 
-/** Thin M2 checkpoint: the §19.1 scanner-rules registry is editable from the Settings tab. */
+data class SettingsUiState(
+    val query: String = "",
+    val searchHits: List<SettingRowState> = emptyList(),
+    val sections: List<SettingsSection> = SettingsSection.ordered,
+    val openSection: SettingsSection? = null,
+    val sectionRows: List<SettingRowState> = emptyList(),
+)
+
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
 ) : ViewModel() {
 
-    private data class ScannerRules(
-        val instrumentalSuffixes: List<String>,
-        val stemsSuffixes: List<String>,
-        val lenientIgnoreLeadingTrackNumbers: Boolean,
-        val respectNoMedia: Boolean,
-        val ignorePatterns: List<String>,
-    )
+    private val query = MutableStateFlow("")
+    private val openSection = MutableStateFlow<SettingsSection?>(null)
 
-    private data class DurationAndStats(
-        val minimumDurationFilterEnabled: Boolean,
-        val minimumDurationSeconds: Int,
-        val statsCountThresholdPercent: Int,
-        val statsCountThresholdMinutes: Int,
-    )
+    private val searchHits: StateFlow<List<SettingRowState>> = query
+        .debounce(120)
+        .flatMapLatest { q ->
+            if (q.isBlank()) {
+                flowOf(emptyList())
+            } else {
+                val hits = SettingsSearch.search(q)
+                if (hits.isEmpty()) {
+                    flowOf(emptyList())
+                } else {
+                    combine(hits.map { hit ->
+                        settingsRepository.observeValue(hit.definition.key).map { value ->
+                            SettingRowState(hit.definition, value)
+                        }
+                    }) { rows -> rows.toList() }
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val scannerRules = combine(
-        settingsRepository.instrumentalSuffixes,
-        settingsRepository.stemsSuffixes,
-        settingsRepository.lenientIgnoreLeadingTrackNumbers,
-        settingsRepository.respectNoMedia,
-        settingsRepository.ignorePatterns,
-    ) { instrumental, stems, lenient, respectNoMedia, ignorePatterns ->
-        ScannerRules(instrumental, stems, lenient, respectNoMedia, ignorePatterns)
-    }
+    private val sectionRows: StateFlow<List<SettingRowState>> = openSection
+        .flatMapLatest { section ->
+            if (section == null) {
+                flowOf(emptyList())
+            } else {
+                val defs = SettingsRegistry.forSection(section)
+                if (defs.isEmpty()) {
+                    flowOf(emptyList())
+                } else {
+                    combine(defs.map { def ->
+                        settingsRepository.observeValue(def.key).map { value ->
+                            SettingRowState(def, value)
+                        }
+                    }) { rows -> rows.toList() }
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val durationAndStats = combine(
-        settingsRepository.minimumDurationFilterEnabled,
-        settingsRepository.minimumDurationSeconds,
-        settingsRepository.statsCountThresholdPercent,
-        settingsRepository.statsCountThresholdMinutes,
-    ) { filterEnabled, seconds, percent, minutes ->
-        DurationAndStats(filterEnabled, seconds, percent, minutes)
-    }
-
-    val uiState: StateFlow<SettingsUiState> = combine(scannerRules, durationAndStats) { rules, duration ->
+    val uiState: StateFlow<SettingsUiState> = combine(
+        query,
+        searchHits,
+        openSection,
+        sectionRows,
+    ) { q, hits, section, rows ->
         SettingsUiState(
-            instrumentalSuffixes = rules.instrumentalSuffixes,
-            stemsSuffixes = rules.stemsSuffixes,
-            lenientIgnoreLeadingTrackNumbers = rules.lenientIgnoreLeadingTrackNumbers,
-            respectNoMedia = rules.respectNoMedia,
-            ignorePatterns = rules.ignorePatterns,
-            minimumDurationFilterEnabled = duration.minimumDurationFilterEnabled,
-            minimumDurationSeconds = duration.minimumDurationSeconds,
-            statsCountThresholdPercent = duration.statsCountThresholdPercent,
-            statsCountThresholdMinutes = duration.statsCountThresholdMinutes,
+            query = q,
+            searchHits = hits,
+            sections = SettingsSection.ordered,
+            openSection = section,
+            sectionRows = rows,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
-    fun setInstrumentalSuffixes(value: List<String>) =
-        viewModelScope.launch { settingsRepository.setInstrumentalSuffixes(value) }
+    fun onQueryChange(value: String) {
+        query.value = value
+        if (value.isNotBlank()) {
+            openSection.value = null
+        }
+    }
 
-    fun setStemsSuffixes(value: List<String>) =
-        viewModelScope.launch { settingsRepository.setStemsSuffixes(value) }
+    fun openSection(section: SettingsSection) {
+        openSection.value = section
+        query.value = ""
+    }
 
-    fun setLenientIgnoreLeadingTrackNumbers(value: Boolean) =
-        viewModelScope.launch { settingsRepository.setLenientIgnoreLeadingTrackNumbers(value) }
+    fun closeSection() {
+        openSection.value = null
+    }
 
-    fun setRespectNoMedia(value: Boolean) =
-        viewModelScope.launch { settingsRepository.setRespectNoMedia(value) }
+    fun setValue(key: String, value: String) {
+        viewModelScope.launch { settingsRepository.setValue(key, value) }
+    }
 
-    fun setIgnorePatterns(value: List<String>) =
-        viewModelScope.launch { settingsRepository.setIgnorePatterns(value) }
-
-    fun setMinimumDurationFilterEnabled(value: Boolean) =
-        viewModelScope.launch { settingsRepository.setMinimumDurationFilterEnabled(value) }
-
-    fun setMinimumDurationSeconds(value: Int) =
-        viewModelScope.launch { settingsRepository.setMinimumDurationSeconds(value) }
-
-    fun setStatsCountThresholdPercent(value: Int) =
-        viewModelScope.launch { settingsRepository.setStatsCountThresholdPercent(value) }
-
-    fun setStatsCountThresholdMinutes(value: Int) =
-        viewModelScope.launch { settingsRepository.setStatsCountThresholdMinutes(value) }
+    fun onAction(key: String) {
+        // Actions (rescan, backup, clear caches…) wire to real side-effects in later slices.
+        // Registry presence + UI affordance are M1; handlers land with their feature owners.
+    }
 }

@@ -1,110 +1,166 @@
 package dev.trackforge.player.feature.settings
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import dev.trackforge.player.core.settings.SettingControlType
+import dev.trackforge.player.core.settings.SettingDefinition
+import dev.trackforge.player.core.settings.SettingsSection
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import kotlin.math.roundToInt
 
-/** Thin M2 checkpoint: the §19.1 scanner-rules registry is editable, not a full settings-search UI (§0). */
+/**
+ * Settings root (§19): search bar over the full registry, then the fifteen section entries.
+ * Section screens and search hits share the same typed control renderer driven by
+ * [SettingDefinition.type].
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
     val uiState by viewModel.uiState.collectAsState()
+    val openSection = uiState.openSection
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Settings") }) }) { padding ->
+    if (openSection != null) {
+        SectionScreen(
+            section = openSection,
+            rows = uiState.sectionRows,
+            onBack = viewModel::closeSection,
+            onSetValue = viewModel::setValue,
+            onAction = viewModel::onAction,
+        )
+        return
+    }
+
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("Settings") }) },
+    ) { padding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
-            item { SectionHeader("Library scanning") }
             item {
-                SwitchRow(
-                    title = "Lenient leading track numbers",
-                    subtitle = "Ignore a leading track number even without a separator",
-                    checked = uiState.lenientIgnoreLeadingTrackNumbers,
-                    onCheckedChange = viewModel::setLenientIgnoreLeadingTrackNumbers,
+                OutlinedTextField(
+                    value = uiState.query,
+                    onValueChange = viewModel::onQueryChange,
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    label = { Text("Search settings") },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (uiState.query.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.onQueryChange("") }) {
+                                Icon(Icons.Filled.Clear, contentDescription = "Clear search")
+                            }
+                        }
+                    },
                 )
             }
-            item {
-                SwitchRow(
-                    title = "Respect .nomedia",
-                    subtitle = "Skip folders containing a .nomedia file",
-                    checked = uiState.respectNoMedia,
-                    onCheckedChange = viewModel::setRespectNoMedia,
-                )
+
+            if (uiState.query.isNotBlank()) {
+                if (uiState.searchHits.isEmpty()) {
+                    item {
+                        Text(
+                            text = "No settings match \"${uiState.query}\".",
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                } else {
+                    items(uiState.searchHits, key = { it.definition.key }) { row ->
+                        SettingControl(
+                            definition = row.definition,
+                            value = row.value,
+                            showSectionLabel = true,
+                            onSetValue = viewModel::setValue,
+                            onAction = viewModel::onAction,
+                        )
+                    }
+                }
+            } else {
+                items(uiState.sections, key = { it.route }) { section ->
+                    ListItem(
+                        headlineContent = { Text(section.title) },
+                        trailingContent = {
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                        },
+                        modifier = Modifier.clickable { viewModel.openSection(section) },
+                    )
+                }
             }
-            item {
-                StringListRow(
-                    title = "Instrumental suffixes",
-                    subtitle = "Comma-separated filename suffixes that mark a variant as Instrumental",
-                    value = uiState.instrumentalSuffixes,
-                    onValueChange = viewModel::setInstrumentalSuffixes,
-                )
-            }
-            item {
-                StringListRow(
-                    title = "Stems suffixes",
-                    subtitle = "Comma-separated filename suffixes that mark a variant as Stems",
-                    value = uiState.stemsSuffixes,
-                    onValueChange = viewModel::setStemsSuffixes,
-                )
-            }
-            item {
-                StringListRow(
-                    title = "Ignore patterns",
-                    subtitle = "Comma-separated glob patterns excluded from scanning",
-                    value = uiState.ignorePatterns,
-                    onValueChange = viewModel::setIgnorePatterns,
-                )
-            }
-            item {
-                SwitchRow(
-                    title = "Minimum duration filter",
-                    subtitle = "Skip files shorter than the threshold below",
-                    checked = uiState.minimumDurationFilterEnabled,
-                    onCheckedChange = viewModel::setMinimumDurationFilterEnabled,
-                )
-            }
-            item {
-                IntRow(
-                    title = "Minimum duration (seconds)",
-                    value = uiState.minimumDurationSeconds,
-                    onValueChange = viewModel::setMinimumDurationSeconds,
-                )
-            }
-            item { HorizontalDivider() }
-            item { SectionHeader("Play-count rule") }
-            item {
-                IntRow(
-                    title = "Count threshold (% listened)",
-                    value = uiState.statsCountThresholdPercent,
-                    onValueChange = viewModel::setStatsCountThresholdPercent,
-                )
-            }
-            item {
-                IntRow(
-                    title = "Count threshold (minutes)",
-                    value = uiState.statsCountThresholdMinutes,
-                    onValueChange = viewModel::setStatsCountThresholdMinutes,
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SectionScreen(
+    section: SettingsSection,
+    rows: List<SettingRowState>,
+    onBack: () -> Unit,
+    onSetValue: (String, String) -> Unit,
+    onAction: (String) -> Unit,
+) {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(section.title) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
+            items(rows, key = { it.definition.key }) { row ->
+                SettingControl(
+                    definition = row.definition,
+                    value = row.value,
+                    showSectionLabel = false,
+                    onSetValue = onSetValue,
+                    onAction = onAction,
                 )
             }
         }
@@ -112,58 +168,265 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
 }
 
 @Composable
-private fun SectionHeader(title: String) {
-    ListItem(headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall) })
-}
+private fun SettingControl(
+    definition: SettingDefinition,
+    value: String,
+    showSectionLabel: Boolean,
+    onSetValue: (String, String) -> Unit,
+    onAction: (String) -> Unit,
+) {
+    val enabled = definition.enabled
+    val supporting = buildString {
+        if (showSectionLabel) {
+            append(definition.section.title)
+            if (definition.summary != null) append(" · ")
+        }
+        definition.summary?.let { append(it) }
+    }.ifBlank { null }
 
-@Composable
-private fun SwitchRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(subtitle) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = onCheckedChange) },
-    )
-}
-
-@Composable
-private fun StringListRow(title: String, subtitle: String, value: List<String>, onValueChange: (List<String>) -> Unit) {
-    var text by remember(value) { mutableStateOf(value.joinToString(", ")) }
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                label = { Text(subtitle) },
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                singleLine = true,
+    when (definition.type) {
+        SettingControlType.TOGGLE -> {
+            ListItem(
+                headlineContent = { Text(definition.title) },
+                supportingContent = supporting?.let { { Text(it) } },
+                trailingContent = {
+                    Switch(
+                        checked = value.toBooleanStrictOrNull() ?: false,
+                        onCheckedChange = { if (enabled) onSetValue(definition.key, it.toString()) },
+                        enabled = enabled,
+                    )
+                },
             )
-        },
-    )
-    // Commit on every keystroke: the settings store already debounces via Room/Flow, and this
-    // avoids needing a separate "save" affordance for a handful of rarely-edited fields.
-    LaunchedEffect(text) {
-        val parsed = text.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        if (parsed != value) onValueChange(parsed)
+        }
+
+        SettingControlType.SLIDER -> {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text(definition.title, style = MaterialTheme.typography.bodyLarge)
+                supporting?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (definition.intRange != null) {
+                    val range = definition.intRange!!
+                    val current = (value.toIntOrNull() ?: range.first).coerceIn(range)
+                    Text("$current", style = MaterialTheme.typography.labelMedium)
+                    Slider(
+                        value = current.toFloat(),
+                        onValueChange = { if (enabled) onSetValue(definition.key, it.roundToInt().toString()) },
+                        valueRange = range.first.toFloat()..range.last.toFloat(),
+                        steps = (range.last - range.first - 1).coerceAtLeast(0),
+                        enabled = enabled,
+                    )
+                } else if (definition.floatRange != null) {
+                    val range = definition.floatRange!!
+                    val current = (value.toFloatOrNull() ?: range.start).coerceIn(range.start, range.endInclusive)
+                    Text(String.format("%.1f", current), style = MaterialTheme.typography.labelMedium)
+                    Slider(
+                        value = current,
+                        onValueChange = {
+                            if (enabled) {
+                                val stepped = (it / definition.floatStep).roundToInt() * definition.floatStep
+                                onSetValue(definition.key, stepped.toString())
+                            }
+                        },
+                        valueRange = range.start..range.endInclusive,
+                        enabled = enabled,
+                    )
+                }
+            }
+        }
+
+        SettingControlType.DROPDOWN -> {
+            DropdownSettingRow(
+                definition = definition,
+                value = value,
+                supporting = supporting,
+                enabled = enabled,
+                onSetValue = onSetValue,
+            )
+        }
+
+        SettingControlType.MULTI_SELECT -> {
+            MultiSelectRow(
+                definition = definition,
+                value = value,
+                supporting = supporting,
+                enabled = enabled,
+                onSetValue = onSetValue,
+            )
+        }
+
+        SettingControlType.LIST_EDITOR, SettingControlType.TEXT -> {
+            var text by remember(definition.key, value) { mutableStateOf(displayListOrText(definition, value)) }
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text(definition.title, style = MaterialTheme.typography.bodyLarge)
+                supporting?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it
+                        if (enabled) {
+                            val stored = if (definition.type == SettingControlType.LIST_EDITOR) {
+                                encodeCommaList(it)
+                            } else {
+                                it
+                            }
+                            onSetValue(definition.key, stored)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    singleLine = definition.type == SettingControlType.TEXT,
+                    enabled = enabled,
+                    visualTransformation = if (definition.masked) {
+                        PasswordVisualTransformation()
+                    } else {
+                        VisualTransformation.None
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (definition.masked) KeyboardType.Password else KeyboardType.Text,
+                    ),
+                )
+            }
+        }
+
+        SettingControlType.ACTION -> {
+            ListItem(
+                headlineContent = { Text(definition.title) },
+                supportingContent = supporting?.let { { Text(it) } },
+                trailingContent = {
+                    TextButton(onClick = { if (enabled) onAction(definition.key) }, enabled = enabled) {
+                        Text("Run")
+                    }
+                },
+            )
+        }
+
+        SettingControlType.EDITOR, SettingControlType.FOLDER_PICKER -> {
+            ListItem(
+                headlineContent = { Text(definition.title) },
+                supportingContent = {
+                    Text(
+                        buildString {
+                            supporting?.let { append(it); append(" · ") }
+                            append(if (enabled) "Editor not wired yet" else "Disabled")
+                        },
+                    )
+                },
+            )
+        }
+
+        SettingControlType.INFO -> {
+            ListItem(
+                headlineContent = { Text(definition.title) },
+                supportingContent = { Text(definition.summary.orEmpty()) },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DropdownSettingRow(
+    definition: SettingDefinition,
+    value: String,
+    supporting: String?,
+    enabled: Boolean,
+    onSetValue: (String, String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val label = definition.options.firstOrNull { it.value == value }?.label ?: value
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(definition.title, style = MaterialTheme.typography.bodyLarge)
+        supporting?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { if (enabled) expanded = it }) {
+            OutlinedTextField(
+                value = label,
+                onValueChange = {},
+                readOnly = true,
+                enabled = enabled,
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                modifier = Modifier
+                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+            )
+            ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                definition.options.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option.label) },
+                        onClick = {
+                            onSetValue(definition.key, option.value)
+                            expanded = false
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun IntRow(title: String, value: Int, onValueChange: (Int) -> Unit) {
-    var text by remember(value) { mutableStateOf(value.toString()) }
-    ListItem(
-        headlineContent = { Text(title) },
-        trailingContent = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { input ->
-                    text = input
-                    input.toIntOrNull()?.let { if (it != value) onValueChange(it) }
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true,
-                modifier = Modifier.width(88.dp).padding(start = 8.dp),
-            )
-        },
-    )
+private fun MultiSelectRow(
+    definition: SettingDefinition,
+    value: String,
+    supporting: String?,
+    enabled: Boolean,
+    onSetValue: (String, String) -> Unit,
+) {
+    var selected by remember(value) { mutableStateOf(decodeJsonStringList(value).toSet()) }
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(definition.title, style = MaterialTheme.typography.bodyLarge)
+        supporting?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        definition.options.chunked(3).forEach { chunk ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                chunk.forEach { option ->
+                    FilterChip(
+                        selected = option.value in selected,
+                        onClick = {
+                            if (!enabled) return@FilterChip
+                            val next = if (option.value in selected) {
+                                selected - option.value
+                            } else {
+                                selected + option.value
+                            }
+                            selected = next
+                            onSetValue(definition.key, encodeJsonStringList(next.toList()))
+                        },
+                        label = { Text(option.label) },
+                        enabled = enabled,
+                    )
+                }
+            }
+        }
+    }
 }
+
+private fun displayListOrText(definition: SettingDefinition, value: String): String {
+    if (definition.type != SettingControlType.LIST_EDITOR) return value
+    return decodeJsonStringList(value).joinToString(", ")
+}
+
+private fun encodeCommaList(text: String): String {
+    val items = text.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    return encodeJsonStringList(items)
+}
+
+private fun decodeJsonStringList(raw: String): List<String> {
+    if (raw.isBlank()) return emptyList()
+    return runCatching {
+        Json.decodeFromString(ListSerializer(String.serializer()), raw)
+    }.getOrElse {
+        raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    }
+}
+
+private fun encodeJsonStringList(items: List<String>): String =
+    Json.encodeToString(ListSerializer(String.serializer()), items)

@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test
 class DefaultSettingsRepositoryTest {
 
     @Test
-    fun `unset settings fall back to their declared defaults`() = runTest {
+    fun `unset settings fall back to registry defaults`() = runTest {
         val dao = mockk<SettingsDao> {
             every { observe(any()) } returns MutableStateFlow(null)
         }
@@ -28,14 +28,13 @@ class DefaultSettingsRepositoryTest {
         assertThat(repository.ignorePatterns.first()).isEmpty()
         assertThat(repository.minimumDurationFilterEnabled.first()).isFalse()
         assertThat(repository.minimumDurationSeconds.first()).isEqualTo(0)
+        assertThat(repository.observeValue("playback.gapless").first()).isEqualTo("true")
     }
 
     @Test
     fun `a stored list setting round-trips through JSON encoding`() = runTest {
         val stored = MutableStateFlow<SettingEntry?>(null)
         val dao = mockk<SettingsDao> {
-            // The repository's constructor eagerly wires a Flow for every declared setting, not
-            // just the one this test cares about — an unstubbed key throws under strict MockK.
             every { observe(any()) } returns MutableStateFlow(null)
             every { observe(SettingsKeys.IGNORE_PATTERNS) } returns stored
             coEvery { upsert(any()) } answers { stored.value = firstArg() }
@@ -56,8 +55,12 @@ class DefaultSettingsRepositoryTest {
             every { observe(any()) } returns MutableStateFlow(null)
             every { observe(SettingsKeys.RESPECT_NOMEDIA) } returns boolStored
             every { observe(SettingsKeys.MINIMUM_DURATION_SECONDS) } returns intStored
-            coEvery { upsert(match { it.settingKey == SettingsKeys.RESPECT_NOMEDIA }) } answers { boolStored.value = firstArg() }
-            coEvery { upsert(match { it.settingKey == SettingsKeys.MINIMUM_DURATION_SECONDS }) } answers { intStored.value = firstArg() }
+            coEvery { upsert(match { it.settingKey == SettingsKeys.RESPECT_NOMEDIA }) } answers {
+                boolStored.value = firstArg()
+            }
+            coEvery { upsert(match { it.settingKey == SettingsKeys.MINIMUM_DURATION_SECONDS }) } answers {
+                intStored.value = firstArg()
+            }
         }
         val repository = DefaultSettingsRepository(dao)
 
@@ -66,5 +69,19 @@ class DefaultSettingsRepositoryTest {
 
         assertThat(repository.respectNoMedia.first()).isFalse()
         assertThat(repository.minimumDurationSeconds.first()).isEqualTo(30)
+    }
+
+    @Test
+    fun `slider setValue clamps to registry range`() = runTest {
+        val stored = MutableStateFlow<SettingEntry?>(null)
+        val dao = mockk<SettingsDao> {
+            every { observe(any()) } returns MutableStateFlow(null)
+            every { observe(SettingsKeys.MINIMUM_DURATION_SECONDS) } returns stored
+            coEvery { upsert(any()) } answers { stored.value = firstArg() }
+        }
+        val repository = DefaultSettingsRepository(dao)
+
+        repository.setValue(SettingsKeys.MINIMUM_DURATION_SECONDS, "999")
+        assertThat(repository.observeValue(SettingsKeys.MINIMUM_DURATION_SECONDS).first()).isEqualTo("60")
     }
 }

@@ -2,8 +2,18 @@ package dev.trackforge.player.core.settings
 
 import kotlinx.coroutines.flow.Flow
 
-/** Typed, reactive access to the settings store (§19.1 scanner-rules subset). */
+/**
+ * Typed + generic access to the settings store. Defaults and allowed ranges come from
+ * [SettingsRegistry]; values are string-encoded in Room (§4/§19).
+ */
 interface SettingsRepository {
+    /** Raw stored string (or registry default when unset). */
+    fun observeValue(key: String): Flow<String>
+
+    suspend fun setValue(key: String, value: String)
+
+    // --- Convenience typed accessors for live consumers -------------------------
+
     val instrumentalSuffixes: Flow<List<String>>
     val stemsSuffixes: Flow<List<String>>
     val lenientIgnoreLeadingTrackNumbers: Flow<Boolean>
