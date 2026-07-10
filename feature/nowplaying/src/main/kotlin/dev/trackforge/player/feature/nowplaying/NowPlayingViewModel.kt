@@ -4,8 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.data.PracticeRepository
-import dev.trackforge.player.core.data.QueueRepository
-import dev.trackforge.player.core.model.PlaybackState
+import dev.trackforge.player.core.data.playback.PlaybackController
+import dev.trackforge.player.core.data.playback.PlaybackSession
 import dev.trackforge.player.core.model.PracticeLoop
 import dev.trackforge.player.core.model.PracticeMarker
 import dev.trackforge.player.core.model.PracticeState
@@ -22,47 +22,49 @@ import javax.inject.Inject
 
 data class NowPlayingUiState(
     val currentSong: Song? = null,
-    val playbackState: PlaybackState = PlaybackState(),
+    val isPlaying: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
     val loops: List<PracticeLoop> = emptyList(),
     val markers: List<PracticeMarker> = emptyList(),
     val practiceState: PracticeState? = null,
 )
 
 /**
- * Thin M3 checkpoint: the practice suite (saved A-B loops, cue markers, speed) is usable for
- * whatever song is current in the queue. No transport controls here — actual playback is
- * engine work that hasn't landed yet (§B/§C); this only proves the practice data is wired.
+ * Now Playing: transport (§9/§18.4) + practice-suite overlay data (§11). Audio still rides the
+ * simulated engine until native decode lands; transport commands go through [PlaybackController]
+ * so Media3 session state stays consistent.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class NowPlayingViewModel @Inject constructor(
-    private val queueRepository: QueueRepository,
+    private val playbackController: PlaybackController,
     private val practiceRepository: PracticeRepository,
 ) : ViewModel() {
 
-    private val currentSongAndPlayback = combine(
-        queueRepository.observeQueueWithSongs(),
-        queueRepository.observePlaybackState(),
-    ) { entries, playbackState ->
-        val currentSong = entries.firstOrNull { it.queueItem.id == playbackState.currentQueueItemId }?.song
-        currentSong to playbackState
-    }
-
-    val uiState: StateFlow<NowPlayingUiState> = currentSongAndPlayback
-        .flatMapLatest { (song, playbackState) ->
+    val uiState: StateFlow<NowPlayingUiState> = playbackController.session
+        .flatMapLatest { session ->
+            val song = session.currentSong
             if (song == null) {
-                flowOf(NowPlayingUiState(currentSong = null, playbackState = playbackState))
+                flowOf(session.toUiState(loops = emptyList(), markers = emptyList(), practiceState = null))
             } else {
                 combine(
                     practiceRepository.observeLoops(song.id),
                     practiceRepository.observeMarkers(song.id),
                     practiceRepository.observeState(song.id),
                 ) { loops, markers, practiceState ->
-                    NowPlayingUiState(song, playbackState, loops, markers, practiceState)
+                    session.toUiState(loops, markers, practiceState)
                 }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), NowPlayingUiState())
+
+    fun play() = playbackController.play()
+    fun pause() = playbackController.pause()
+    fun togglePlayPause() = playbackController.togglePlayPause()
+    fun skipToNext() = playbackController.skipToNext()
+    fun skipToPrevious() = playbackController.skipToPrevious()
+    fun seekTo(positionMs: Long) = playbackController.seekTo(positionMs)
 
     fun addLoop(songId: Long, name: String, startMs: Long, endMs: Long) {
         viewModelScope.launch { practiceRepository.addLoop(songId, name, startMs, endMs) }
@@ -87,4 +89,18 @@ class NowPlayingViewModel @Inject constructor(
     fun setSpeed(songId: Long, speedPct: Int) {
         viewModelScope.launch { practiceRepository.setSpeed(songId, speedPct) }
     }
+
+    private fun PlaybackSession.toUiState(
+        loops: List<PracticeLoop>,
+        markers: List<PracticeMarker>,
+        practiceState: PracticeState?,
+    ) = NowPlayingUiState(
+        currentSong = currentSong,
+        isPlaying = isPlaying,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        loops = loops,
+        markers = markers,
+        practiceState = practiceState,
+    )
 }

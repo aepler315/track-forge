@@ -4,7 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.data.LibraryRepository
-import dev.trackforge.player.core.data.QueueRepository
+import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.search.SearchRepository
 import dev.trackforge.player.core.model.Song
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -18,7 +18,6 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class SongsUiState(
@@ -31,7 +30,7 @@ data class SongsUiState(
 @HiltViewModel
 class SongsViewModel @Inject constructor(
     libraryRepository: LibraryRepository,
-    private val queueRepository: QueueRepository,
+    private val playbackController: PlaybackController,
     private val searchRepository: SearchRepository,
 ) : ViewModel() {
 
@@ -56,8 +55,8 @@ class SongsViewModel @Inject constructor(
         query.value = value
     }
 
-    /** Tap-to-play: jumps the song to the front of the queue and makes it current (§18.1). */
+    /** Tap-to-play: front of queue + start transport (§18.1). */
     fun play(songId: Long) {
-        viewModelScope.launch { queueRepository.playNow(songId) }
+        playbackController.playSong(songId)
     }
 }

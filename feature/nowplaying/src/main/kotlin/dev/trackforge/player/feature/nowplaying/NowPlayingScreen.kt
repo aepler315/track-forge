@@ -12,6 +12,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -21,6 +25,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -29,13 +34,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import dev.trackforge.player.core.model.PracticeLoop
+import java.util.Locale
+import kotlin.math.max
 
-/** Thin M3 checkpoint: practice tools for the current song (§ none — greenfield, no spec anchor). */
+/** Now Playing shell: transport (§18.4) + practice tools for the current song (§11). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
@@ -61,6 +69,18 @@ fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
                 ListItem(
                     headlineContent = { Text(song.title ?: song.fileName) },
                     supportingContent = { Text(song.artist ?: "Unknown artist") },
+                )
+            }
+
+            item {
+                TransportSection(
+                    isPlaying = uiState.isPlaying,
+                    positionMs = uiState.positionMs,
+                    durationMs = uiState.durationMs,
+                    onSeek = viewModel::seekTo,
+                    onPrevious = viewModel::skipToPrevious,
+                    onToggle = viewModel::togglePlayPause,
+                    onNext = viewModel::skipToNext,
                 )
             }
 
@@ -147,7 +167,7 @@ fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
                     )
                     Button(onClick = {
                         val label = newMarkerLabel.ifBlank { "Marker ${uiState.markers.size + 1}" }
-                        viewModel.addMarkerAtCurrentPosition(song.id, label, uiState.playbackState.positionMs)
+                        viewModel.addMarkerAtCurrentPosition(song.id, label, uiState.positionMs)
                         newMarkerLabel = ""
                     }) {
                         Text("Add at current position")
@@ -175,6 +195,52 @@ fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
 }
 
 @Composable
+private fun TransportSection(
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    onSeek: (Long) -> Unit,
+    onPrevious: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val duration = max(durationMs, 1L)
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Slider(
+            value = positionMs.coerceIn(0L, duration).toFloat(),
+            onValueChange = { onSeek(it.toLong()) },
+            valueRange = 0f..duration.toFloat(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(formatMs(positionMs), style = MaterialTheme.typography.bodySmall)
+            Text(formatMs(durationMs), style = MaterialTheme.typography.bodySmall)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onPrevious) {
+                Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous")
+            }
+            IconButton(onClick = onToggle) {
+                if (isPlaying) {
+                    Icon(Icons.Filled.Pause, contentDescription = "Pause")
+                } else {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = "Play")
+                }
+            }
+            IconButton(onClick = onNext) {
+                Icon(Icons.Filled.SkipNext, contentDescription = "Next")
+            }
+        }
+    }
+}
+
+@Composable
 private fun SectionHeader(title: String) {
     ListItem(headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall) })
 }
@@ -193,4 +259,11 @@ private fun LoopRow(loop: PracticeLoop, isActive: Boolean, onToggleActive: () ->
             }
         },
     )
+}
+
+private fun formatMs(ms: Long): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    val m = totalSec / 60
+    val s = totalSec % 60
+    return String.format(Locale.US, "%d:%02d", m, s)
 }

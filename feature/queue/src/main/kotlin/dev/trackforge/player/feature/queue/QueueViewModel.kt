@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.data.QueueEntry
 import dev.trackforge.player.core.data.QueueRepository
+import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.model.PlaybackState
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -18,10 +19,11 @@ data class QueueUiState(
     val playbackState: PlaybackState = PlaybackState(),
 )
 
-/** Thin M2 checkpoint: the explicit queue (§9) is browsable and controllable from the UI. */
+/** Explicit queue (§9): browse, remove, and tap-to-play via [PlaybackController]. */
 @HiltViewModel
 class QueueViewModel @Inject constructor(
     private val queueRepository: QueueRepository,
+    private val playbackController: PlaybackController,
 ) : ViewModel() {
 
     val uiState: StateFlow<QueueUiState> = combine(
@@ -31,7 +33,7 @@ class QueueViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), QueueUiState())
 
     fun playItem(queueItemId: Long) {
-        viewModelScope.launch { queueRepository.setCurrentItem(queueItemId, positionMs = 0) }
+        playbackController.playQueueItem(queueItemId)
     }
 
     fun remove(queueItemId: Long) {

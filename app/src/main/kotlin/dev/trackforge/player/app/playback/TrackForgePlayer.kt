@@ -1,0 +1,150 @@
+package dev.trackforge.player.app.playback
+
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.SimpleBasePlayer
+import androidx.media3.common.util.UnstableApi
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import dev.trackforge.player.core.data.playback.PlaybackController
+import dev.trackforge.player.core.data.playback.PlaybackSession
+import dev.trackforge.player.core.model.RepeatMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+
+/**
+ * Media3 [Player] adapter over [PlaybackController] (§2 / M1). Media3 owns notification,
+ * lock screen, AVRCP, and (later) Android Auto — never decode. Commands are forwarded to
+ * the controller; state is rebuilt from [PlaybackController.session].
+ */
+@UnstableApi
+class TrackForgePlayer(
+    private val controller: PlaybackController,
+    private val scope: CoroutineScope,
+) : SimpleBasePlayer(Looper.getMainLooper()) {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var latestSession: PlaybackSession = controller.session.value
+
+    init {
+        scope.launch {
+            controller.session.collectLatest { session ->
+                latestSession = session
+                mainHandler.post { invalidateState() }
+            }
+        }
+    }
+
+    override fun getState(): State {
+        val session = latestSession
+        val song = session.currentSong
+        val mediaItem = if (song != null) {
+            MediaItem.Builder()
+                .setMediaId(song.id.toString())
+                .setUri(song.docUri)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(song.title ?: song.fileName)
+                        .setArtist(song.artist)
+                        .setAlbumTitle(song.album)
+                        .build(),
+                )
+                .build()
+        } else {
+            null
+        }
+
+        val playbackState = when {
+            mediaItem == null -> Player.STATE_IDLE
+            session.isPlaying -> Player.STATE_READY
+            session.durationMs > 0L && session.positionMs >= session.durationMs -> Player.STATE_ENDED
+            else -> Player.STATE_READY
+        }
+
+        val builder = State.Builder()
+            .setAvailableCommands(
+                Player.Commands.Builder()
+                    .add(Player.COMMAND_PLAY_PAUSE)
+                    .add(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
+                    .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_TO_NEXT)
+                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+                    .add(Player.COMMAND_GET_TIMELINE)
+                    .add(Player.COMMAND_GET_METADATA)
+                    .build(),
+            )
+            .setPlayWhenReady(session.playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            .setPlaybackState(playbackState)
+            .setRepeatMode(
+                when (session.playbackState.repeatMode) {
+                    RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+                    RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+                    RepeatMode.QUEUE -> Player.REPEAT_MODE_ALL
+                },
+            )
+
+        if (mediaItem != null) {
+            builder
+                .setPlaylist(
+                    listOf(
+                        MediaItemData.Builder(mediaItem.mediaId)
+                            .setMediaItem(mediaItem)
+                            .setDurationUs(
+                                if (session.durationMs > 0L) {
+                                    session.durationMs * 1_000L
+                                } else {
+                                    C.TIME_UNSET
+                                },
+                            )
+                            .build(),
+                    ),
+                )
+                .setContentPositionMs(session.positionMs)
+        }
+
+        return builder.build()
+    }
+
+    override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        if (playWhenReady) controller.play() else controller.pause()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handlePrepare(): ListenableFuture<*> = Futures.immediateVoidFuture()
+
+    override fun handleSeek(
+        mediaItemIndex: Int,
+        positionMs: Long,
+        seekCommand: Int,
+    ): ListenableFuture<*> {
+        when (seekCommand) {
+            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> controller.skipToNext()
+            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ->
+                controller.skipToPrevious()
+            else -> {
+                if (positionMs != C.TIME_UNSET) {
+                    controller.seekTo(positionMs.coerceAtLeast(0L))
+                }
+            }
+        }
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleStop(): ListenableFuture<*> {
+        controller.stop()
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleRelease(): ListenableFuture<*> {
+        controller.stop()
+        return Futures.immediateVoidFuture()
+    }
+}
