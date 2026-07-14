@@ -61,6 +61,14 @@ android {
         }
     }
 
+    // Package amalgamated libffmpeg.so per ABI next to libtrackforge_engine.so (§2 LGPL).
+    // Layout: third_party/ffmpeg/prebuilts/<abi>/libffmpeg.so (from build_android_lgpl.sh).
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir("src/main/cpp/third_party/ffmpeg/prebuilts")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

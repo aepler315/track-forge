@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -15,9 +16,14 @@
 #define TF_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TF_LOG_TAG, __VA_ARGS__)
 
 #if defined(TF_HAVE_FFMPEG)
-// Placeholders — full demux/decode lands when third_party/ffmpeg prebuilts are present.
 extern "C" {
-// Intentionally empty until libav* headers are on the include path.
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/error.h>
+#include <libavutil/opt.h>
+#include <libavutil/samplefmt.h>
+#include <libswresample/swresample.h>
 }
 #endif
 
@@ -46,7 +52,64 @@ uint16_t RdU16LE(const uint8_t* p) {
     return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
 }
 
+#if defined(TF_HAVE_FFMPEG)
+
+constexpr int kAvioBufSize = 64 * 1024;
+
+int AvioRead(void* opaque, uint8_t* buf, int buf_size) {
+    const int fd = *static_cast<int*>(opaque);
+    const ssize_t n = ::read(fd, buf, static_cast<size_t>(buf_size));
+    if (n == 0) return AVERROR_EOF;
+    if (n < 0) return AVERROR(EIO);
+    return static_cast<int>(n);
+}
+
+int64_t AvioSeek(void* opaque, int64_t offset, int whence) {
+    const int fd = *static_cast<int*>(opaque);
+    if (whence == AVSEEK_SIZE) {
+        struct stat st {};
+        if (::fstat(fd, &st) != 0) return AVERROR(EIO);
+        return static_cast<int64_t>(st.st_size);
+    }
+    int std_whence = SEEK_SET;
+    if (whence == SEEK_CUR) std_whence = SEEK_CUR;
+    else if (whence == SEEK_END) std_whence = SEEK_END;
+    else if (whence == SEEK_SET) std_whence = SEEK_SET;
+    else return AVERROR(EINVAL);
+    const off_t r = ::lseek(fd, static_cast<off_t>(offset), std_whence);
+    if (r < 0) return AVERROR(EIO);
+    return static_cast<int64_t>(r);
+}
+
+const char* AvErr(int err) {
+    static thread_local char buf[AV_ERROR_MAX_STRING_SIZE];
+    av_strerror(err, buf, sizeof(buf));
+    return buf;
+}
+
+#endif  // TF_HAVE_FFMPEG
+
 }  // namespace
+
+#if defined(TF_HAVE_FFMPEG)
+struct DecodeLane::FfmpegState {
+    AVFormatContext* fmt = nullptr;
+    AVCodecContext* codec = nullptr;
+    SwrContext* swr = nullptr;
+    AVIOContext* avio = nullptr;
+    uint8_t* avio_buf = nullptr;
+    AVPacket* packet = nullptr;
+    AVFrame* frame = nullptr;
+    int stream_index = -1;
+    int src_rate = 0;
+    // Leftover interleaved float from last convert not yet pushed to the ring.
+    std::vector<float> pending;
+    size_t pending_off = 0;
+};
+#else
+// Complete type for unique_ptr when FFmpeg is not linked.
+struct DecodeLane::FfmpegState {};
+#endif
 
 DecodeLane::DecodeLane() {
     ring_ = std::make_unique<SpscRing>(kRingSamples);
@@ -89,7 +152,6 @@ bool DecodeLane::Open(int fd, const char* uri, int64_t duration_ms, int64_t star
         TF_LOGW("No decoder accepted fd for %s — lane will emit silence", uri_.c_str());
         decode_failed_.store(true, std::memory_order_release);
         backend_ = Backend::None;
-        // Keep fd so Release can close it; silence path still advances by duration.
         open_.store(true, std::memory_order_release);
         sample_rate_.store(48000, std::memory_order_release);
         channels_.store(kEngineChannels, std::memory_order_release);
@@ -176,17 +238,13 @@ size_t DecodeLane::PullInterleaved(float* out, int frames, int channels) {
     if (got < want) {
         std::memset(out + got, 0, (want - got) * sizeof(float));
     }
-    // Position advances by frames requested (callback timebase) when playing;
-    // engine owns play state and decides whether to call us.
     const int eng_ch = channels_.load(std::memory_order_relaxed);
     if (eng_ch > 0 && got > 0) {
         const int64_t frame_delta = static_cast<int64_t>(got / static_cast<size_t>(eng_ch));
         consumed_frames_.fetch_add(frame_delta, std::memory_order_relaxed);
     } else if (got == 0 && backend_ == Backend::None) {
-        // Silence lane: still advance so duration-based end works without audio.
         consumed_frames_.fetch_add(frames, std::memory_order_relaxed);
     } else if (got == 0 && eos_.load(std::memory_order_acquire)) {
-        // At EOS with drained ring: advance remaining so Ended can latch.
         consumed_frames_.fetch_add(frames, std::memory_order_relaxed);
     }
     return got / static_cast<size_t>(channels > 0 ? channels : 1);
@@ -196,6 +254,17 @@ int64_t DecodeLane::PositionMs() const {
     const int rate = sample_rate_.load(std::memory_order_acquire);
     if (rate <= 0) return 0;
     return (consumed_frames_.load(std::memory_order_acquire) * 1000) / rate;
+}
+
+bool DecodeLane::PushInterleavedToRing(const float* samples, size_t sample_count) {
+    size_t written = 0;
+    while (written < sample_count && worker_run_.load(std::memory_order_acquire)) {
+        written += ring_->push(samples + written, sample_count - written);
+        if (written < sample_count) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    return written == sample_count;
 }
 
 void DecodeLane::WorkerMain() {
@@ -220,7 +289,6 @@ void DecodeLane::WorkerMain() {
             continue;
         }
 
-        // Keep ≥ ~200 ms in the ring; stop filling when nearly full.
         const size_t avail = ring_->available_write();
         const int rate = sample_rate_.load(std::memory_order_relaxed);
         const size_t low_water = static_cast<size_t>(rate) * kEngineChannels / 5;  // 200 ms
@@ -260,7 +328,6 @@ bool DecodeLane::OpenWav(int fd) {
     int data_offset = -1;
     int data_size = 0;
 
-    // Walk chunks until data.
     for (;;) {
         uint8_t ch[8];
         if (!ReadFully(fd, ch, 8)) return false;
@@ -281,14 +348,12 @@ bool DecodeLane::OpenWav(int fd) {
             data_size = static_cast<int>(size);
             break;
         } else {
-            // Skip unknown chunk (pad to even).
             const off_t skip = static_cast<off_t>(size) + (size & 1);
             if (lseek(fd, skip, SEEK_CUR) < 0) return false;
         }
     }
 
     if (data_offset < 0 || channels < 1 || sample_rate < 1) return false;
-    // PCM integer or IEEE float only for the interim path.
     const bool ieee = (audio_format == 3);
     const bool pcm = (audio_format == 1);
     if (!pcm && !ieee) return false;
@@ -309,7 +374,6 @@ bool DecodeLane::OpenWav(int fd) {
     sample_rate_.store(sample_rate, std::memory_order_release);
     channels_.store(kEngineChannels, std::memory_order_release);
 
-    // Prefer file-derived duration when tags didn't provide one.
     if (duration_ms_.load(std::memory_order_relaxed) <= 0 && sample_rate > 0) {
         duration_ms_.store((wav_.frame_count * 1000) / sample_rate, std::memory_order_release);
     }
@@ -350,7 +414,6 @@ void DecodeLane::DecodeWavChunk() {
         return;
     }
 
-    // Convert to interleaved engine stereo float.
     if (decode_scratch_.size() < frames * kEngineChannels) {
         decode_scratch_.resize(frames * kEngineChannels);
     }
@@ -378,7 +441,6 @@ void DecodeLane::DecodeWavChunk() {
                 if (s & 0x800000) s |= static_cast<int32_t>(0xFF000000);
                 return static_cast<float>(s) / 8388608.f;
             }
-            // 32-bit PCM
             const int32_t s = static_cast<int32_t>(
                 p[0] | (p[1] << 8) | (p[2] << 16) | (p[3] << 24));
             return static_cast<float>(s) / 2147483648.f;
@@ -394,43 +456,366 @@ void DecodeLane::DecodeWavChunk() {
         out[i * 2 + 1] = R;
     }
 
-    size_t written = 0;
-    const size_t total = frames * kEngineChannels;
-    while (written < total && worker_run_.load(std::memory_order_acquire)) {
-        written += ring_->push(out + written, total - written);
-        if (written < total) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-    }
+    PushInterleavedToRing(out, frames * kEngineChannels);
     wav_.frame_pos += static_cast<int64_t>(frames);
     if (wav_.frame_pos >= wav_.frame_count) {
         eos_.store(true, std::memory_order_release);
     }
 }
 
-bool DecodeLane::OpenFfmpeg(int /*fd*/) {
-#if defined(TF_HAVE_FFMPEG)
-    // Full demux/decode (AVIOContext on fd) lands with vendored libav*.
+// --- FFmpeg backend (§8.2 full matrix via LGPL libffmpeg.so) -----------------
+
+bool DecodeLane::OpenFfmpeg(int fd) {
+#if !defined(TF_HAVE_FFMPEG)
+    (void)fd;
     return false;
 #else
-    return false;
+    if (fd < 0) return false;
+    if (lseek(fd, 0, SEEK_SET) < 0) return false;
+
+    auto state = std::make_unique<FfmpegState>();
+    state->avio_buf = static_cast<uint8_t*>(av_malloc(kAvioBufSize));
+    if (!state->avio_buf) return false;
+
+    state->avio = avio_alloc_context(
+        state->avio_buf, kAvioBufSize,
+        /*write_flag=*/0,
+        /*opaque=*/&fd_,
+        AvioRead, nullptr, AvioSeek);
+    if (!state->avio) {
+        av_free(state->avio_buf);
+        state->avio_buf = nullptr;
+        return false;
+    }
+    // avio owns avio_buf after success.
+    state->avio_buf = nullptr;
+
+    state->fmt = avformat_alloc_context();
+    if (!state->fmt) {
+        CloseFfmpeg();
+        return false;
+    }
+    state->fmt->pb = state->avio;
+    state->fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+
+    int err = avformat_open_input(&state->fmt, uri_.empty() ? "fd" : uri_.c_str(),
+                                  nullptr, nullptr);
+    if (err < 0) {
+        TF_LOGW("avformat_open_input: %s", AvErr(err));
+        // avformat_open_input frees fmt on failure sometimes; neutralize.
+        if (state->fmt) {
+            // pb still ours if open failed early
+            state->fmt->pb = nullptr;
+            avformat_free_context(state->fmt);
+            state->fmt = nullptr;
+        }
+        avio_context_free(&state->avio);
+        return false;
+    }
+
+    err = avformat_find_stream_info(state->fmt, nullptr);
+    if (err < 0) {
+        TF_LOGW("avformat_find_stream_info: %s", AvErr(err));
+        ffmpeg_ = std::move(state);
+        CloseFfmpeg();
+        return false;
+    }
+
+    err = av_find_best_stream(state->fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    if (err < 0) {
+        TF_LOGW("no audio stream: %s", AvErr(err));
+        ffmpeg_ = std::move(state);
+        CloseFfmpeg();
+        return false;
+    }
+    state->stream_index = err;
+    AVStream* stream = state->fmt->streams[state->stream_index];
+    const AVCodec* decoder = avcodec_find_decoder(stream->codecpar->codec_id);
+    if (!decoder) {
+        TF_LOGW("no decoder for codec_id=%d", static_cast<int>(stream->codecpar->codec_id));
+        ffmpeg_ = std::move(state);
+        CloseFfmpeg();
+        return false;
+    }
+
+    state->codec = avcodec_alloc_context3(decoder);
+    if (!state->codec) {
+        ffmpeg_ = std::move(state);
+        CloseFfmpeg();
+        return false;
+    }
+    err = avcodec_parameters_to_context(state->codec, stream->codecpar);
+    if (err < 0) {
+        ffmpeg_ = std::move(state);
+        CloseFfmpeg();
+        return false;
+    }
+    err = avcodec_open2(state->codec, decoder, nullptr);
+    if (err < 0) {
+        TF_LOGW("avcodec_open2: %s", AvErr(err));
+        ffmpeg_ = std::move(state);
+        CloseFfmpeg();
+        return false;
+    }
+
+    state->src_rate = state->codec->sample_rate > 0 ? state->codec->sample_rate : 48000;
+    AVChannelLayout out_layout = AV_CHANNEL_LAYOUT_STEREO;
+    AVChannelLayout in_layout {};
+    if (state->codec->ch_layout.nb_channels > 0) {
+        av_channel_layout_copy(&in_layout, &state->codec->ch_layout);
+    } else {
+        av_channel_layout_default(&in_layout, state->codec->ch_layout.nb_channels > 0
+                                                  ? state->codec->ch_layout.nb_channels
+                                                  : 2);
+    }
+    if (in_layout.nb_channels <= 0) {
+        av_channel_layout_default(&in_layout, 2);
+    }
+
+    err = swr_alloc_set_opts2(
+        &state->swr,
+        &out_layout, AV_SAMPLE_FMT_FLT, state->src_rate,
+        &in_layout, state->codec->sample_fmt, state->src_rate,
+        0, nullptr);
+    av_channel_layout_uninit(&in_layout);
+    if (err < 0 || !state->swr) {
+        TF_LOGW("swr_alloc_set_opts2: %s", AvErr(err));
+        ffmpeg_ = std::move(state);
+        CloseFfmpeg();
+        return false;
+    }
+    err = swr_init(state->swr);
+    if (err < 0) {
+        TF_LOGW("swr_init: %s", AvErr(err));
+        ffmpeg_ = std::move(state);
+        CloseFfmpeg();
+        return false;
+    }
+
+    state->packet = av_packet_alloc();
+    state->frame = av_frame_alloc();
+    if (!state->packet || !state->frame) {
+        ffmpeg_ = std::move(state);
+        CloseFfmpeg();
+        return false;
+    }
+
+    sample_rate_.store(state->src_rate, std::memory_order_release);
+    channels_.store(kEngineChannels, std::memory_order_release);
+
+    if (duration_ms_.load(std::memory_order_relaxed) <= 0) {
+        int64_t ms = 0;
+        if (state->fmt->duration != AV_NOPTS_VALUE && state->fmt->duration > 0) {
+            ms = state->fmt->duration / (AV_TIME_BASE / 1000);
+        } else if (stream->duration != AV_NOPTS_VALUE && stream->duration > 0) {
+            ms = static_cast<int64_t>(
+                stream->duration * av_q2d(stream->time_base) * 1000.0);
+        }
+        if (ms > 0) {
+            duration_ms_.store(ms, std::memory_order_release);
+        }
+    }
+
+    TF_LOGI("FFmpeg stream: codec=%s rate=%d ch=%d fmt=%s duration_ms=%lld",
+            decoder->name,
+            state->src_rate,
+            state->codec->ch_layout.nb_channels,
+            av_get_sample_fmt_name(state->codec->sample_fmt)
+                ? av_get_sample_fmt_name(state->codec->sample_fmt)
+                : "?",
+            static_cast<long long>(duration_ms_.load(std::memory_order_relaxed)));
+
+    ffmpeg_ = std::move(state);
+    return true;
 #endif
 }
 
-void DecodeLane::SeekFfmpeg(int64_t /*position_ms*/) {
-#if defined(TF_HAVE_FFMPEG)
-    // av_seek_frame once FFmpeg backend is live.
+void DecodeLane::SeekFfmpeg(int64_t position_ms) {
+#if !defined(TF_HAVE_FFMPEG)
+    (void)position_ms;
+#else
+    if (!ffmpeg_ || !ffmpeg_->fmt || ffmpeg_->stream_index < 0) return;
+    AVStream* stream = ffmpeg_->fmt->streams[ffmpeg_->stream_index];
+    const int64_t ts = static_cast<int64_t>(
+        (static_cast<double>(position_ms) / 1000.0) / av_q2d(stream->time_base));
+    const int err = av_seek_frame(ffmpeg_->fmt, ffmpeg_->stream_index, ts, AVSEEK_FLAG_BACKWARD);
+    if (err < 0) {
+        TF_LOGW("av_seek_frame: %s", AvErr(err));
+    }
+    if (ffmpeg_->codec) avcodec_flush_buffers(ffmpeg_->codec);
+    if (ffmpeg_->swr) swr_convert(ffmpeg_->swr, nullptr, 0, nullptr, 0);
+    ffmpeg_->pending.clear();
+    ffmpeg_->pending_off = 0;
+    eos_.store(false, std::memory_order_release);
 #endif
 }
 
 void DecodeLane::DecodeFfmpegChunk() {
+#if !defined(TF_HAVE_FFMPEG)
+    return;
+#else
+    if (!ffmpeg_ || !ffmpeg_->fmt || !ffmpeg_->codec || !ffmpeg_->swr) {
+        eos_.store(true, std::memory_order_release);
+        return;
+    }
+
+    // Drain pending float samples first.
+    if (ffmpeg_->pending_off < ffmpeg_->pending.size()) {
+        const size_t left = ffmpeg_->pending.size() - ffmpeg_->pending_off;
+        const size_t n = std::min(left, static_cast<size_t>(2048 * kEngineChannels));
+        if (!PushInterleavedToRing(ffmpeg_->pending.data() + ffmpeg_->pending_off, n)) {
+            return;  // worker stopping
+        }
+        ffmpeg_->pending_off += n;
+        if (ffmpeg_->pending_off >= ffmpeg_->pending.size()) {
+            ffmpeg_->pending.clear();
+            ffmpeg_->pending_off = 0;
+        }
+        return;
+    }
+
+    auto convert_frame = [&](AVFrame* frame) -> bool {
+        const int out_samples = swr_get_out_samples(ffmpeg_->swr, frame->nb_samples);
+        if (out_samples <= 0) return true;
+        if (decode_scratch_.size() < static_cast<size_t>(out_samples) * kEngineChannels + 64) {
+            decode_scratch_.resize(static_cast<size_t>(out_samples) * kEngineChannels + 64);
+        }
+        uint8_t* out_planes[1] = {
+            reinterpret_cast<uint8_t*>(decode_scratch_.data())};
+        const int converted = swr_convert(
+            ffmpeg_->swr,
+            out_planes,
+            out_samples,
+            const_cast<const uint8_t**>(frame->extended_data),
+            frame->nb_samples);
+        if (converted < 0) {
+            TF_LOGW("swr_convert: %s", AvErr(converted));
+            decode_failed_.store(true, std::memory_order_release);
+            return false;
+        }
+        if (converted == 0) return true;
+        const size_t samples = static_cast<size_t>(converted) * kEngineChannels;
+        if (!PushInterleavedToRing(decode_scratch_.data(), samples)) {
+            // Stash remainder? We pushed nothing if false at start; if partial Push handles wait.
+            return false;
+        }
+        return true;
+    };
+
+    // Read and decode until we produce at least one chunk or hit EOS.
+    for (int attempts = 0; attempts < 32; ++attempts) {
+        if (!worker_run_.load(std::memory_order_acquire)) return;
+
+        int err = av_read_frame(ffmpeg_->fmt, ffmpeg_->packet);
+        if (err == AVERROR_EOF) {
+            // Flush decoder.
+            avcodec_send_packet(ffmpeg_->codec, nullptr);
+            while (true) {
+                err = avcodec_receive_frame(ffmpeg_->codec, ffmpeg_->frame);
+                if (err == AVERROR_EOF || err == AVERROR(EAGAIN)) break;
+                if (err < 0) {
+                    eos_.store(true, std::memory_order_release);
+                    return;
+                }
+                if (!convert_frame(ffmpeg_->frame)) {
+                    av_frame_unref(ffmpeg_->frame);
+                    return;
+                }
+                av_frame_unref(ffmpeg_->frame);
+            }
+            // Flush resampler delay.
+            uint8_t* out_planes[1] = {
+                reinterpret_cast<uint8_t*>(decode_scratch_.data())};
+            if (decode_scratch_.size() < 4096 * kEngineChannels) {
+                decode_scratch_.resize(4096 * kEngineChannels);
+            }
+            const int flushed = swr_convert(ffmpeg_->swr, out_planes, 4096, nullptr, 0);
+            if (flushed > 0) {
+                PushInterleavedToRing(
+                    decode_scratch_.data(),
+                    static_cast<size_t>(flushed) * kEngineChannels);
+            }
+            eos_.store(true, std::memory_order_release);
+            return;
+        }
+        if (err < 0) {
+            TF_LOGW("av_read_frame: %s", AvErr(err));
+            decode_failed_.store(true, std::memory_order_release);
+            eos_.store(true, std::memory_order_release);
+            return;
+        }
+
+        if (ffmpeg_->packet->stream_index != ffmpeg_->stream_index) {
+            av_packet_unref(ffmpeg_->packet);
+            continue;
+        }
+
+        err = avcodec_send_packet(ffmpeg_->codec, ffmpeg_->packet);
+        av_packet_unref(ffmpeg_->packet);
+        if (err < 0) {
+            TF_LOGW("avcodec_send_packet: %s", AvErr(err));
+            continue;
+        }
+
+        bool produced = false;
+        while (true) {
+            err = avcodec_receive_frame(ffmpeg_->codec, ffmpeg_->frame);
+            if (err == AVERROR(EAGAIN) || err == AVERROR_EOF) break;
+            if (err < 0) {
+                TF_LOGW("avcodec_receive_frame: %s", AvErr(err));
+                break;
+            }
+            if (!convert_frame(ffmpeg_->frame)) {
+                av_frame_unref(ffmpeg_->frame);
+                return;
+            }
+            av_frame_unref(ffmpeg_->frame);
+            produced = true;
+        }
+        if (produced) return;
+    }
+#endif
+}
+
+void DecodeLane::CloseFfmpeg() {
 #if defined(TF_HAVE_FFMPEG)
-    // av_read_frame → swr → float planar → interleave → ring.
+    if (!ffmpeg_) return;
+    if (ffmpeg_->swr) {
+        swr_free(&ffmpeg_->swr);
+    }
+    if (ffmpeg_->frame) {
+        av_frame_free(&ffmpeg_->frame);
+    }
+    if (ffmpeg_->packet) {
+        av_packet_free(&ffmpeg_->packet);
+    }
+    if (ffmpeg_->codec) {
+        avcodec_free_context(&ffmpeg_->codec);
+    }
+    if (ffmpeg_->fmt) {
+        // Custom IO: detach so avformat doesn't double-free incorrectly.
+        // avformat_close_input frees pb if custom? Safer to close manually.
+        AVIOContext* pb = ffmpeg_->fmt->pb;
+        ffmpeg_->fmt->pb = nullptr;
+        avformat_close_input(&ffmpeg_->fmt);
+        if (pb) {
+            // avio_context_free frees buffer allocated with av_malloc.
+            avio_context_free(&pb);
+        }
+        ffmpeg_->avio = nullptr;
+    } else if (ffmpeg_->avio) {
+        avio_context_free(&ffmpeg_->avio);
+    }
+    if (ffmpeg_->avio_buf) {
+        av_free(ffmpeg_->avio_buf);
+        ffmpeg_->avio_buf = nullptr;
+    }
+    ffmpeg_.reset();
 #endif
 }
 
 void DecodeLane::CloseBackend() {
-    // WAV has no extra handles beyond fd_.
+    CloseFfmpeg();
     wav_ = WavState{};
 }
 

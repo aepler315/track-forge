@@ -74,6 +74,9 @@ private:
         int64_t frame_count = 0;
     };
 
+    /** Opaque FFmpeg handles — defined only when TF_HAVE_FFMPEG (avoids header deps). */
+    struct FfmpegState;
+
     void WorkerMain();
     bool OpenWav(int fd);
     bool OpenFfmpeg(int fd);
@@ -82,6 +85,8 @@ private:
     void SeekWav(int64_t position_ms);
     void SeekFfmpeg(int64_t position_ms);
     void CloseBackend();
+    void CloseFfmpeg();
+    bool PushInterleavedToRing(const float* samples, size_t sample_count);
 
     // Target engine layout after simple channel expand/mix (no soxr yet).
     static constexpr int kEngineChannels = 2;
@@ -106,6 +111,7 @@ private:
     int fd_ = -1;
     std::string uri_;
     WavState wav_;
+    std::unique_ptr<FfmpegState> ffmpeg_;
 
     // Decode scratch (worker only).
     std::vector<float> decode_scratch_;

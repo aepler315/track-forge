@@ -1,5 +1,5 @@
-# Optional FFmpeg prebuilts. Sets TF_FFMPEG_AVAILABLE in parent scope when a
-# libffmpeg.so exists for the current ANDROID_ABI.
+# Optional FFmpeg LGPL prebuilts. Sets TF_FFMPEG_AVAILABLE in parent scope when
+# libffmpeg.so exists for the current ANDROID_ABI (built via build_android_lgpl.sh).
 
 set(TF_FFMPEG_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 set(TF_FFMPEG_PREBUILT_DIR "${TF_FFMPEG_ROOT}/prebuilts/${ANDROID_ABI}")
@@ -10,17 +10,24 @@ if(EXISTS "${TF_FFMPEG_SO}")
     set_target_properties(ffmpeg PROPERTIES
         IMPORTED_LOCATION "${TF_FFMPEG_SO}"
     )
-    # Headers: prefer prebuilts/<abi>/include, else shared include/
-    if(EXISTS "${TF_FFMPEG_PREBUILT_DIR}/include")
-        set(TF_FFMPEG_INCLUDE "${TF_FFMPEG_PREBUILT_DIR}/include")
-    elseif(EXISTS "${TF_FFMPEG_ROOT}/include")
+
+    # Headers: prefer shared include/ (written by build script), else per-ABI copy.
+    if(EXISTS "${TF_FFMPEG_ROOT}/include/libavcodec")
         set(TF_FFMPEG_INCLUDE "${TF_FFMPEG_ROOT}/include")
+    elseif(EXISTS "${TF_FFMPEG_PREBUILT_DIR}/include/libavcodec")
+        set(TF_FFMPEG_INCLUDE "${TF_FFMPEG_PREBUILT_DIR}/include")
     else()
         set(TF_FFMPEG_INCLUDE "")
     endif()
+
     if(TF_FFMPEG_INCLUDE)
         target_include_directories(ffmpeg INTERFACE "${TF_FFMPEG_INCLUDE}")
+    else()
+        message(WARNING "trackforge: libffmpeg.so found but no libav* headers — FFmpeg backend disabled")
+        set(TF_FFMPEG_AVAILABLE OFF PARENT_SCOPE)
+        return()
     endif()
+
     set(TF_FFMPEG_AVAILABLE ON PARENT_SCOPE)
     message(STATUS "trackforge: using FFmpeg prebuilt at ${TF_FFMPEG_SO}")
 else()
