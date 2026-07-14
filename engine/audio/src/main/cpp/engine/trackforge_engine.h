@@ -3,7 +3,7 @@
 #include <cstdint>
 
 // Public engine API — this directory is the prefab-published header root (§B.1).
-// Single-lane transport + DSP bus shell for M1; FFmpeg decode plugs into the lane later.
+// Single-lane transport + DSP bus + decode lane (WAV interim / FFmpeg when vendored).
 
 namespace trackforge {
 
@@ -27,7 +27,8 @@ void DspProcessBus(const float* in, float* out, int frames, int channels);
 /**
  * Singleton native transport. Threading model (§8.3):
  *  - prepare/play/pause/seek/release: called from the JVM (any thread); posts to atomics
- *  - Oboe data callback: never blocks; advances position; fills silence until decode lands
+ *  - decode worker fills SPSC ring off the real-time path
+ *  - Oboe data callback: never blocks; pops ring → DSP → out
  */
 class Engine {
 public:
@@ -36,7 +37,15 @@ public:
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
 
+    /** URI-only prepare (silence clock). Prefer PrepareFd for real decode. */
     void Prepare(const char* uri, int64_t duration_ms, int64_t start_position_ms);
+
+    /**
+     * Prepare with a seekable file descriptor. Takes ownership of [fd] (closes on Release).
+     * Caller should pass a dup'd FD from ParcelFileDescriptor.
+     */
+    void PrepareFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms);
+
     void Play();
     void Pause();
     void Seek(int64_t position_ms);

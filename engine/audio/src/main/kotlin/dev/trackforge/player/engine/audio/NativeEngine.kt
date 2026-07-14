@@ -4,8 +4,9 @@ package dev.trackforge.player.engine.audio
  * Kotlin surface over libtrackforge_engine.so (§B/§C). Loading the library here
  * keeps the JNI boundary in one place; features never touch System.loadLibrary.
  *
- * M1: transport + Oboe silence path + unity DSP. FFmpeg decode replaces silence
- * in the callback without changing these method signatures.
+ * M1: transport + Oboe + SPSC decode lane. WAV PCM plays via the interim decoder;
+ * FFmpeg replaces/extends that backend when third_party/ffmpeg prebuilts are present
+ * without changing these method signatures.
  */
 object NativeEngine {
 
@@ -17,6 +18,14 @@ object NativeEngine {
 
     fun prepare(uri: String, durationMs: Long, startPositionMs: Long = 0L) {
         nativePrepare(uri, durationMs, startPositionMs)
+    }
+
+    /**
+     * Prepare with a seekable FD. Takes ownership of [fd] — do not close it after
+     * calling; pass [ParcelFileDescriptor.detachFd] or a dup.
+     */
+    fun prepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long = 0L) {
+        nativePrepareFd(fd, uri, durationMs, startPositionMs)
     }
 
     fun play() = nativePlay()
@@ -34,6 +43,7 @@ object NativeEngine {
 
     private external fun nativeGetVersion(): String
     private external fun nativePrepare(uri: String, durationMs: Long, startPositionMs: Long)
+    private external fun nativePrepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long)
     private external fun nativePlay()
     private external fun nativePause()
     private external fun nativeSeek(positionMs: Long)

@@ -15,10 +15,9 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * M1 stand-in for the native engine: advances [positionMs] on a wall-clock ticker so queue
- * advance, seek bars, Media3 session state, and practice markers can be wired before FFmpeg
- * decode exists. Produces no audio. Build note: replace the Hilt binding with a native
- * implementation that opens the same URI via fd/AVIOContext when §8.2 lands.
+ * Unit-test stand-in for the native engine: advances [positionMs] on a fixed-step ticker so
+ * queue advance, seek bars, Media3 session state, and practice markers can be driven under a
+ * virtual dispatcher. Produces no audio. Production Hilt binding is [NativeAudioEngine].
  */
 @Singleton
 class SimulatedAudioEngine @Inject constructor(

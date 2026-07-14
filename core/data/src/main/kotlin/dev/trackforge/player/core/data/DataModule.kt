@@ -12,7 +12,7 @@ import dev.trackforge.player.core.data.health.DefaultLibraryHealthRepository
 import dev.trackforge.player.core.data.health.LibraryHealthRepository
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.playback.AudioEngine
-import dev.trackforge.player.core.data.playback.SimulatedAudioEngine
+import dev.trackforge.player.core.data.playback.NativeAudioEngine
 import dev.trackforge.player.core.data.scan.FileTreeSource
 import dev.trackforge.player.core.data.scan.MediaMetadataRetrieverTagExtractor
 import dev.trackforge.player.core.data.scan.SafFileTreeSource
@@ -58,11 +58,11 @@ abstract class DataModule {
     abstract fun bindTagExtractor(impl: MediaMetadataRetrieverTagExtractor): TagExtractor
 
     /**
-     * M1: simulated position clock. Swap for a native [AudioEngine] binding when FFmpeg/Oboe
-     * single-lane open/play is ready (§8) — call sites go through [PlaybackController] only.
+     * Production engine: Oboe + decode lane via [NativeAudioEngine]. Unit tests construct
+     * [dev.trackforge.player.core.data.playback.SimulatedAudioEngine] manually.
      */
     @Binds
-    abstract fun bindAudioEngine(impl: SimulatedAudioEngine): AudioEngine
+    abstract fun bindAudioEngine(impl: NativeAudioEngine): AudioEngine
 
     companion object {
         @Provides

@@ -4,9 +4,8 @@ import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Decode/render backend for a single prepared URI (§8). Media3 never implements this —
- * it only wraps session/notification surfaces. The M1 implementation is a position-clock
- * [SimulatedAudioEngine] until FFmpeg/Oboe lanes land; swap the Hilt binding when native
- * open/play is ready.
+ * it only wraps session/notification surfaces. Production binding: [NativeAudioEngine]
+ * (Oboe + decode lane). Tests use [SimulatedAudioEngine].
  */
 interface AudioEngine {
     val state: StateFlow<EnginePlaybackState>

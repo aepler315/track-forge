@@ -1,9 +1,9 @@
 #include "trackforge_engine.h"
+#include "decode_lane.h"
 
 #include <oboe/Oboe.h>
 
 #include <atomic>
-#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -12,7 +12,7 @@
 namespace trackforge {
 
 const char* EngineVersion() {
-    return "0.1.0-m1";
+    return "0.2.0-m1-decode";
 }
 
 // --- Engine::Impl -------------------------------------------------------------
@@ -23,38 +23,92 @@ public:
 
     ~Impl() {
         CloseStream();
+        lane_.Release();
     }
 
     void Prepare(const char* uri, int64_t duration_ms, int64_t start_position_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
+        StopDecodeUnlocked();
         prepared_uri_ = uri ? uri : "";
         duration_ms_.store(duration_ms < 0 ? 0 : duration_ms, std::memory_order_release);
-        const int64_t clamped = start_position_ms < 0
-            ? 0
-            : (duration_ms > 0 && start_position_ms > duration_ms ? duration_ms : start_position_ms);
-        position_frames_.store(MsToFrames(clamped), std::memory_order_release);
+        const int64_t clamped = ClampMs(start_position_ms, duration_ms_.load(std::memory_order_relaxed));
+        position_ms_.store(clamped, std::memory_order_release);
         playing_.store(false, std::memory_order_release);
         ended_.store(false, std::memory_order_release);
+        // No fd yet — silence clock only (Kotlin may follow with PrepareFd).
+        lane_.Release();
+        has_lane_.store(false, std::memory_order_release);
+    }
+
+    void PrepareFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        StopDecodeUnlocked();
+        prepared_uri_ = uri ? uri : "";
+        duration_ms_.store(duration_ms < 0 ? 0 : duration_ms, std::memory_order_release);
+        playing_.store(false, std::memory_order_release);
+        ended_.store(false, std::memory_order_release);
+
+        const bool opened = lane_.Open(fd, prepared_uri_.c_str(), duration_ms, start_position_ms);
+        has_lane_.store(true, std::memory_order_release);
+        // Prefer tag duration; fall back to file-derived (WAV interim) when tags were empty.
+        if (duration_ms_.load(std::memory_order_relaxed) <= 0) {
+            const int64_t from_file = lane_.DurationMs();
+            if (from_file > 0) {
+                duration_ms_.store(from_file, std::memory_order_release);
+            }
+        }
+        (void)opened;
+
+        // Match Oboe to the decoded source rate when known (§8.6 match-source policy).
+        const int rate = lane_.SampleRate();
+        if (rate > 0) {
+            desired_sample_rate_ = rate;
+        }
+        // Rebuild stream if rate/channel layout changed.
+        if (stream_ && stream_->getSampleRate() != desired_sample_rate_) {
+            CloseStreamUnlocked();
+        }
+
+        const int64_t clamped = ClampMs(start_position_ms, duration_ms_.load(std::memory_order_relaxed));
+        position_ms_.store(clamped, std::memory_order_release);
     }
 
     void Play() {
         ended_.store(false, std::memory_order_release);
         if (duration_ms_.load(std::memory_order_acquire) > 0 &&
-            FramesToMs(position_frames_.load(std::memory_order_acquire)) >=
+            position_ms_.load(std::memory_order_acquire) >=
                 duration_ms_.load(std::memory_order_acquire)) {
-            position_frames_.store(0, std::memory_order_release);
+            // Restart from 0.
+            Seek(0);
         }
-        if (!EnsureStreamLocked()) {
-            return;
-        }
-        playing_.store(true, std::memory_order_release);
-        if (stream_) {
-            stream_->requestStart();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!EnsureStreamLocked()) {
+                return;
+            }
+            if (has_lane_.load(std::memory_order_acquire)) {
+                lane_.Start();
+            }
+            playing_.store(true, std::memory_order_release);
+            if (stream_) {
+                stream_->requestStart();
+            }
         }
     }
 
     void Pause() {
         playing_.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (has_lane_.load(std::memory_order_acquire)) {
+                // Snapshot source-time, stop worker, re-seek so the ring does not
+                // hold samples ahead of the reported position on the next Play.
+                const int64_t pos = lane_.PositionMs();
+                position_ms_.store(pos, std::memory_order_release);
+                lane_.Stop();
+                lane_.Seek(pos);
+            }
+        }
         if (stream_) {
             stream_->requestPause();
         }
@@ -62,24 +116,32 @@ public:
 
     void Seek(int64_t position_ms) {
         const int64_t duration = duration_ms_.load(std::memory_order_acquire);
-        int64_t clamped = position_ms < 0 ? 0 : position_ms;
-        if (duration > 0 && clamped > duration) clamped = duration;
-        position_frames_.store(MsToFrames(clamped), std::memory_order_release);
+        const int64_t clamped = ClampMs(position_ms, duration);
+        position_ms_.store(clamped, std::memory_order_release);
         ended_.store(duration > 0 && clamped >= duration, std::memory_order_release);
+        if (has_lane_.load(std::memory_order_acquire)) {
+            lane_.Seek(clamped);
+        }
     }
 
     void Release() {
         std::lock_guard<std::mutex> lock(mutex_);
         playing_.store(false, std::memory_order_release);
+        StopDecodeUnlocked();
         CloseStreamUnlocked();
+        lane_.Release();
+        has_lane_.store(false, std::memory_order_release);
         prepared_uri_.clear();
         duration_ms_.store(0, std::memory_order_release);
-        position_frames_.store(0, std::memory_order_release);
+        position_ms_.store(0, std::memory_order_release);
         ended_.store(false, std::memory_order_release);
     }
 
     int64_t PositionMs() const {
-        return FramesToMs(position_frames_.load(std::memory_order_acquire));
+        if (has_lane_.load(std::memory_order_acquire) && playing_.load(std::memory_order_acquire)) {
+            return lane_.PositionMs();
+        }
+        return position_ms_.load(std::memory_order_acquire);
     }
 
     int64_t DurationMs() const {
@@ -95,7 +157,6 @@ public:
     }
 
     const char* PreparedUri() const {
-        // Lifetime: stable until next Prepare/Release under the same Engine instance.
         return prepared_uri_.c_str();
     }
 
@@ -117,14 +178,15 @@ public:
         const int channels = channel_count_;
         const size_t samples = static_cast<size_t>(numFrames) * static_cast<size_t>(channels);
 
-        // Until FFmpeg decode feeds a ring buffer, the lane emits digital silence through the
-        // DSP bus so the output path, callback budget, and unity DSP stay exercised.
         if (scratch_.size() < samples) {
-            // Oboe forbids alloc in the callback on some paths — grow once under lock is avoided
-            // by pre-sizing in EnsureStream. Fall back to zero-fill if still short.
             std::memset(out, 0, samples * sizeof(float));
         } else {
-            std::memset(scratch_.data(), 0, samples * sizeof(float));
+            if (has_lane_.load(std::memory_order_acquire) &&
+                playing_.load(std::memory_order_acquire)) {
+                lane_.PullInterleaved(scratch_.data(), numFrames, channels);
+            } else {
+                std::memset(scratch_.data(), 0, samples * sizeof(float));
+            }
             DspProcessBus(scratch_.data(), out, numFrames, channels);
         }
 
@@ -132,32 +194,43 @@ public:
             return oboe::DataCallbackResult::Continue;
         }
 
-        const int64_t duration_ms = duration_ms_.load(std::memory_order_acquire);
-        const int64_t duration_frames = MsToFrames(duration_ms);
-        int64_t pos = position_frames_.load(std::memory_order_relaxed);
-        pos += numFrames;
-        if (duration_frames > 0 && pos >= duration_frames) {
-            pos = duration_frames;
-            position_frames_.store(pos, std::memory_order_release);
+        // Sync host-visible position from the lane (source-time) or advance silence clock.
+        int64_t pos;
+        if (has_lane_.load(std::memory_order_acquire)) {
+            pos = lane_.PositionMs();
+        } else {
+            pos = position_ms_.load(std::memory_order_relaxed);
+            pos += (static_cast<int64_t>(numFrames) * 1000) / sample_rate_;
+        }
+        position_ms_.store(pos, std::memory_order_release);
+
+        const int64_t duration = duration_ms_.load(std::memory_order_acquire);
+        const bool past_end = duration > 0 && pos >= duration;
+        const bool drained =
+            has_lane_.load(std::memory_order_acquire) &&
+            lane_.Eos() &&
+            // Treat as ended when EOS and we've reached/passed tag duration or duration unknown.
+            (duration <= 0 || pos >= duration - 50);
+
+        if (past_end || drained) {
+            if (duration > 0) {
+                position_ms_.store(duration, std::memory_order_release);
+            }
             playing_.store(false, std::memory_order_release);
             ended_.store(true, std::memory_order_release);
-        } else {
-            position_frames_.store(pos, std::memory_order_release);
         }
         return oboe::DataCallbackResult::Continue;
     }
 
 private:
-    static constexpr int32_t kSampleRate = 48000;
-    static constexpr int32_t kChannelCount = 2;
-
-    int64_t MsToFrames(int64_t ms) const {
-        return (ms * static_cast<int64_t>(sample_rate_)) / 1000;
+    static int64_t ClampMs(int64_t ms, int64_t duration) {
+        if (ms < 0) return 0;
+        if (duration > 0 && ms > duration) return duration;
+        return ms;
     }
 
-    int64_t FramesToMs(int64_t frames) const {
-        if (sample_rate_ <= 0) return 0;
-        return (frames * 1000) / static_cast<int64_t>(sample_rate_);
+    void StopDecodeUnlocked() {
+        lane_.Stop();
     }
 
     bool EnsureStreamLocked() {
@@ -169,7 +242,7 @@ private:
             ->setSharingMode(oboe::SharingMode::Shared)
             ->setFormat(oboe::AudioFormat::Float)
             ->setChannelCount(kChannelCount)
-            ->setSampleRate(kSampleRate)
+            ->setSampleRate(desired_sample_rate_)
             ->setDataCallback(this);
 
         oboe::Result result = builder.openStream(stream_);
@@ -177,9 +250,8 @@ private:
             stream_.reset();
             return false;
         }
-        sample_rate_ = stream_->getSampleRate() > 0 ? stream_->getSampleRate() : kSampleRate;
+        sample_rate_ = stream_->getSampleRate() > 0 ? stream_->getSampleRate() : desired_sample_rate_;
         channel_count_ = stream_->getChannelCount() > 0 ? stream_->getChannelCount() : kChannelCount;
-        // Pre-size scratch for ~20 ms so the callback never allocates.
         const size_t pre = static_cast<size_t>(sample_rate_ / 50) * static_cast<size_t>(channel_count_);
         scratch_.assign(pre * 4, 0.0f);
         return true;
@@ -193,14 +265,19 @@ private:
         }
     }
 
+    static constexpr int32_t kChannelCount = 2;
+
     mutable std::mutex mutex_;
     std::shared_ptr<oboe::AudioStream> stream_;
+    DecodeLane lane_;
     std::string prepared_uri_;
     std::atomic<int64_t> duration_ms_{0};
-    std::atomic<int64_t> position_frames_{0};
+    std::atomic<int64_t> position_ms_{0};
     std::atomic<bool> playing_{false};
     std::atomic<bool> ended_{false};
-    int32_t sample_rate_ = kSampleRate;
+    std::atomic<bool> has_lane_{false};
+    int32_t sample_rate_ = 48000;
+    int32_t desired_sample_rate_ = 48000;
     int32_t channel_count_ = kChannelCount;
     std::vector<float> scratch_;
 };
@@ -228,6 +305,10 @@ void Engine::Prepare(const char* uri, int64_t duration_ms, int64_t start_positio
     impl().Prepare(uri, duration_ms, start_position_ms);
 }
 
+void Engine::PrepareFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
+    impl().PrepareFd(fd, uri, duration_ms, start_position_ms);
+}
+
 void Engine::Play() {
     impl().Play();
 }
@@ -245,7 +326,6 @@ void Engine::Release() {
 }
 
 int64_t Engine::PositionMs() const {
-    // const_cast: lazy Impl init is logically non-mutating for callers.
     return const_cast<Engine*>(this)->impl().PositionMs();
 }
 

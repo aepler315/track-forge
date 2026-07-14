@@ -7,9 +7,6 @@
 # Each third_party subdirectory is guarded by EXISTS so the project configures
 # and builds the engine shell even before the vendored sources are fetched
 # (see third_party/*/README.md for the pinned versions + fetch commands).
-# When the source is present, behavior matches the plan's unconditional
-# add_subdirectory. The guards exist solely to keep incremental development
-# and the CI scaffold-verification green without ~hundreds of MB of source.
 
 cmake_minimum_required(VERSION 3.22.1)
 project(trackforge_audio LANGUAGES CXX)
@@ -22,12 +19,17 @@ find_package(oboe REQUIRED CONFIG)
 
 # --- Third-party LGPL libs (each its own SHARED .so) -----------------------
 set(TF_THIRD_PARTY_LIBS "")
+set(TF_HAVE_FFMPEG OFF)
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ffmpeg/CMakeLists.txt")
     add_subdirectory(third_party/ffmpeg)
-    list(APPEND TF_THIRD_PARTY_LIBS ffmpeg)
+    # third_party/ffmpeg sets TF_FFMPEG_AVAILABLE when prebuilts or a source build exist.
+    if(TF_FFMPEG_AVAILABLE)
+        set(TF_HAVE_FFMPEG ON)
+        list(APPEND TF_THIRD_PARTY_LIBS ffmpeg)
+    endif()
 else()
-    message(STATUS "trackforge: third_party/ffmpeg not vendored yet — building without libffmpeg.so. See third_party/ffmpeg/README.md.")
+    message(STATUS "trackforge: third_party/ffmpeg not vendored yet — WAV interim decode only. See third_party/ffmpeg/README.md.")
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/taglib/CMakeLists.txt")
@@ -61,13 +63,23 @@ endif()
 add_library(trackforge_engine SHARED
     engine/engine.cpp
     engine/dsp_bus.cpp
+    engine/decode_lane.cpp
     jni/jni_bridge.cpp
 )
 
-target_include_directories(trackforge_engine PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/engine"
-    "${CMAKE_CURRENT_SOURCE_DIR}/jni"
+target_include_directories(trackforge_engine
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/engine"
+    PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/jni"
 )
+
+if(TF_HAVE_FFMPEG)
+    target_compile_definitions(trackforge_engine PRIVATE TF_HAVE_FFMPEG=1)
+    message(STATUS "trackforge: FFmpeg backend ENABLED")
+else()
+    message(STATUS "trackforge: FFmpeg backend disabled (WAV interim decode active)")
+endif()
 
 # Oboe is statically linked (Apache-2.0, allowed by §2). The LGPL libs are
 # linked as their own .so dependencies — never collapsed.

@@ -22,6 +22,21 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepare(
 }
 
 JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareFd(
+    JNIEnv* env, jobject /* this */, jint fd, jstring uri, jlong durationMs, jlong startPositionMs) {
+    const char* chars = uri != nullptr ? env->GetStringUTFChars(uri, nullptr) : nullptr;
+    // Ownership of fd transfers to the engine (closed on Release).
+    trackforge::Engine::Instance().PrepareFd(
+        static_cast<int>(fd),
+        chars,
+        static_cast<int64_t>(durationMs),
+        static_cast<int64_t>(startPositionMs));
+    if (chars != nullptr) {
+        env->ReleaseStringUTFChars(uri, chars);
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativePlay(JNIEnv*, jobject) {
     trackforge::Engine::Instance().Play();
 }
