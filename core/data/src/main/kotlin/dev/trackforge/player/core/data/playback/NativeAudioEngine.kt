@@ -20,12 +20,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Production [AudioEngine]: opens the SAF document as a seekable FD, hands it to the
- * native Oboe + decode lane (WAV interim / FFmpeg when vendored), and polls transport
- * state for Compose/Media3 observers.
- *
- * Unit tests keep using [SimulatedAudioEngine] (manual construction). Hilt binds this
- * implementation for the running app.
+ * Production [AudioEngine]: SAF FD → native Oboe + dual decode lanes (gapless/crossfade)
+ * + DSP bus. Polls transport state for Compose/Media3 observers.
  */
 @Singleton
 class NativeAudioEngine @Inject constructor(
@@ -43,16 +39,7 @@ class NativeAudioEngine @Inject constructor(
         withContext(Dispatchers.IO) {
             try {
                 NativeEngine.release()
-                val parsed = Uri.parse(uri)
-                val pfd = context.contentResolver.openFileDescriptor(parsed, "r")
-                if (pfd != null) {
-                    // detachFd transfers ownership to native; do not close the PFD after.
-                    val fd = pfd.detachFd()
-                    NativeEngine.prepareFd(fd, uri, durationMs, startPositionMs)
-                } else {
-                    Timber.w("openFileDescriptor returned null for %s — silence clock only", uri)
-                    NativeEngine.prepare(uri, durationMs, startPositionMs)
-                }
+                openPrimary(uri, durationMs, startPositionMs)
             } catch (t: Throwable) {
                 Timber.e(t, "Native prepare failed for %s — falling back to URI-only silence", uri)
                 try {
@@ -62,28 +49,57 @@ class NativeAudioEngine @Inject constructor(
                 }
             }
         }
-        // Prefer tag duration; native may have discovered a better value from the file (WAV).
-        val resolvedDuration = try {
-            NativeEngine.durationMs().takeIf { it > 0 } ?: durationMs.coerceAtLeast(0L)
-        } catch (_: Throwable) {
-            durationMs.coerceAtLeast(0L)
+        syncFromNative(isPlaying = false)
+    }
+
+    override suspend fun prepareNext(uri: String, durationMs: Long, startPositionMs: Long) {
+        withContext(Dispatchers.IO) {
+            try {
+                val parsed = Uri.parse(uri)
+                val pfd = context.contentResolver.openFileDescriptor(parsed, "r")
+                if (pfd != null) {
+                    val fd = pfd.detachFd()
+                    NativeEngine.prepareNextFd(fd, uri, durationMs, startPositionMs)
+                } else {
+                    Timber.w("prepareNext: openFileDescriptor null for %s", uri)
+                }
+            } catch (t: Throwable) {
+                Timber.e(t, "prepareNext failed for %s", uri)
+            }
         }
-        val resolvedPos = try {
-            NativeEngine.positionMs().coerceAtLeast(0L)
-        } catch (_: Throwable) {
-            startPositionMs.coerceAtLeast(0L)
+        syncFromNative(isPlaying = _state.value.isPlaying)
+    }
+
+    override fun beginTransition(crossfadeMs: Long) {
+        try {
+            NativeEngine.beginTransition(crossfadeMs)
+        } catch (t: Throwable) {
+            Timber.e(t, "beginTransition failed")
         }
-        _state.value = EnginePlaybackState(
-            isPlaying = false,
-            positionMs = resolvedPos,
-            durationMs = resolvedDuration,
-            preparedUri = uri,
-            ended = false,
-        )
+        startPoll()
+        syncFromNative(isPlaying = null)
+    }
+
+    override fun cancelNext() {
+        try {
+            NativeEngine.cancelNext()
+        } catch (t: Throwable) {
+            Timber.e(t, "cancelNext failed")
+        }
+        syncFromNative(isPlaying = _state.value.isPlaying)
+    }
+
+    override fun clearTransitionComplete() {
+        try {
+            NativeEngine.clearTransitionComplete()
+        } catch (t: Throwable) {
+            Timber.e(t, "clearTransitionComplete failed")
+        }
+        syncFromNative(isPlaying = _state.value.isPlaying)
     }
 
     override fun play() {
-        if (_state.value.preparedUri == null) return
+        if (_state.value.preparedUri == null && NativeEngine.preparedUri().isEmpty()) return
         try {
             NativeEngine.play()
         } catch (t: Throwable) {
@@ -131,12 +147,25 @@ class NativeAudioEngine @Inject constructor(
         }
     }
 
+    private fun openPrimary(uri: String, durationMs: Long, startPositionMs: Long) {
+        val parsed = Uri.parse(uri)
+        val pfd = context.contentResolver.openFileDescriptor(parsed, "r")
+        if (pfd != null) {
+            val fd = pfd.detachFd()
+            NativeEngine.prepareFd(fd, uri, durationMs, startPositionMs)
+        } else {
+            Timber.w("openFileDescriptor returned null for %s — silence clock only", uri)
+            NativeEngine.prepare(uri, durationMs, startPositionMs)
+        }
+    }
+
     private fun startPoll() {
         stopPoll()
         pollJob = scope.launch {
             while (isActive) {
                 syncFromNative(isPlaying = null)
-                if (_state.value.ended || !_state.value.isPlaying) break
+                val s = _state.value
+                if (!s.isPlaying && !s.transitionComplete && (s.ended || s.preparedUri == null)) break
                 delay(POLL_MS)
             }
         }
@@ -147,21 +176,25 @@ class NativeAudioEngine @Inject constructor(
         pollJob = null
     }
 
-    /**
-     * @param isPlaying force play flag; null = read from native
-     */
     private fun syncFromNative(isPlaying: Boolean?) {
         try {
             val playing = isPlaying ?: NativeEngine.isPlaying()
-            val ended = NativeEngine.isEnded()
+            val transition = NativeEngine.transitionComplete()
+            val ended = NativeEngine.isEnded() && !transition
             val pos = NativeEngine.positionMs()
-            val dur = NativeEngine.durationMs().takeIf { it > 0 }
-                ?: _state.value.durationMs
-            _state.value = _state.value.copy(
+            val dur = NativeEngine.durationMs().takeIf { it > 0 } ?: _state.value.durationMs
+            val prepared = NativeEngine.preparedUri().ifEmpty { _state.value.preparedUri }
+            val hasNext = NativeEngine.hasNextPrepared()
+            val next = NativeEngine.nextUri().ifEmpty { null }
+            _state.value = EnginePlaybackState(
                 isPlaying = playing && !ended,
                 positionMs = pos,
                 durationMs = dur,
+                preparedUri = prepared,
                 ended = ended,
+                hasNextPrepared = hasNext,
+                nextUri = next,
+                transitionComplete = transition,
             )
         } catch (t: Throwable) {
             Timber.e(t, "syncFromNative failed")
@@ -169,6 +202,6 @@ class NativeAudioEngine @Inject constructor(
     }
 
     private companion object {
-        const val POLL_MS = 200L
+        const val POLL_MS = 100L
     }
 }

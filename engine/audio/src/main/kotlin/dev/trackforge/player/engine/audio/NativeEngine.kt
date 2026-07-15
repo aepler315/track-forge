@@ -46,8 +46,28 @@ object NativeEngine {
 
     fun positionMs(): Long = nativeGetPositionMs()
     fun durationMs(): Long = nativeGetDurationMs()
+    fun preparedUri(): String = nativeGetPreparedUri() ?: ""
     fun isPlaying(): Boolean = nativeIsPlaying()
     fun isEnded(): Boolean = nativeIsEnded()
+
+    /**
+     * Pre-open the next track (gapless / crossfade). Takes ownership of [fd].
+     */
+    fun prepareNextFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long = 0L) {
+        nativePrepareNextFd(fd, uri, durationMs, startPositionMs)
+    }
+
+    /**
+     * Arm transition into the prepared next lane.
+     * [crossfadeMs] 0 = gapless cut at current EOS; >0 = equal-power fade starting now.
+     */
+    fun beginTransition(crossfadeMs: Long) = nativeBeginTransition(crossfadeMs)
+
+    fun cancelNext() = nativeCancelNext()
+    fun hasNextPrepared(): Boolean = nativeHasNextPrepared()
+    fun nextUri(): String = nativeGetNextUri() ?: ""
+    fun transitionComplete(): Boolean = nativeTransitionComplete()
+    fun clearTransitionComplete() = nativeClearTransitionComplete()
 
     /** §21.3 null-test entry: unity DSP must be bit-exact for the given float buffer. */
     fun dspUnityIsBitExact(samples: FloatArray): Boolean = nativeDspUnityIsBitExact(samples)
@@ -96,12 +116,20 @@ object NativeEngine {
     private external fun nativeGetVersion(): String
     private external fun nativePrepare(uri: String, durationMs: Long, startPositionMs: Long)
     private external fun nativePrepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long)
+    private external fun nativePrepareNextFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long)
+    private external fun nativeBeginTransition(crossfadeMs: Long)
+    private external fun nativeCancelNext()
+    private external fun nativeHasNextPrepared(): Boolean
+    private external fun nativeGetNextUri(): String?
+    private external fun nativeTransitionComplete(): Boolean
+    private external fun nativeClearTransitionComplete()
     private external fun nativePlay()
     private external fun nativePause()
     private external fun nativeSeek(positionMs: Long)
     private external fun nativeRelease()
     private external fun nativeGetPositionMs(): Long
     private external fun nativeGetDurationMs(): Long
+    private external fun nativeGetPreparedUri(): String?
     private external fun nativeIsPlaying(): Boolean
     private external fun nativeIsEnded(): Boolean
     private external fun nativeDspUnityIsBitExact(samples: FloatArray): Boolean

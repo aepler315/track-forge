@@ -56,6 +56,11 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeRelease(JNIEnv*, jobj
     trackforge::Engine::Instance().Release();
 }
 
+JNIEXPORT jstring JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeGetPreparedUri(JNIEnv* env, jobject) {
+    return env->NewStringUTF(trackforge::Engine::Instance().PreparedUri());
+}
+
 JNIEXPORT jlong JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativeGetPositionMs(JNIEnv*, jobject) {
     return static_cast<jlong>(trackforge::Engine::Instance().PositionMs());
@@ -183,6 +188,51 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureDsp(
 JNIEXPORT jboolean JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativeDspIsUnity(JNIEnv*, jobject) {
     return trackforge::DspIsUnity() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareNextFd(
+    JNIEnv* env, jobject /* this */, jint fd, jstring uri, jlong durationMs, jlong startPositionMs) {
+    const char* chars = uri != nullptr ? env->GetStringUTFChars(uri, nullptr) : nullptr;
+    trackforge::Engine::Instance().PrepareNextFd(
+        static_cast<int>(fd),
+        chars,
+        static_cast<int64_t>(durationMs),
+        static_cast<int64_t>(startPositionMs));
+    if (chars != nullptr) {
+        env->ReleaseStringUTFChars(uri, chars);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeBeginTransition(
+    JNIEnv*, jobject, jlong crossfadeMs) {
+    trackforge::Engine::Instance().BeginTransition(static_cast<int64_t>(crossfadeMs));
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeCancelNext(JNIEnv*, jobject) {
+    trackforge::Engine::Instance().CancelNext();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeHasNextPrepared(JNIEnv*, jobject) {
+    return trackforge::Engine::Instance().HasNextPrepared() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeGetNextUri(JNIEnv* env, jobject) {
+    return env->NewStringUTF(trackforge::Engine::Instance().NextUri());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeTransitionComplete(JNIEnv*, jobject) {
+    return trackforge::Engine::Instance().TransitionComplete() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeClearTransitionComplete(JNIEnv*, jobject) {
+    trackforge::Engine::Instance().ClearTransitionComplete();
 }
 
 }  // extern "C"

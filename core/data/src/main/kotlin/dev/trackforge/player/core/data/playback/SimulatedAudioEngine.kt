@@ -28,9 +28,14 @@ class SimulatedAudioEngine @Inject constructor(
     override val state: StateFlow<EnginePlaybackState> = _state.asStateFlow()
 
     private var tickJob: Job? = null
+    private var pendingNextUri: String? = null
+    private var pendingNextDurationMs: Long = 0L
+    private var armedCrossfadeMs: Long = -1L
 
     override suspend fun prepare(uri: String, durationMs: Long, startPositionMs: Long) {
         stopTicker()
+        pendingNextUri = null
+        armedCrossfadeMs = -1L
         val clamped = startPositionMs.coerceIn(0L, max(0L, durationMs))
         _state.value = EnginePlaybackState(
             isPlaying = false,
@@ -38,7 +43,40 @@ class SimulatedAudioEngine @Inject constructor(
             durationMs = max(0L, durationMs),
             preparedUri = uri,
             ended = false,
+            hasNextPrepared = false,
+            nextUri = null,
+            transitionComplete = false,
         )
+    }
+
+    override suspend fun prepareNext(uri: String, durationMs: Long, startPositionMs: Long) {
+        pendingNextUri = uri
+        pendingNextDurationMs = max(0L, durationMs)
+        _state.update {
+            it.copy(hasNextPrepared = true, nextUri = uri, transitionComplete = false)
+        }
+    }
+
+    override fun beginTransition(crossfadeMs: Long) {
+        if (pendingNextUri == null) return
+        armedCrossfadeMs = crossfadeMs.coerceAtLeast(0L)
+        // For crossfade > 0, promote immediately after "fade" (simulated as instant promote).
+        // For 0, promote on natural end in the ticker.
+        if (armedCrossfadeMs > 0L) {
+            promoteNext()
+        }
+    }
+
+    override fun cancelNext() {
+        pendingNextUri = null
+        armedCrossfadeMs = -1L
+        _state.update {
+            it.copy(hasNextPrepared = false, nextUri = null)
+        }
+    }
+
+    override fun clearTransitionComplete() {
+        _state.update { it.copy(transitionComplete = false) }
     }
 
     override fun play() {
@@ -82,7 +120,12 @@ class SimulatedAudioEngine @Inject constructor(
                 val snapshot = _state.value
                 if (!snapshot.isPlaying) break
                 val next = min(snapshot.positionMs + TICK_MS, snapshot.durationMs)
-                val ended = snapshot.durationMs > 0 && next >= snapshot.durationMs
+                val atEnd = snapshot.durationMs > 0 && next >= snapshot.durationMs
+                if (atEnd && pendingNextUri != null && armedCrossfadeMs == 0L) {
+                    promoteNext()
+                    continue
+                }
+                val ended = atEnd && pendingNextUri == null
                 _state.update {
                     it.copy(
                         positionMs = next,
@@ -93,6 +136,24 @@ class SimulatedAudioEngine @Inject constructor(
                 if (ended) break
             }
         }
+    }
+
+    private fun promoteNext() {
+        val uri = pendingNextUri ?: return
+        val dur = pendingNextDurationMs
+        pendingNextUri = null
+        armedCrossfadeMs = -1L
+        _state.value = EnginePlaybackState(
+            isPlaying = true,
+            positionMs = 0L,
+            durationMs = dur,
+            preparedUri = uri,
+            ended = false,
+            hasNextPrepared = false,
+            nextUri = null,
+            transitionComplete = true,
+        )
+        startTicker()
     }
 
     private fun stopTicker() {

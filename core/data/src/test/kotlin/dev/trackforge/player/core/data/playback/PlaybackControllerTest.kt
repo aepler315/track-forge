@@ -195,6 +195,11 @@ class PlaybackControllerTest {
             "audio.limiter" to "true",
             "audio.limiterCeilingDb" to "-0.5",
             "audio.dither" to "true",
+            "playback.gapless" to "true",
+            "playback.crossfadeManualSec" to "0",
+            "playback.crossfadeShuffleSec" to "0",
+            "playback.crossfadeNaturalSec" to "0",
+            "playback.skipCrossfadeGapless" to "true",
         )
 
         override fun observeValue(key: String): Flow<String> =

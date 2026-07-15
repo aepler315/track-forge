@@ -1,6 +1,7 @@
 package dev.trackforge.player.core.data.playback
 
 import dev.trackforge.player.core.common.ReplayGain
+import dev.trackforge.player.core.common.TransitionPolicy
 import dev.trackforge.player.core.data.QueueEntry
 import dev.trackforge.player.core.data.QueueRepository
 import dev.trackforge.player.core.model.PlaybackState
@@ -24,11 +25,11 @@ import javax.inject.Singleton
 import kotlin.math.abs
 
 /**
- * Live transport session over the explicit queue (§9). Persists position into [PlaybackState]
- * periodically; [isPlaying] is session-only (resume-on-launch restores paused — §19.3).
+ * Live transport session over the explicit queue (§9).
  *
- * Does not yet implement shuffle pools, auto-continue into context, gapless, or crossfade —
- * those land with the real engine. Sequential next/prev + repeat off/queue/one are wired now.
+ * Gapless / crossfade: pre-opens the next queue item ~10 s early, arms a native
+ * dual-lane transition (equal-power crossfade or hard cut), then adopts the new
+ * queue row without a full re-prepare when the engine promotes the next lane.
  */
 @Singleton
 class PlaybackController @Inject constructor(
@@ -39,8 +40,11 @@ class PlaybackController @Inject constructor(
 ) {
     private val playWhenReady = MutableStateFlow(false)
     private var lastPersistedPositionMs: Long = -1L
+    /** URI we last asked the engine to pre-open (avoid thrashing prepareNext). */
+    private var prefetchedNextUri: String? = null
+    /** When true, the currentId collector must not re-prepare (gapless adopt). */
+    private var suppressPrepareForUri: String? = null
 
-    /** Combined UI/session snapshot used by Now Playing and the Media3 adapter. */
     val session: StateFlow<PlaybackSession> = combine(
         queueRepository.observeQueueWithSongs(),
         queueRepository.observePlaybackState(),
@@ -60,7 +64,6 @@ class PlaybackController @Inject constructor(
     }.stateIn(scope, SharingStarted.Eagerly, PlaybackSession())
 
     init {
-        // Load the current queue item into the engine when the current id changes.
         scope.launch {
             queueRepository.observePlaybackState()
                 .map { it.currentQueueItemId }
@@ -68,12 +71,23 @@ class PlaybackController @Inject constructor(
                 .collect { currentId ->
                     if (currentId == null) {
                         audioEngine.release()
+                        prefetchedNextUri = null
                         return@collect
                     }
                     val entry = queueRepository.observeQueueWithSongs().first()
                         .firstOrNull { it.queueItem.id == currentId }
                     if (entry == null) {
                         audioEngine.release()
+                        return@collect
+                    }
+                    // Gapless/crossfade already promoted this URI in the engine.
+                    if (suppressPrepareForUri == entry.song.docUri ||
+                        audioEngine.state.value.preparedUri == entry.song.docUri
+                    ) {
+                        suppressPrepareForUri = null
+                        if (playWhenReady.value && !audioEngine.state.value.isPlaying) {
+                            audioEngine.play()
+                        }
                         return@collect
                     }
                     val savedPosition = queueRepository.observePlaybackState().first().positionMs
@@ -84,17 +98,31 @@ class PlaybackController @Inject constructor(
                 }
         }
 
-        // Track-end → advance according to repeat mode.
+        // Natural end → advance (or engine already transitioned).
         scope.launch {
             audioEngine.state
-                .map { it.ended }
+                .map { it.ended to it.transitionComplete }
                 .distinctUntilChanged()
-                .collect { ended ->
-                    if (ended) onTrackEnded()
+                .collect { (ended, transitionComplete) ->
+                    if (transitionComplete) {
+                        adoptTransitionedTrack(TransitionPolicy.Kind.NaturalEnd)
+                    } else if (ended) {
+                        onTrackEnded()
+                    }
                 }
         }
 
-        // Persist position while playing so process death can restore it.
+        // Prefetch + arm transition as we approach the end.
+        scope.launch {
+            audioEngine.state
+                .map { Triple(it.positionMs, it.durationMs, it.isPlaying) }
+                .distinctUntilChanged()
+                .collect { (positionMs, durationMs, isPlaying) ->
+                    if (!isPlaying || durationMs <= 0) return@collect
+                    maybePrefetchAndArm(positionMs, durationMs)
+                }
+        }
+
         scope.launch {
             audioEngine.state
                 .map { it.positionMs to it.isPlaying }
@@ -114,15 +142,15 @@ class PlaybackController @Inject constructor(
         }
     }
 
-    /** Tap-to-play: front of queue + become current + start (§18.1). */
     fun playSong(songId: Long) {
         scope.launch {
             playWhenReady.value = true
+            prefetchedNextUri = null
+            audioEngine.cancelNext()
             queueRepository.playNow(songId)
         }
     }
 
-    /** Jump to an existing queue row and start. */
     fun playQueueItem(queueItemId: Long) {
         scope.launch {
             playWhenReady.value = true
@@ -131,6 +159,8 @@ class PlaybackController @Inject constructor(
                 audioEngine.seekTo(0L)
                 audioEngine.play()
             } else {
+                prefetchedNextUri = null
+                audioEngine.cancelNext()
                 queueRepository.setCurrentItem(queueItemId, positionMs = 0L)
             }
         }
@@ -155,6 +185,8 @@ class PlaybackController @Inject constructor(
     }
 
     fun seekTo(positionMs: Long) {
+        prefetchedNextUri = null
+        audioEngine.cancelNext()
         audioEngine.seekTo(positionMs)
         scope.launch { persistPositionNow() }
     }
@@ -171,14 +203,13 @@ class PlaybackController @Inject constructor(
                 state.repeatMode == RepeatMode.QUEUE -> 0
                 else -> return@launch
             }
-            jumpToIndex(entries, nextIndex)
+            jumpToIndex(entries, nextIndex, TransitionPolicy.Kind.Manual)
         }
     }
 
     fun skipToPrevious() {
         scope.launch {
             val enginePos = audioEngine.state.value.positionMs
-            // Common player UX: restart current track if more than 3s in.
             if (enginePos > RESTART_THRESHOLD_MS) {
                 seekTo(0L)
                 return@launch
@@ -195,7 +226,8 @@ class PlaybackController @Inject constructor(
                     return@launch
                 }
             }
-            jumpToIndex(entries, prevIndex)
+            // Previous always hard-cuts (no prepared previous lane).
+            jumpToIndex(entries, prevIndex, TransitionPolicy.Kind.Manual, forceHardCut = true)
         }
     }
 
@@ -204,22 +236,59 @@ class PlaybackController @Inject constructor(
         audioEngine.pause()
         scope.launch {
             persistPositionNow()
+            prefetchedNextUri = null
             audioEngine.release()
         }
     }
 
-    private suspend fun jumpToIndex(entries: List<QueueEntry>, index: Int) {
+    private suspend fun jumpToIndex(
+        entries: List<QueueEntry>,
+        index: Int,
+        kind: TransitionPolicy.Kind,
+        forceHardCut: Boolean = false,
+    ) {
         playWhenReady.value = true
         val target = entries[index]
         val state = queueRepository.observePlaybackState().first()
         if (state.currentQueueItemId == target.queueItem.id) {
-            // Same row (e.g. single-item queue wrap): collector won't re-fire.
             queueRepository.setCurrentItem(target.queueItem.id, positionMs = 0L)
             audioEngine.seekTo(0L)
             audioEngine.play()
-        } else {
-            queueRepository.setCurrentItem(target.queueItem.id, positionMs = 0L)
+            return
         }
+
+        val current = entries.firstOrNull { it.queueItem.id == state.currentQueueItemId }
+        val engine = audioEngine.state.value
+        val canSeamless = !forceHardCut &&
+            engine.hasNextPrepared &&
+            engine.nextUri == target.song.docUri
+
+        if (canSeamless && current != null) {
+            val policy = loadTransitionSettings()
+            val xf = TransitionPolicy.crossfadeMs(
+                kind = kind,
+                settings = policy,
+                currentIsCueChild = current.song.isCueChild,
+                nextIsCueChild = target.song.isCueChild,
+                sameAlbumContinuation = TransitionPolicy.sameAlbumContinuation(
+                    current.song.album,
+                    target.song.album,
+                ),
+            )
+            applyDspForSong(target.song)
+            audioEngine.beginTransition(xf)
+            suppressPrepareForUri = target.song.docUri
+            queueRepository.setCurrentItem(target.queueItem.id, positionMs = 0L)
+            // If transition completes synchronously (simulated), adopt latch.
+            if (audioEngine.state.value.transitionComplete) {
+                adoptTransitionedTrack(kind)
+            }
+            return
+        }
+
+        prefetchedNextUri = null
+        audioEngine.cancelNext()
+        queueRepository.setCurrentItem(target.queueItem.id, positionMs = 0L)
     }
 
     private suspend fun onTrackEnded() {
@@ -234,7 +303,31 @@ class PlaybackController @Inject constructor(
                 val index = entries.indexOfFirst { it.queueItem.id == state.currentQueueItemId }
                 val hasNext = index >= 0 && index + 1 < entries.size
                 when {
-                    hasNext -> skipToNext()
+                    hasNext -> {
+                        // Prefer seamless natural transition if next was pre-opened.
+                        val next = entries[index + 1]
+                        val eng = audioEngine.state.value
+                        if (eng.hasNextPrepared && eng.nextUri == next.song.docUri) {
+                            val current = entries[index]
+                            val policy = loadTransitionSettings()
+                            val xf = TransitionPolicy.crossfadeMs(
+                                kind = TransitionPolicy.Kind.NaturalEnd,
+                                settings = policy,
+                                currentIsCueChild = current.song.isCueChild,
+                                nextIsCueChild = next.song.isCueChild,
+                                sameAlbumContinuation = TransitionPolicy.sameAlbumContinuation(
+                                    current.song.album,
+                                    next.song.album,
+                                ),
+                            )
+                            applyDspForSong(next.song)
+                            audioEngine.beginTransition(xf)
+                            suppressPrepareForUri = next.song.docUri
+                            queueRepository.setCurrentItem(next.queueItem.id, positionMs = 0L)
+                        } else {
+                            skipToNext()
+                        }
+                    }
                     state.repeatMode == RepeatMode.QUEUE && entries.isNotEmpty() -> skipToNext()
                     else -> {
                         playWhenReady.value = false
@@ -245,18 +338,96 @@ class PlaybackController @Inject constructor(
         }
     }
 
+    private suspend fun maybePrefetchAndArm(positionMs: Long, durationMs: Long) {
+        val remaining = durationMs - positionMs
+        if (remaining < 0) return
+        val entries = queueRepository.observeQueueWithSongs().first()
+        val state = queueRepository.observePlaybackState().first()
+        val index = entries.indexOfFirst { it.queueItem.id == state.currentQueueItemId }
+        if (index < 0) return
+        val current = entries[index]
+        val next = when {
+            index + 1 < entries.size -> entries[index + 1]
+            state.repeatMode == RepeatMode.QUEUE && entries.isNotEmpty() -> entries[0]
+            else -> return
+        }
+        if (next.song.missing || next.song.docUri == current.song.docUri) return
+
+        val policy = loadTransitionSettings()
+        val xf = TransitionPolicy.crossfadeMs(
+            kind = TransitionPolicy.Kind.NaturalEnd,
+            settings = policy,
+            currentIsCueChild = current.song.isCueChild,
+            nextIsCueChild = next.song.isCueChild,
+            sameAlbumContinuation = TransitionPolicy.sameAlbumContinuation(
+                current.song.album,
+                next.song.album,
+            ),
+        )
+        // Only pre-open when gapless is on or a crossfade is configured.
+        if (!policy.gapless && xf <= 0L) return
+
+        val lead = TransitionPolicy.prepareLeadMs(xf)
+        if (remaining <= lead && prefetchedNextUri != next.song.docUri) {
+            prefetchedNextUri = next.song.docUri
+            try {
+                audioEngine.prepareNext(next.song.docUri, next.song.durationMs, 0L)
+            } catch (t: Throwable) {
+                Timber.e(t, "prepareNext failed")
+                prefetchedNextUri = null
+            }
+        }
+
+        // Arm equal-power crossfade when we enter the fade window (xf > 0).
+        // Gapless (xf == 0) is armed at natural end via onTrackEnded / beginTransition(0).
+        val eng = audioEngine.state.value
+        if (xf > 0L &&
+            remaining <= xf &&
+            eng.hasNextPrepared &&
+            eng.nextUri == next.song.docUri &&
+            !eng.transitionComplete
+        ) {
+            applyDspForSong(next.song)
+            audioEngine.beginTransition(xf)
+            suppressPrepareForUri = next.song.docUri
+            queueRepository.setCurrentItem(next.queueItem.id, positionMs = 0L)
+        }
+    }
+
+    private suspend fun adoptTransitionedTrack(kind: TransitionPolicy.Kind) {
+        val eng = audioEngine.state.value
+        if (!eng.transitionComplete) return
+        val uri = eng.preparedUri ?: return
+        val entries = queueRepository.observeQueueWithSongs().first()
+        val entry = entries.firstOrNull { it.song.docUri == uri } ?: return
+        suppressPrepareForUri = uri
+        val state = queueRepository.observePlaybackState().first()
+        if (state.currentQueueItemId != entry.queueItem.id) {
+            queueRepository.setCurrentItem(entry.queueItem.id, positionMs = eng.positionMs)
+        }
+        audioEngine.clearTransitionComplete()
+        prefetchedNextUri = null
+        Timber.d("Adopted transitioned track kind=%s uri=%s", kind, uri)
+    }
+
     private suspend fun prepareEntry(entry: QueueEntry, startPositionMs: Long) {
         val song = entry.song
         if (song.missing) {
             Timber.w("Skipping missing song id=%s uri=%s", song.id, song.docUri)
             return
         }
+        // Already playing this URI after gapless promote.
+        if (audioEngine.state.value.preparedUri == song.docUri &&
+            audioEngine.state.value.positionMs <= startPositionMs + 500
+        ) {
+            return
+        }
         lastPersistedPositionMs = -1L
+        prefetchedNextUri = null
         applyDspForSong(song)
         audioEngine.prepare(song.docUri, song.durationMs, startPositionMs)
     }
 
-    /** Resolve §8.8 RG + §19.4 limiter/dither defaults into the native bus. */
     private suspend fun applyDspForSong(song: Song) {
         val mode = ReplayGain.parseMode(settings.observeValue("audio.replayGainMode").first())
         val rg = ReplayGain.resolve(
@@ -282,14 +453,14 @@ class PlaybackController @Inject constructor(
             else -> 0
         }
         val config = DspConfig(
-            trimDb = 0f, // per-song practice trim lands with M3
+            trimDb = 0f,
             rgGainDb = rg.gainDb,
             rgPeak = rg.peak?.takeIf { it > 0f } ?: 1f,
             rgPreampDb = preamp,
             clipProtection = settings.observeValue("audio.clipProtection").first().toBooleanStrictOrNull() ?: true,
             eqEnabled = settings.observeValue("eq.enabled").first().toBooleanStrictOrNull() ?: false,
             eqPreampDb = 0f,
-            eqBands = emptyList(), // band editor / .wseq import push bands later
+            eqBands = emptyList(),
             limiterOn = settings.observeValue("audio.limiter").first().toBooleanStrictOrNull() ?: true,
             limiterCeilingDb = settings.observeValue("audio.limiterCeilingDb").first().toFloatOrNull() ?: -0.5f,
             ditherOn = settings.observeValue("audio.dither").first().toBooleanStrictOrNull() ?: true,
@@ -299,6 +470,16 @@ class PlaybackController @Inject constructor(
         )
         audioEngine.configureDsp(config)
     }
+
+    private suspend fun loadTransitionSettings(): TransitionPolicy.Settings =
+        TransitionPolicy.Settings(
+            gapless = settings.observeValue("playback.gapless").first().toBooleanStrictOrNull() ?: true,
+            crossfadeManualSec = settings.observeValue("playback.crossfadeManualSec").first().toIntOrNull() ?: 0,
+            crossfadeShuffleSec = settings.observeValue("playback.crossfadeShuffleSec").first().toIntOrNull() ?: 0,
+            crossfadeNaturalSec = settings.observeValue("playback.crossfadeNaturalSec").first().toIntOrNull() ?: 0,
+            skipCrossfadeOnGaplessAlbums =
+                settings.observeValue("playback.skipCrossfadeGapless").first().toBooleanStrictOrNull() ?: true,
+        )
 
     private suspend fun ensurePrepared() {
         val sessionNow = session.value
