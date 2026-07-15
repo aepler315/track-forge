@@ -60,6 +60,25 @@ class OutputProfileStore @Inject constructor(
         saveProfiles(current)
     }
 
+    /**
+     * Removes a custom (typically Bluetooth) profile. Built-in SPEAKER / WIRED / USB
+     * keys are not removed — [ensureDefaults] would re-seed them on next read.
+     */
+    suspend fun remove(deviceKey: String) {
+        if (isBuiltInKey(deviceKey)) return
+        val current = ensureDefaults(getProfiles()).filterNot {
+            it.deviceKey.equals(deviceKey, ignoreCase = true)
+        }
+        saveProfiles(current)
+    }
+
+    fun isBuiltInKey(deviceKey: String): Boolean {
+        val key = deviceKey.uppercase()
+        return key == OutputProfile.KEY_SPEAKER ||
+            key == OutputProfile.KEY_WIRED ||
+            key == OutputProfile.KEY_USB
+    }
+
     private fun parse(raw: String): List<OutputProfile> {
         if (raw.isBlank() || raw == "null") return OutputProfile.defaults()
         return try {

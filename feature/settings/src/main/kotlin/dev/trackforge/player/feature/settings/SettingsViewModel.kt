@@ -33,6 +33,8 @@ data class SettingsUiState(
     val sections: List<SettingsSection> = SettingsSection.ordered,
     val openSection: SettingsSection? = null,
     val sectionRows: List<SettingRowState> = emptyList(),
+    /** Registry key of a custom EDITOR screen currently open (e.g. audio.outputProfiles). */
+    val openEditorKey: String? = null,
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -43,6 +45,7 @@ class SettingsViewModel @Inject constructor(
 
     private val query = MutableStateFlow("")
     private val openSection = MutableStateFlow<SettingsSection?>(null)
+    private val openEditorKey = MutableStateFlow<String?>(null)
 
     private val searchHits: StateFlow<List<SettingRowState>> = query
         .debounce(120)
@@ -88,13 +91,15 @@ class SettingsViewModel @Inject constructor(
         searchHits,
         openSection,
         sectionRows,
-    ) { q, hits, section, rows ->
+        openEditorKey,
+    ) { q, hits, section, rows, editorKey ->
         SettingsUiState(
             query = q,
             searchHits = hits,
             sections = SettingsSection.ordered,
             openSection = section,
             sectionRows = rows,
+            openEditorKey = editorKey,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
@@ -102,16 +107,26 @@ class SettingsViewModel @Inject constructor(
         query.value = value
         if (value.isNotBlank()) {
             openSection.value = null
+            openEditorKey.value = null
         }
     }
 
     fun openSection(section: SettingsSection) {
         openSection.value = section
+        openEditorKey.value = null
         query.value = ""
     }
 
     fun closeSection() {
         openSection.value = null
+    }
+
+    fun openEditor(key: String) {
+        openEditorKey.value = key
+    }
+
+    fun closeEditor() {
+        openEditorKey.value = null
     }
 
     fun setValue(key: String, value: String) {

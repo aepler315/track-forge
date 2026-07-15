@@ -50,6 +50,20 @@ class OutputProfileStoreTest {
         assertThat(p.deviceKey).isEqualTo(OutputProfile.KEY_SPEAKER)
     }
 
+    @Test
+    fun `remove deletes bluetooth but not built-ins`() = runTest {
+        val store = OutputProfileStore(FakeSettings())
+        val btKey = OutputProfile.bluetoothKey("AA:BB:CC:DD:EE:FF")
+        store.upsert(OutputProfile(deviceKey = btKey, displayName = "BT"))
+        assertThat(store.getProfiles().any { it.deviceKey == btKey }).isTrue()
+
+        store.remove(btKey)
+        assertThat(store.getProfiles().none { it.deviceKey.equals(btKey, true) }).isTrue()
+
+        store.remove(OutputProfile.KEY_SPEAKER)
+        assertThat(store.getProfiles().any { it.deviceKey == OutputProfile.KEY_SPEAKER }).isTrue()
+    }
+
     private class FakeSettings : SettingsRepository {
         private val map = mutableMapOf<String, String>()
         private val flows = mutableMapOf<String, MutableStateFlow<String>>()

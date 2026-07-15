@@ -63,6 +63,14 @@ import kotlin.math.roundToInt
 fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
     val uiState by viewModel.uiState.collectAsState()
     val openSection = uiState.openSection
+    val openEditorKey = uiState.openEditorKey
+
+    when (openEditorKey) {
+        "audio.outputProfiles" -> {
+            OutputProfilesScreen(onBack = viewModel::closeEditor)
+            return
+        }
+    }
 
     if (openSection != null) {
         SectionScreen(
@@ -71,6 +79,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
             onBack = viewModel::closeSection,
             onSetValue = viewModel::setValue,
             onAction = viewModel::onAction,
+            onOpenEditor = viewModel::openEditor,
         )
         return
     }
@@ -114,6 +123,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
                             showSectionLabel = true,
                             onSetValue = viewModel::setValue,
                             onAction = viewModel::onAction,
+                            onOpenEditor = viewModel::openEditor,
                         )
                     }
                 }
@@ -140,6 +150,7 @@ private fun SectionScreen(
     onBack: () -> Unit,
     onSetValue: (String, String) -> Unit,
     onAction: (String) -> Unit,
+    onOpenEditor: (String) -> Unit,
 ) {
     Scaffold(
         topBar = {
@@ -161,6 +172,7 @@ private fun SectionScreen(
                     showSectionLabel = false,
                     onSetValue = onSetValue,
                     onAction = onAction,
+                    onOpenEditor = onOpenEditor,
                 )
             }
         }
@@ -174,6 +186,7 @@ private fun SettingControl(
     showSectionLabel: Boolean,
     onSetValue: (String, String) -> Unit,
     onAction: (String) -> Unit,
+    onOpenEditor: (String) -> Unit,
 ) {
     val enabled = definition.enabled
     val supporting = buildString {
@@ -302,14 +315,46 @@ private fun SettingControl(
             )
         }
 
-        SettingControlType.EDITOR, SettingControlType.FOLDER_PICKER -> {
+        SettingControlType.EDITOR -> {
+            val wired = definition.key in WIRED_EDITORS
             ListItem(
                 headlineContent = { Text(definition.title) },
                 supportingContent = {
                     Text(
                         buildString {
                             supporting?.let { append(it); append(" · ") }
-                            append(if (enabled) "Editor not wired yet" else "Disabled")
+                            append(
+                                when {
+                                    !enabled -> "Disabled"
+                                    wired -> "Tap to edit"
+                                    else -> "Editor not wired yet"
+                                },
+                            )
+                        },
+                    )
+                },
+                trailingContent = {
+                    if (enabled && wired) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                        )
+                    }
+                },
+                modifier = Modifier.clickable(enabled = enabled && wired) {
+                    onOpenEditor(definition.key)
+                },
+            )
+        }
+
+        SettingControlType.FOLDER_PICKER -> {
+            ListItem(
+                headlineContent = { Text(definition.title) },
+                supportingContent = {
+                    Text(
+                        buildString {
+                            supporting?.let { append(it); append(" · ") }
+                            append(if (enabled) "Folder picker not wired yet" else "Disabled")
                         },
                     )
                 },
@@ -430,3 +475,6 @@ private fun decodeJsonStringList(raw: String): List<String> {
 
 private fun encodeJsonStringList(items: List<String>): String =
     Json.encodeToString(ListSerializer(String.serializer()), items)
+
+/** Registry keys that have a dedicated Compose editor screen. */
+private val WIRED_EDITORS = setOf("audio.outputProfiles")
