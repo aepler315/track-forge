@@ -1,0 +1,83 @@
+package dev.trackforge.player.core.data.output
+
+import dev.trackforge.player.core.common.ReplayGain
+import dev.trackforge.player.core.model.OutputProfile
+import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.settings.SettingsRepository
+import dev.trackforge.player.engine.audio.DspConfig
+import kotlinx.coroutines.flow.first
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Builds a [DspConfig] from song tags + global settings + the active [OutputProfile].
+ * Used by prepare-time DSP and route-change re-apply so both paths stay in sync.
+ */
+@Singleton
+class PlaybackDspBuilder @Inject constructor(
+    private val settings: SettingsRepository,
+) {
+    suspend fun build(song: Song?, profile: OutputProfile?): DspConfig {
+        val mode = ReplayGain.parseMode(settings.observeValue("audio.replayGainMode").first())
+        val rg = if (song != null) {
+            ReplayGain.resolve(
+                mode = mode,
+                trackGainDb = song.rgTrackGain,
+                trackPeak = song.rgTrackPeak,
+                albumGainDb = song.rgAlbumGain,
+                albumPeak = song.rgAlbumPeak,
+                r128TrackGainDb = song.r128TrackGain,
+                r128AlbumGainDb = song.r128AlbumGain,
+                r128Enabled = settings.observeValue("audio.r128Support").first()
+                    .toBooleanStrictOrNull() ?: true,
+            )
+        } else {
+            ReplayGain.Result(0f, null, false)
+        }
+        val basePreamp = ReplayGain.preampDb(
+            hasData = rg.hasData,
+            rgPreampDb = settings.observeValue("audio.rgPreampDb").first().toFloatOrNull() ?: 0f,
+            noRgPreampDb = settings.observeValue("audio.noRgPreampDb").first().toFloatOrNull() ?: 0f,
+        )
+        val profileOffset = profile?.rgPreampOffsetDb ?: 0f
+        val bitDepthRaw = settings.observeValue("audio.bitDepth").first()
+        val outputBits = when (bitDepthRaw) {
+            "16" -> 16
+            "24" -> 24
+            "32f" -> 32
+            else -> 0
+        }
+        val limiterDefault = settings.observeValue("audio.limiter").first().toBooleanStrictOrNull() ?: true
+        return DspConfig(
+            trimDb = 0f,
+            rgGainDb = rg.gainDb,
+            rgPeak = rg.peak?.takeIf { it > 0f } ?: 1f,
+            rgPreampDb = basePreamp + profileOffset,
+            clipProtection = settings.observeValue("audio.clipProtection").first()
+                .toBooleanStrictOrNull() ?: true,
+            eqEnabled = settings.observeValue("eq.enabled").first().toBooleanStrictOrNull() ?: false,
+            eqPreampDb = 0f,
+            eqBands = emptyList(),
+            limiterOn = profile?.limiterOn ?: limiterDefault,
+            limiterCeilingDb = settings.observeValue("audio.limiterCeilingDb").first()
+                .toFloatOrNull() ?: -0.5f,
+            ditherOn = settings.observeValue("audio.dither").first().toBooleanStrictOrNull() ?: true,
+            outputBitDepth = outputBits,
+            masterVolume = profile?.volumePreset?.coerceIn(0f, 1f) ?: 1f,
+            sampleRate = song?.sampleRate?.takeIf { it > 0 } ?: 48000,
+            balance = profile?.balance?.coerceIn(-1f, 1f) ?: 0f,
+            width = profile?.width?.coerceIn(0f, 2f) ?: 1f,
+            mono = profile?.mono ?: false,
+        )
+    }
+
+    /** Global sample-rate policy from settings, overridden by profile when set. */
+    suspend fun sampleRatePolicyHz(profile: OutputProfile?): Int? {
+        profile?.sampleRateOverride?.takeIf { it > 0 }?.let { return it }
+        val raw = settings.observeValue("audio.sampleRate").first()
+        return when (raw) {
+            "match_source", "", null -> null
+            else -> raw.toIntOrNull()?.takeIf { it > 0 }
+        }
+    }
+}

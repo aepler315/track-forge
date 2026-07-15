@@ -80,9 +80,10 @@ bool DspBus::IsUnity() const {
             return false;
         }
     }
-    // Limiter and dither are transparent for signals already under ceiling when off,
-    // but a look-ahead delay is still a phase shift — treat limiter/dither as non-unity
-    // when enabled so null tests can disable them.
+    if (params_.mono) return false;
+    if (std::fabs(params_.balance) > 1e-6f) return false;
+    if (std::fabs(params_.width - 1.f) > 1e-6f) return false;
+    // Limiter and dither: treat as non-unity when enabled so null tests can disable them.
     if (params_.limiterOn) return false;
     if (params_.ditherOn && params_.outputBitDepth == 16) return false;
     return true;
@@ -183,7 +184,32 @@ void DspBus::Process(const float* in, float* out, int frames, int channels) {
         }
     }
 
-    // stretch / reverb / spatial: bypassed (identity)
+    // stretch / reverb: bypassed. Spatial from output profile.
+    if (channels >= 2 && (params_.mono || std::fabs(params_.balance) > 1e-6f ||
+                          std::fabs(params_.width - 1.f) > 1e-6f)) {
+        const float bal = params_.balance < -1.f ? -1.f : (params_.balance > 1.f ? 1.f : params_.balance);
+        // Constant-power pan: L = cos((bal+1)*pi/4), R = sin((bal+1)*pi/4)
+        const float pan = (bal + 1.f) * 0.7853981633974483f;  // * pi/4
+        const float panL = std::cos(pan);
+        const float panR = std::sin(pan);
+        const float w = params_.width < 0.f ? 0.f : (params_.width > 2.f ? 2.f : params_.width);
+        for (int i = 0; i < frames; ++i) {
+            float L = out[i * channels + 0];
+            float R = out[i * channels + 1];
+            if (params_.mono) {
+                const float m = 0.5f * (L + R);
+                L = R = m;
+            } else if (std::fabs(w - 1.f) > 1e-6f) {
+                // Mid/side width: M=(L+R)/2, S=(L-R)/2 * width
+                const float m = 0.5f * (L + R);
+                const float s = 0.5f * (L - R) * w;
+                L = m + s;
+                R = m - s;
+            }
+            out[i * channels + 0] = L * panL;
+            out[i * channels + 1] = R * panR;
+        }
+    }
 
     if (params_.limiterOn) {
         ProcessLimiter(out, frames, channels);

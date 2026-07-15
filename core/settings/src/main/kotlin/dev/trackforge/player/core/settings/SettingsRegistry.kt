@@ -255,7 +255,13 @@ object SettingsRegistry {
 
         // --- 19.4 Audio Engine --------------------------------------------------
         section(SettingsSection.AUDIO) {
-            editor("audio.outputProfiles", "Output profiles", summary = "Per-device EQ, reverb, RG offset, limiter…", keywords = listOf("output", "profile", "bluetooth", "usb"))
+            // JSON list of OutputProfile (value in Room); empty → store seeds SPEAKER/WIRED/USB.
+            editor(
+                "audio.outputProfiles",
+                "Output profiles",
+                summary = "Per-device RG offset, limiter, balance/width/mono, sample-rate override…",
+                keywords = listOf("output", "profile", "bluetooth", "usb", "route"),
+            )
             dropdown(
                 key = "audio.aaudioPerfMode",
                 title = "AAudio performance mode",

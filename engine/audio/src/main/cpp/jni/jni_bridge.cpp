@@ -143,7 +143,10 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureDsp(
     jboolean ditherOn,
     jint outputBitDepth,
     jfloat masterVolume,
-    jint sampleRate) {
+    jint sampleRate,
+    jfloat balance,
+    jfloat width,
+    jboolean mono) {
     trackforge::DspParams p{};
     p.trimDb = trimDb;
     p.rgGainDb = rgGainDb;
@@ -158,6 +161,9 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureDsp(
     p.outputBitDepth = outputBitDepth;
     p.masterVolume = masterVolume;
     p.sampleRate = sampleRate > 0 ? sampleRate : 48000;
+    p.balance = balance;
+    p.width = width;
+    p.mono = mono == JNI_TRUE;
 
     int n = eqBandCount;
     if (n < 0) n = 0;
@@ -233,6 +239,15 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeTransitionComplete(JN
 JNIEXPORT void JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativeClearTransitionComplete(JNIEnv*, jobject) {
     trackforge::Engine::Instance().ClearTransitionComplete();
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeRebuildStream(
+    JNIEnv*, jobject, jint sampleRateOverrideHz, jboolean resumePlaying, jlong resumePositionMs) {
+    trackforge::Engine::Instance().RebuildStream(
+        static_cast<int>(sampleRateOverrideHz),
+        resumePlaying == JNI_TRUE,
+        static_cast<int64_t>(resumePositionMs));
 }
 
 }  // extern "C"

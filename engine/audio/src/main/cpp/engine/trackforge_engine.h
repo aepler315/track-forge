@@ -75,6 +75,12 @@ public:
     bool EnsureStream();
     void CloseStream();
 
+    /**
+     * Route-change rebuild (§8.6): close/reopen Oboe, keep decode lanes, re-seek.
+     * [sample_rate_override_hz] ≤0 keeps match-source / current desired rate.
+     */
+    void RebuildStream(int sample_rate_override_hz, bool resume_playing, int64_t resume_position_ms);
+
 private:
     Engine() = default;
     ~Engine();

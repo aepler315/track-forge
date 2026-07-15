@@ -110,7 +110,18 @@ object NativeEngine {
             outputBitDepth = config.outputBitDepth,
             masterVolume = config.masterVolume,
             sampleRate = config.sampleRate,
+            balance = config.balance,
+            width = config.width,
+            mono = config.mono,
         )
+    }
+
+    /**
+     * Rebuild the Oboe output stream (route change). [sampleRateOverrideHz] 0 = match-source /
+     * keep current desired rate from the primary lane.
+     */
+    fun rebuildStream(sampleRateOverrideHz: Int, resumePlaying: Boolean, resumePositionMs: Long) {
+        nativeRebuildStream(sampleRateOverrideHz, resumePlaying, resumePositionMs)
     }
 
     private external fun nativeGetVersion(): String
@@ -150,6 +161,14 @@ object NativeEngine {
         outputBitDepth: Int,
         masterVolume: Float,
         sampleRate: Int,
+        balance: Float,
+        width: Float,
+        mono: Boolean,
+    )
+    private external fun nativeRebuildStream(
+        sampleRateOverrideHz: Int,
+        resumePlaying: Boolean,
+        resumePositionMs: Long,
     )
 }
 
@@ -170,6 +189,11 @@ data class DspConfig(
     val outputBitDepth: Int = 0,
     val masterVolume: Float = 1f,
     val sampleRate: Int = 48000,
+    /** Output-profile spatial: -1…+1. */
+    val balance: Float = 0f,
+    /** Stereo width: 0 = mono mid, 1 = normal, 2 = wide. */
+    val width: Float = 1f,
+    val mono: Boolean = false,
 )
 
 data class EqBand(

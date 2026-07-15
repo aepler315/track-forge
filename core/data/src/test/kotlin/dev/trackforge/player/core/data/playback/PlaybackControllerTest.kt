@@ -9,7 +9,12 @@ import dev.trackforge.player.core.model.QueueItemSource
 import dev.trackforge.player.core.model.RepeatMode
 import dev.trackforge.player.core.model.ShuffleMode
 import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.data.output.AudioRouteMonitor
+import dev.trackforge.player.core.data.output.OutputProfileStore
+import dev.trackforge.player.core.data.output.PlaybackDspBuilder
 import dev.trackforge.player.core.settings.SettingsRepository
+import io.mockk.every
+import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,13 +30,26 @@ import org.junit.jupiter.api.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackControllerTest {
 
+    private fun controller(
+        queue: FakeQueueRepository,
+        engine: SimulatedAudioEngine,
+        scope: TestScope,
+    ): PlaybackController {
+        val settings = FakeSettingsRepository()
+        val dsp = PlaybackDspBuilder(settings)
+        val profiles = OutputProfileStore(settings)
+        val route = mockk<AudioRouteMonitor>(relaxed = true)
+        every { route.deviceKey } returns MutableStateFlow("SPEAKER")
+        return PlaybackController(queue, engine, settings, dsp, profiles, route, scope)
+    }
+
     @Test
     fun `playSong prepares engine and starts playback`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = TestScope(dispatcher)
         val queue = FakeQueueRepository()
         val engine = SimulatedAudioEngine(scope)
-        val controller = PlaybackController(queue, engine, FakeSettingsRepository(), scope)
+        val controller = controller(queue, engine, scope)
 
         val song = sampleSong(id = 1, durationMs = 30_000)
         queue.seedSongs(song)
@@ -52,7 +70,7 @@ class PlaybackControllerTest {
         val scope = TestScope(dispatcher)
         val queue = FakeQueueRepository()
         val engine = SimulatedAudioEngine(scope)
-        val controller = PlaybackController(queue, engine, FakeSettingsRepository(), scope)
+        val controller = controller(queue, engine, scope)
 
         val a = sampleSong(id = 1, durationMs = 10_000, uri = "content://a")
         val b = sampleSong(id = 2, durationMs = 10_000, uri = "content://b")
@@ -76,7 +94,7 @@ class PlaybackControllerTest {
         val scope = TestScope(dispatcher)
         val queue = FakeQueueRepository()
         val engine = SimulatedAudioEngine(scope)
-        val controller = PlaybackController(queue, engine, FakeSettingsRepository(), scope)
+        val controller = controller(queue, engine, scope)
 
         val song = sampleSong(id = 1, durationMs = 30_000)
         queue.seedSongs(song)

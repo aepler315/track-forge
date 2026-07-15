@@ -34,6 +34,18 @@ interface AudioEngine {
     /** Clear the transition-complete latch after the host adopts the new queue item. */
     fun clearTransitionComplete() {}
 
+    /**
+     * Close and reopen the output stream (route change §8.6). Preserves decode lanes
+     * and optionally resumes playback at [resumePositionMs].
+     * [sampleRateOverrideHz] null = keep current/match-source policy.
+     */
+    fun rebuildStream(
+        sampleRateOverrideHz: Int? = null,
+        resumePlaying: Boolean = false,
+        resumePositionMs: Long = 0L,
+    ) {
+    }
+
     fun play()
     fun pause()
     fun seekTo(positionMs: Long)
@@ -41,7 +53,7 @@ interface AudioEngine {
     /** Tear down the current prepare; safe to call when nothing is prepared. */
     fun release()
 
-    /** Push DSP bus parameters (RG / EQ / limiter / dither). No-op for simulated engines. */
+    /** Push DSP bus parameters (RG / EQ / limiter / dither / spatial). No-op for simulated engines. */
     fun configureDsp(config: DspConfig) {}
 }
 

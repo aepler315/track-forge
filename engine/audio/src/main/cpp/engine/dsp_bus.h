@@ -32,6 +32,11 @@ struct DspParams {
 
     float masterVolume = 1.f;  // linear
     int sampleRate = 48000;
+
+    // Spatial (§12 output profile): applied after EQ, before limiter.
+    float balance = 0.f;   // -1 left … +1 right
+    float width = 1.f;     // 0 mono mid … 1 normal … 2 wide
+    bool mono = false;
 };
 
 /**

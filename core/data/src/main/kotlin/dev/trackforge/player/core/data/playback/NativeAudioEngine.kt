@@ -98,6 +98,24 @@ class NativeAudioEngine @Inject constructor(
         syncFromNative(isPlaying = _state.value.isPlaying)
     }
 
+    override fun rebuildStream(
+        sampleRateOverrideHz: Int?,
+        resumePlaying: Boolean,
+        resumePositionMs: Long,
+    ) {
+        try {
+            NativeEngine.rebuildStream(
+                sampleRateOverrideHz = sampleRateOverrideHz ?: 0,
+                resumePlaying = resumePlaying,
+                resumePositionMs = resumePositionMs,
+            )
+        } catch (t: Throwable) {
+            Timber.e(t, "rebuildStream failed")
+        }
+        syncFromNative(isPlaying = if (resumePlaying) true else null)
+        if (resumePlaying) startPoll()
+    }
+
     override fun play() {
         if (_state.value.preparedUri == null && NativeEngine.preparedUri().isEmpty()) return
         try {

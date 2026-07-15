@@ -20,7 +20,7 @@ constexpr float kPi = 3.14159265358979323846f;
 }  // namespace
 
 const char* EngineVersion() {
-    return "0.5.0-m1-gapless";
+    return "0.6.0-m1-output-profiles";
 }
 
 // --- Engine::Impl -------------------------------------------------------------
@@ -292,6 +292,46 @@ public:
     void CloseStream() {
         std::lock_guard<std::mutex> lock(mutex_);
         CloseStreamUnlocked();
+    }
+
+    void RebuildStream(int sample_rate_override_hz, bool resume_playing, int64_t resume_position_ms) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const bool was_playing = playing_.load(std::memory_order_acquire) || resume_playing;
+        int64_t pos = resume_position_ms;
+        if (has_primary_.load(std::memory_order_acquire) && primary_) {
+            pos = primary_->PositionMs();
+        }
+        playing_.store(false, std::memory_order_release);
+        AbortTransitionUnlocked();
+        // Keep next lane but stop workers while the stream is down.
+        StopPrimaryUnlocked();
+        if (next_) next_->Stop();
+        CloseStreamUnlocked();
+
+        if (sample_rate_override_hz > 0) {
+            desired_sample_rate_ = sample_rate_override_hz;
+        } else if (has_primary_.load(std::memory_order_acquire) && primary_) {
+            const int src = primary_->SourceSampleRate();
+            if (src > 0) desired_sample_rate_ = src;
+        }
+
+        if (!EnsureStreamLocked()) {
+            return;
+        }
+        if (has_primary_.load(std::memory_order_acquire) && primary_) {
+            primary_->SetOutputRate(sample_rate_);
+            primary_->Seek(pos);
+            position_ms_.store(pos, std::memory_order_release);
+        }
+        if (has_next_.load(std::memory_order_acquire) && next_) {
+            next_->SetOutputRate(sample_rate_);
+        }
+        ended_.store(false, std::memory_order_release);
+        if (was_playing && has_primary_.load(std::memory_order_acquire) && primary_) {
+            primary_->Start();
+            playing_.store(true, std::memory_order_release);
+            if (stream_) stream_->requestStart();
+        }
     }
 
     oboe::DataCallbackResult onAudioReady(
@@ -572,5 +612,9 @@ void Engine::ClearTransitionComplete() {
 }
 bool Engine::EnsureStream() { return impl().EnsureStream(); }
 void Engine::CloseStream() { impl().CloseStream(); }
+
+void Engine::RebuildStream(int sample_rate_override_hz, bool resume_playing, int64_t resume_position_ms) {
+    impl().RebuildStream(sample_rate_override_hz, resume_playing, resume_position_ms);
+}
 
 }  // namespace trackforge
