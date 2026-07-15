@@ -1,0 +1,107 @@
+#pragma once
+
+#include "dsp_biquad.h"
+
+#include <atomic>
+#include <cstdint>
+#include <vector>
+
+namespace trackforge {
+
+/** Snapshot of DSP parameters. Applied at buffer boundaries with gain smoothing. */
+struct DspParams {
+    float trimDb = 0.f;           // per-song trim, pre-RG (§11)
+    float rgGainDb = 0.f;         // resolved ReplayGain/R128 (0 = unity / off)
+    float rgPeak = 1.f;           // linear peak for clip protection; ≤0 means unknown
+    float rgPreampDb = 0.f;       // always applied with RG path
+    bool clipProtection = true;
+
+    bool eqEnabled = false;
+    float eqPreampDb = 0.f;
+    static constexpr int kMaxEqBands = 16;
+    EqBandParams eqBands[kMaxEqBands]{};
+    int eqBandCount = 0;
+
+    bool limiterOn = true;
+    float limiterCeilingDb = -0.5f;
+    float limiterLookaheadMs = 5.f;
+
+    bool ditherOn = true;
+    /** 16 → TPDF + quantize; 24/32 → no dither. 0 = auto (treat as 32-float). */
+    int outputBitDepth = 0;
+
+    float masterVolume = 1.f;  // linear
+    int sampleRate = 48000;
+};
+
+/**
+ * §8.1 bus stages used for M1 (others bypassed):
+ *   trim → RG+preamp (clip-protect) → stretch[bypass] → EQ+preamp →
+ *   reverb[bypass] → spatial[bypass] → master → lookahead limiter → TPDF dither
+ *
+ * RT-safe: Process never allocates or locks. Configure may allocate (call from
+ * non-RT when sample rate / lookahead changes).
+ */
+class DspBus {
+public:
+    static DspBus& Instance();
+
+    DspBus(const DspBus&) = delete;
+    DspBus& operator=(const DspBus&) = delete;
+
+    /** Host thread: replace parameters; rebuilds EQ coeffs / limiter delay if needed. */
+    void Configure(const DspParams& params);
+
+    /** Host thread: sample-rate change only (e.g. Oboe stream open). */
+    void SetSampleRate(int sampleRate);
+
+    /**
+     * Oboe callback path. [in] may equal [out]. When the chain is fully unity,
+     * behaves as bit-exact copy (§21.3).
+     */
+    void Process(const float* in, float* out, int frames, int channels);
+
+    /** True when Process is a pure memcpy (null-test / unity). */
+    bool IsUnity() const;
+
+    DspParams CurrentParams() const { return params_; }
+
+private:
+    DspBus();
+
+    void RebuildEq();
+    void RebuildLimiterDelay();
+    void ProcessLimiter(float* io, int frames, int channels);
+    void ProcessDither(float* io, int frames, int channels);
+    static float DbToLin(float db);
+
+    DspParams params_{};
+    bool unity_ = true;
+
+    // Gain stages (smoothed toward targets each Process call).
+    float targetGain_ = 1.f;   // trim * rg * preamps * master * clip scale
+    float smoothGain_ = 1.f;
+
+    // EQ: per-channel cascade of up to 16 biquads.
+    Biquad eqL_[DspParams::kMaxEqBands];
+    Biquad eqR_[DspParams::kMaxEqBands];
+    int activeEqBands_ = 0;
+    float eqPreampLin_ = 1.f;
+
+    // Lookahead limiter: delay buffer of interleaved float.
+    std::vector<float> limDelay_;
+    int limDelayFrames_ = 0;
+    int limWrite_ = 0;
+    float limEnv_ = 0.f;
+    float limGain_ = 1.f;
+    float limCeilingLin_ = DbToLin(-0.5f);
+
+    // TPDF PRNG
+    uint32_t rng_ = 0xA341316Cu;
+};
+
+// C API used by existing call sites / null tests.
+void DspProcessUnity(const float* in, float* out, int frames, int channels);
+void DspProcessBus(const float* in, float* out, int frames, int channels);
+
+}  // namespace trackforge

@@ -12,7 +12,7 @@
 namespace trackforge {
 
 const char* EngineVersion() {
-    return "0.3.0-m1-soxr";
+    return "0.4.0-m1-dsp";
 }
 
 // --- Engine::Impl -------------------------------------------------------------
@@ -257,6 +257,7 @@ private:
         if (has_lane_.load(std::memory_order_relaxed)) {
             lane_.SetOutputRate(sample_rate_);
         }
+        DspSetSampleRate(sample_rate_);
         const size_t pre = static_cast<size_t>(sample_rate_ / 50) * static_cast<size_t>(channel_count_);
         scratch_.assign(pre * 4, 0.0f);
         return true;

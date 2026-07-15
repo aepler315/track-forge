@@ -1,9 +1,11 @@
 #pragma once
 
+#include "dsp_bus.h"
+
 #include <cstdint>
 
 // Public engine API — this directory is the prefab-published header root (§B.1).
-// Single-lane transport + DSP bus + decode lane (WAV interim / FFmpeg when vendored).
+// Single-lane transport + DSP bus + decode lane (FFmpeg/soxr when vendored).
 
 namespace trackforge {
 
@@ -18,11 +20,16 @@ const char* EngineVersion();
 void DspProcessUnity(const float* in, float* out, int frames, int channels);
 
 /**
- * Process one buffer through the configured bus (currently identical to unity until
- * EQ/RG/limiter coefficients are driven from settings). Safe to call from the
- * Oboe callback — no allocation, no locks beyond atomics.
+ * Process one buffer through the configured bus
+ * (trim → RG → EQ → limiter → dither; stretch/reverb/spatial bypassed until wired).
+ * Safe to call from the Oboe callback — no allocation.
  */
 void DspProcessBus(const float* in, float* out, int frames, int channels);
+
+/** Host-thread DSP configuration (buffer-boundary apply inside DspBus). */
+void DspConfigure(const DspParams& params);
+void DspSetSampleRate(int sampleRate);
+bool DspIsUnity();
 
 /**
  * Singleton native transport. Threading model (§8.3):

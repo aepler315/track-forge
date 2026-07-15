@@ -9,9 +9,11 @@ import dev.trackforge.player.core.model.QueueItemSource
 import dev.trackforge.player.core.model.RepeatMode
 import dev.trackforge.player.core.model.ShuffleMode
 import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -29,7 +31,7 @@ class PlaybackControllerTest {
         val scope = TestScope(dispatcher)
         val queue = FakeQueueRepository()
         val engine = SimulatedAudioEngine(scope)
-        val controller = PlaybackController(queue, engine, scope)
+        val controller = PlaybackController(queue, engine, FakeSettingsRepository(), scope)
 
         val song = sampleSong(id = 1, durationMs = 30_000)
         queue.seedSongs(song)
@@ -50,7 +52,7 @@ class PlaybackControllerTest {
         val scope = TestScope(dispatcher)
         val queue = FakeQueueRepository()
         val engine = SimulatedAudioEngine(scope)
-        val controller = PlaybackController(queue, engine, scope)
+        val controller = PlaybackController(queue, engine, FakeSettingsRepository(), scope)
 
         val a = sampleSong(id = 1, durationMs = 10_000, uri = "content://a")
         val b = sampleSong(id = 2, durationMs = 10_000, uri = "content://b")
@@ -74,7 +76,7 @@ class PlaybackControllerTest {
         val scope = TestScope(dispatcher)
         val queue = FakeQueueRepository()
         val engine = SimulatedAudioEngine(scope)
-        val controller = PlaybackController(queue, engine, scope)
+        val controller = PlaybackController(queue, engine, FakeSettingsRepository(), scope)
 
         val song = sampleSong(id = 1, durationMs = 30_000)
         queue.seedSongs(song)
@@ -178,5 +180,50 @@ class PlaybackControllerTest {
         private fun persist(list: List<QueueItem>) {
             items.value = list.mapIndexed { index, item -> item.copy(position = index) }
         }
+    }
+
+    /** Registry defaults only — enough for prepare-time DSP config. */
+    private class FakeSettingsRepository : SettingsRepository {
+        private val defaults = mapOf(
+            "audio.replayGainMode" to "smart",
+            "audio.r128Support" to "true",
+            "audio.rgPreampDb" to "0",
+            "audio.noRgPreampDb" to "0",
+            "audio.bitDepth" to "auto",
+            "audio.clipProtection" to "true",
+            "eq.enabled" to "false",
+            "audio.limiter" to "true",
+            "audio.limiterCeilingDb" to "-0.5",
+            "audio.dither" to "true",
+        )
+
+        override fun observeValue(key: String): Flow<String> =
+            flowOf(defaults[key] ?: "")
+
+        override suspend fun setValue(key: String, value: String) = Unit
+
+        override val instrumentalSuffixes: Flow<List<String>> = flowOf(emptyList())
+        override val stemsSuffixes: Flow<List<String>> = flowOf(emptyList())
+        override val lenientIgnoreLeadingTrackNumbers: Flow<Boolean> = flowOf(false)
+        override val respectNoMedia: Flow<Boolean> = flowOf(true)
+        override val ignorePatterns: Flow<List<String>> = flowOf(emptyList())
+        override val minimumDurationFilterEnabled: Flow<Boolean> = flowOf(false)
+        override val minimumDurationSeconds: Flow<Int> = flowOf(0)
+        override val preferCueSplit: Flow<Boolean> = flowOf(true)
+        override val hideCueSource: Flow<Boolean> = flowOf(true)
+        override val statsCountThresholdPercent: Flow<Int> = flowOf(50)
+        override val statsCountThresholdMinutes: Flow<Int> = flowOf(4)
+
+        override suspend fun setInstrumentalSuffixes(value: List<String>) = Unit
+        override suspend fun setStemsSuffixes(value: List<String>) = Unit
+        override suspend fun setLenientIgnoreLeadingTrackNumbers(value: Boolean) = Unit
+        override suspend fun setRespectNoMedia(value: Boolean) = Unit
+        override suspend fun setIgnorePatterns(value: List<String>) = Unit
+        override suspend fun setMinimumDurationFilterEnabled(value: Boolean) = Unit
+        override suspend fun setMinimumDurationSeconds(value: Int) = Unit
+        override suspend fun setPreferCueSplit(value: Boolean) = Unit
+        override suspend fun setHideCueSource(value: Boolean) = Unit
+        override suspend fun setStatsCountThresholdPercent(value: Int) = Unit
+        override suspend fun setStatsCountThresholdMinutes(value: Int) = Unit
     }
 }

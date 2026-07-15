@@ -84,7 +84,17 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeDspUnityIsBitExact(
     if (n <= 0) return JNI_TRUE;
     jfloat* in = env->GetFloatArrayElements(input, nullptr);
     std::vector<float> out(static_cast<size_t>(n));
-    // Treat as mono frames for the test path.
+    // Force a true unity chain, then both free functions must be bit-exact.
+    trackforge::DspParams unity{};
+    unity.limiterOn = false;
+    unity.ditherOn = false;
+    unity.eqEnabled = false;
+    unity.trimDb = 0.f;
+    unity.rgGainDb = 0.f;
+    unity.rgPreampDb = 0.f;
+    unity.masterVolume = 1.f;
+    trackforge::DspConfigure(unity);
+
     trackforge::DspProcessUnity(in, out.data(), static_cast<int>(n), 1);
     bool exact = true;
     for (jsize i = 0; i < n; ++i) {
@@ -93,8 +103,86 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeDspUnityIsBitExact(
             break;
         }
     }
+    if (exact) {
+        trackforge::DspProcessBus(in, out.data(), static_cast<int>(n), 1);
+        for (jsize i = 0; i < n; ++i) {
+            if (in[i] != out[static_cast<size_t>(i)]) {
+                exact = false;
+                break;
+            }
+        }
+    }
     env->ReleaseFloatArrayElements(input, in, JNI_ABORT);
     return exact ? JNI_TRUE : JNI_FALSE;
+}
+
+/**
+ * Apply a full DSP parameter snapshot.
+ * [eqBandsPacked] layout per band (6 floats): type, freqHz, gainDb, q, enabled(0/1), pad
+ */
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureDsp(
+    JNIEnv* env,
+    jobject /* this */,
+    jfloat trimDb,
+    jfloat rgGainDb,
+    jfloat rgPeak,
+    jfloat rgPreampDb,
+    jboolean clipProtection,
+    jboolean eqEnabled,
+    jfloat eqPreampDb,
+    jfloatArray eqBandsPacked,
+    jint eqBandCount,
+    jboolean limiterOn,
+    jfloat limiterCeilingDb,
+    jboolean ditherOn,
+    jint outputBitDepth,
+    jfloat masterVolume,
+    jint sampleRate) {
+    trackforge::DspParams p{};
+    p.trimDb = trimDb;
+    p.rgGainDb = rgGainDb;
+    p.rgPeak = rgPeak;
+    p.rgPreampDb = rgPreampDb;
+    p.clipProtection = clipProtection == JNI_TRUE;
+    p.eqEnabled = eqEnabled == JNI_TRUE;
+    p.eqPreampDb = eqPreampDb;
+    p.limiterOn = limiterOn == JNI_TRUE;
+    p.limiterCeilingDb = limiterCeilingDb;
+    p.ditherOn = ditherOn == JNI_TRUE;
+    p.outputBitDepth = outputBitDepth;
+    p.masterVolume = masterVolume;
+    p.sampleRate = sampleRate > 0 ? sampleRate : 48000;
+
+    int n = eqBandCount;
+    if (n < 0) n = 0;
+    if (n > trackforge::DspParams::kMaxEqBands) n = trackforge::DspParams::kMaxEqBands;
+    p.eqBandCount = n;
+
+    if (eqBandsPacked != nullptr && n > 0) {
+        const jsize len = env->GetArrayLength(eqBandsPacked);
+        jfloat* raw = env->GetFloatArrayElements(eqBandsPacked, nullptr);
+        const int stride = 6;
+        for (int i = 0; i < n; ++i) {
+            const int base = i * stride;
+            if (base + 4 >= len) break;
+            auto& b = p.eqBands[i];
+            const int type = static_cast<int>(raw[base + 0]);
+            b.type = static_cast<trackforge::EqBandType>(type);
+            b.freqHz = raw[base + 1];
+            b.gainDb = raw[base + 2];
+            b.q = raw[base + 3];
+            b.enabled = raw[base + 4] >= 0.5f;
+        }
+        env->ReleaseFloatArrayElements(eqBandsPacked, raw, JNI_ABORT);
+    }
+
+    trackforge::DspConfigure(p);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeDspIsUnity(JNIEnv*, jobject) {
+    return trackforge::DspIsUnity() ? JNI_TRUE : JNI_FALSE;
 }
 
 }  // extern "C"

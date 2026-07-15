@@ -3,6 +3,7 @@ package dev.trackforge.player.core.data.playback
 import android.content.Context
 import android.net.Uri
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.trackforge.player.engine.audio.DspConfig
 import dev.trackforge.player.engine.audio.NativeEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -120,6 +121,14 @@ class NativeAudioEngine @Inject constructor(
             Timber.e(t, "NativeEngine.release failed")
         }
         _state.value = EnginePlaybackState()
+    }
+
+    override fun configureDsp(config: DspConfig) {
+        try {
+            NativeEngine.configureDsp(config)
+        } catch (t: Throwable) {
+            Timber.e(t, "NativeEngine.configureDsp failed")
+        }
     }
 
     private fun startPoll() {

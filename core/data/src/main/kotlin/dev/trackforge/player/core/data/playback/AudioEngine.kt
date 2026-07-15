@@ -1,5 +1,6 @@
 package dev.trackforge.player.core.data.playback
 
+import dev.trackforge.player.engine.audio.DspConfig
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -22,6 +23,9 @@ interface AudioEngine {
 
     /** Tear down the current prepare; safe to call when nothing is prepared. */
     fun release()
+
+    /** Push DSP bus parameters (RG / EQ / limiter / dither). No-op for simulated engines. */
+    fun configureDsp(config: DspConfig) {}
 }
 
 data class EnginePlaybackState(

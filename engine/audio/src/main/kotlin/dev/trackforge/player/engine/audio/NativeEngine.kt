@@ -4,9 +4,8 @@ package dev.trackforge.player.engine.audio
  * Kotlin surface over libtrackforge_engine.so (§B/§C). Loading the library here
  * keeps the JNI boundary in one place; features never touch System.loadLibrary.
  *
- * M1: transport + Oboe + SPSC decode lane. WAV PCM plays via the interim decoder;
- * FFmpeg replaces/extends that backend when third_party/ffmpeg prebuilts are present
- * without changing these method signatures.
+ * M1: transport + Oboe + decode lane + soxr rate-match + DSP bus
+ * (trim → RG → EQ → limiter → dither).
  */
 object NativeEngine {
 
@@ -53,6 +52,47 @@ object NativeEngine {
     /** §21.3 null-test entry: unity DSP must be bit-exact for the given float buffer. */
     fun dspUnityIsBitExact(samples: FloatArray): Boolean = nativeDspUnityIsBitExact(samples)
 
+    fun dspIsUnity(): Boolean = nativeDspIsUnity()
+
+    /**
+     * Push a DSP parameter snapshot into the native bus (applied at the next buffer).
+     * [eqBands] is null or a list of up to 16 bands.
+     */
+    fun configureDsp(config: DspConfig) {
+        val packed = if (config.eqBands.isEmpty()) {
+            null
+        } else {
+            FloatArray(config.eqBands.size * 6).also { arr ->
+                config.eqBands.forEachIndexed { i, b ->
+                    val o = i * 6
+                    arr[o] = b.type.ordinal.toFloat()
+                    arr[o + 1] = b.freqHz
+                    arr[o + 2] = b.gainDb
+                    arr[o + 3] = b.q
+                    arr[o + 4] = if (b.enabled) 1f else 0f
+                    arr[o + 5] = 0f
+                }
+            }
+        }
+        nativeConfigureDsp(
+            trimDb = config.trimDb,
+            rgGainDb = config.rgGainDb,
+            rgPeak = config.rgPeak,
+            rgPreampDb = config.rgPreampDb,
+            clipProtection = config.clipProtection,
+            eqEnabled = config.eqEnabled,
+            eqPreampDb = config.eqPreampDb,
+            eqBandsPacked = packed,
+            eqBandCount = config.eqBands.size,
+            limiterOn = config.limiterOn,
+            limiterCeilingDb = config.limiterCeilingDb,
+            ditherOn = config.ditherOn,
+            outputBitDepth = config.outputBitDepth,
+            masterVolume = config.masterVolume,
+            sampleRate = config.sampleRate,
+        )
+    }
+
     private external fun nativeGetVersion(): String
     private external fun nativePrepare(uri: String, durationMs: Long, startPositionMs: Long)
     private external fun nativePrepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long)
@@ -65,4 +105,59 @@ object NativeEngine {
     private external fun nativeIsPlaying(): Boolean
     private external fun nativeIsEnded(): Boolean
     private external fun nativeDspUnityIsBitExact(samples: FloatArray): Boolean
+    private external fun nativeDspIsUnity(): Boolean
+    private external fun nativeConfigureDsp(
+        trimDb: Float,
+        rgGainDb: Float,
+        rgPeak: Float,
+        rgPreampDb: Float,
+        clipProtection: Boolean,
+        eqEnabled: Boolean,
+        eqPreampDb: Float,
+        eqBandsPacked: FloatArray?,
+        eqBandCount: Int,
+        limiterOn: Boolean,
+        limiterCeilingDb: Float,
+        ditherOn: Boolean,
+        outputBitDepth: Int,
+        masterVolume: Float,
+        sampleRate: Int,
+    )
+}
+
+/** Mirrors native [DspParams] for JNI. */
+data class DspConfig(
+    val trimDb: Float = 0f,
+    val rgGainDb: Float = 0f,
+    val rgPeak: Float = 1f,
+    val rgPreampDb: Float = 0f,
+    val clipProtection: Boolean = true,
+    val eqEnabled: Boolean = false,
+    val eqPreampDb: Float = 0f,
+    val eqBands: List<EqBand> = emptyList(),
+    val limiterOn: Boolean = true,
+    val limiterCeilingDb: Float = -0.5f,
+    val ditherOn: Boolean = true,
+    /** 16 enables TPDF; 0/24/32 leave float path undithered. */
+    val outputBitDepth: Int = 0,
+    val masterVolume: Float = 1f,
+    val sampleRate: Int = 48000,
+)
+
+data class EqBand(
+    val type: EqBandType = EqBandType.Peak,
+    val freqHz: Float = 1000f,
+    val gainDb: Float = 0f,
+    val q: Float = 1f,
+    val enabled: Boolean = false,
+)
+
+enum class EqBandType {
+    Peak,
+    LowShelf,
+    HighShelf,
+    LowPass,
+    HighPass,
+    Notch,
+    Bypass,
 }

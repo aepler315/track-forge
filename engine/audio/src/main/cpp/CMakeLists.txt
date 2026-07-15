@@ -72,6 +72,8 @@ add_library(trackforge_engine SHARED
     jni/jni_bridge.cpp
 )
 
+# dsp_biquad.h is header-only; listed via includes from dsp_bus.
+
 target_include_directories(trackforge_engine
     PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/engine"

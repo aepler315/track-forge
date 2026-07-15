@@ -1,10 +1,13 @@
 package dev.trackforge.player.core.data.playback
 
+import dev.trackforge.player.core.common.ReplayGain
 import dev.trackforge.player.core.data.QueueEntry
 import dev.trackforge.player.core.data.QueueRepository
 import dev.trackforge.player.core.model.PlaybackState
 import dev.trackforge.player.core.model.RepeatMode
 import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.settings.SettingsRepository
+import dev.trackforge.player.engine.audio.DspConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,6 +34,7 @@ import kotlin.math.abs
 class PlaybackController @Inject constructor(
     private val queueRepository: QueueRepository,
     private val audioEngine: AudioEngine,
+    private val settings: SettingsRepository,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private val playWhenReady = MutableStateFlow(false)
@@ -248,7 +252,52 @@ class PlaybackController @Inject constructor(
             return
         }
         lastPersistedPositionMs = -1L
+        applyDspForSong(song)
         audioEngine.prepare(song.docUri, song.durationMs, startPositionMs)
+    }
+
+    /** Resolve §8.8 RG + §19.4 limiter/dither defaults into the native bus. */
+    private suspend fun applyDspForSong(song: Song) {
+        val mode = ReplayGain.parseMode(settings.observeValue("audio.replayGainMode").first())
+        val rg = ReplayGain.resolve(
+            mode = mode,
+            trackGainDb = song.rgTrackGain,
+            trackPeak = song.rgTrackPeak,
+            albumGainDb = song.rgAlbumGain,
+            albumPeak = song.rgAlbumPeak,
+            r128TrackGainDb = song.r128TrackGain,
+            r128AlbumGainDb = song.r128AlbumGain,
+            r128Enabled = settings.observeValue("audio.r128Support").first().toBooleanStrictOrNull() ?: true,
+        )
+        val preamp = ReplayGain.preampDb(
+            hasData = rg.hasData,
+            rgPreampDb = settings.observeValue("audio.rgPreampDb").first().toFloatOrNull() ?: 0f,
+            noRgPreampDb = settings.observeValue("audio.noRgPreampDb").first().toFloatOrNull() ?: 0f,
+        )
+        val bitDepthRaw = settings.observeValue("audio.bitDepth").first()
+        val outputBits = when (bitDepthRaw) {
+            "16" -> 16
+            "24" -> 24
+            "32f" -> 32
+            else -> 0
+        }
+        val config = DspConfig(
+            trimDb = 0f, // per-song practice trim lands with M3
+            rgGainDb = rg.gainDb,
+            rgPeak = rg.peak?.takeIf { it > 0f } ?: 1f,
+            rgPreampDb = preamp,
+            clipProtection = settings.observeValue("audio.clipProtection").first().toBooleanStrictOrNull() ?: true,
+            eqEnabled = settings.observeValue("eq.enabled").first().toBooleanStrictOrNull() ?: false,
+            eqPreampDb = 0f,
+            eqBands = emptyList(), // band editor / .wseq import push bands later
+            limiterOn = settings.observeValue("audio.limiter").first().toBooleanStrictOrNull() ?: true,
+            limiterCeilingDb = settings.observeValue("audio.limiterCeilingDb").first().toFloatOrNull() ?: -0.5f,
+            ditherOn = settings.observeValue("audio.dither").first().toBooleanStrictOrNull() ?: true,
+            outputBitDepth = outputBits,
+            masterVolume = 1f,
+            sampleRate = song.sampleRate?.takeIf { it > 0 } ?: 48000,
+        )
+        audioEngine.configureDsp(config)
     }
 
     private suspend fun ensurePrepared() {
