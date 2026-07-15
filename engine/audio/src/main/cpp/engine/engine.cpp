@@ -12,7 +12,7 @@
 namespace trackforge {
 
 const char* EngineVersion() {
-    return "0.2.0-m1-decode";
+    return "0.3.0-m1-soxr";
 }
 
 // --- Engine::Impl -------------------------------------------------------------
@@ -59,8 +59,9 @@ public:
         }
         (void)opened;
 
-        // Match Oboe to the decoded source rate when known (§8.6 match-source policy).
-        const int rate = lane_.SampleRate();
+        // Match Oboe to the file source rate when known (§8.6 match-source policy).
+        // If the device opens at a different rate, soxr resamples the lane to the stream.
+        const int rate = lane_.SourceSampleRate();
         if (rate > 0) {
             desired_sample_rate_ = rate;
         }
@@ -252,6 +253,10 @@ private:
         }
         sample_rate_ = stream_->getSampleRate() > 0 ? stream_->getSampleRate() : desired_sample_rate_;
         channel_count_ = stream_->getChannelCount() > 0 ? stream_->getChannelCount() : kChannelCount;
+        // Align decode lane ring to the actual stream rate via soxr (§8.1 / §8.6).
+        if (has_lane_.load(std::memory_order_relaxed)) {
+            lane_.SetOutputRate(sample_rate_);
+        }
         const size_t pre = static_cast<size_t>(sample_rate_ / 50) * static_cast<size_t>(channel_count_);
         scratch_.assign(pre * 4, 0.0f);
         return true;

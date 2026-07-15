@@ -11,12 +11,17 @@ package dev.trackforge.player.engine.audio
 object NativeEngine {
 
     init {
-        // LGPL libffmpeg.so is an optional DT_NEEDED of the engine; load it first when present
-        // so the dynamic linker resolves decode symbols on all OEMs.
+        // LGPL deps are optional DT_NEEDED of the engine; load them first when present
+        // so the dynamic linker resolves symbols on all OEMs.
         try {
             System.loadLibrary("ffmpeg")
         } catch (_: UnsatisfiedLinkError) {
             // Prebuilts missing for this ABI — WAV interim path only.
+        }
+        try {
+            System.loadLibrary("soxr")
+        } catch (_: UnsatisfiedLinkError) {
+            // Prebuilts missing — linear rate-match fallback.
         }
         System.loadLibrary("trackforge_engine")
     }

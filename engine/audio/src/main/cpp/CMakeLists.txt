@@ -39,11 +39,15 @@ else()
     message(STATUS "trackforge: third_party/taglib not vendored yet — building without libtaglib.so. See third_party/taglib/README.md.")
 endif()
 
+set(TF_HAVE_SOXR OFF)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/soxr/CMakeLists.txt")
     add_subdirectory(third_party/soxr)
-    list(APPEND TF_THIRD_PARTY_LIBS soxr)
+    if(TF_SOXR_AVAILABLE)
+        set(TF_HAVE_SOXR ON)
+        list(APPEND TF_THIRD_PARTY_LIBS soxr)
+    endif()
 else()
-    message(STATUS "trackforge: third_party/soxr not vendored yet — building without libsoxr.so. See third_party/soxr/README.md.")
+    message(STATUS "trackforge: third_party/soxr not vendored yet — linear fallback resampler. See third_party/soxr/README.md.")
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/signalsmith-stretch/CMakeLists.txt")
@@ -64,6 +68,7 @@ add_library(trackforge_engine SHARED
     engine/engine.cpp
     engine/dsp_bus.cpp
     engine/decode_lane.cpp
+    engine/lane_resampler.cpp
     jni/jni_bridge.cpp
 )
 
@@ -79,6 +84,13 @@ if(TF_HAVE_FFMPEG)
     message(STATUS "trackforge: FFmpeg backend ENABLED")
 else()
     message(STATUS "trackforge: FFmpeg backend disabled (WAV interim decode active)")
+endif()
+
+if(TF_HAVE_SOXR)
+    target_compile_definitions(trackforge_engine PRIVATE TF_HAVE_SOXR=1)
+    message(STATUS "trackforge: soxr resampler ENABLED")
+else()
+    message(STATUS "trackforge: soxr disabled (linear fallback resampler)")
 endif()
 
 # Oboe is statically linked (Apache-2.0, allowed by §2). The LGPL libs are

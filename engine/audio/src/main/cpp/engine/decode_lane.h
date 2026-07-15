@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lane_resampler.h"
 #include "spsc_ring.h"
 
 #include <atomic>
@@ -13,15 +14,19 @@
 namespace trackforge {
 
 /**
- * Single-lane demux → decode → planar float → SPSC ring (§8.1 / §8.3).
+ * Single-lane demux → decode → float → soxr (engine rate) → SPSC ring (§8.1 / §8.3).
  *
  * Opened from a seekable file descriptor (dup'd from SAF). Decode runs on a
  * dedicated worker; the Oboe callback only pops the ring (never blocks).
  *
  * Decode backends (first that accepts the file wins):
  *  1. FFmpeg (when TF_HAVE_FFMPEG + libffmpeg.so present) — full §8.2 matrix
- *  2. Built-in WAV PCM path — interim so Oboe can play real audio before the
- *     LGPL FFmpeg prebuilts are vendored (build note; removed once FFmpeg lands)
+ *  2. Built-in WAV PCM path — fallback
+ *
+ * Sample rates:
+ *  - SourceSampleRate() = file rate (match-source policy for Oboe)
+ *  - SampleRate() = engine/stream rate after soxr (ring timebase)
+ *  - SetOutputRate() when Oboe opens at a different rate than the source
  */
 class DecodeLane {
 public:
@@ -37,24 +42,41 @@ public:
      */
     bool Open(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms);
 
+    /**
+     * Target rate for the ring / Oboe stream (§8.6). Call after the stream opens
+     * with the actual device rate. No-op if equal to current engine rate.
+     */
+    void SetOutputRate(int engine_rate_hz);
+
+    /** Resampler quality (§8.6 / §19.4). Applied on next Configure. */
+    void SetResamplerQuality(LaneResampler::Quality quality);
+
     void Start();
     void Stop();
     void Seek(int64_t position_ms);
     void Release();
 
-    /** Consumer: pull up to [frames] of interleaved float stereo into [out]. */
+    /** Consumer: pull up to [frames] of interleaved float stereo into [out] (engine rate). */
     size_t PullInterleaved(float* out, int frames, int channels);
 
+    /** Engine / ring sample rate (after soxr). */
     int SampleRate() const { return sample_rate_.load(std::memory_order_acquire); }
+
+    /** Native file sample rate (before soxr). */
+    int SourceSampleRate() const { return source_rate_.load(std::memory_order_acquire); }
+
     int Channels() const { return channels_.load(std::memory_order_acquire); }
     bool IsOpen() const { return open_.load(std::memory_order_acquire); }
     bool DecodeFailed() const { return decode_failed_.load(std::memory_order_acquire); }
     bool Eos() const { return eos_.load(std::memory_order_acquire); }
 
-    /** Source-time position after the last sample the consumer has pulled. */
+    /**
+     * Source-time position (ms). At 1.0× tempo this equals engine-time when rates
+     * are correctly matched via soxr (§8.5 / §8.6).
+     */
     int64_t PositionMs() const;
 
-    /** Duration in ms (tag value, or file-derived for WAV when tags were empty). */
+    /** Duration in ms (tag value, or file-derived when tags were empty). */
     int64_t DurationMs() const {
         return duration_ms_.load(std::memory_order_acquire);
     }
@@ -74,7 +96,7 @@ private:
         int64_t frame_count = 0;
     };
 
-    /** Opaque FFmpeg handles — defined only when TF_HAVE_FFMPEG (avoids header deps). */
+    /** Opaque FFmpeg handles — defined in cpp under TF_HAVE_FFMPEG. */
     struct FfmpegState;
 
     void WorkerMain();
@@ -86,15 +108,20 @@ private:
     void SeekFfmpeg(int64_t position_ms);
     void CloseBackend();
     void CloseFfmpeg();
-    bool PushInterleavedToRing(const float* samples, size_t sample_count);
+    void ConfigureResamplerUnlocked();
+    void FlushResamplerToRing();
+    /** Push source-rate interleaved float through soxr into the ring. */
+    bool PushSourceInterleaved(const float* samples, size_t sample_count);
+    bool PushEngineInterleavedToRing(const float* samples, size_t sample_count);
 
-    // Target engine layout after simple channel expand/mix (no soxr yet).
     static constexpr int kEngineChannels = 2;
     // ≥500 ms at 48 kHz stereo float (§8.3) ≈ 48000*0.5*2 = 48000 samples; use 64k.
     static constexpr size_t kRingSamples = 1u << 16;
 
     std::mutex open_mutex_;
     std::unique_ptr<SpscRing> ring_;
+    LaneResampler resampler_;
+    LaneResampler::Quality resampler_quality_{LaneResampler::Quality::Balanced};
     std::thread worker_;
     std::atomic<bool> worker_run_{false};
     std::atomic<bool> open_{false};
@@ -102,9 +129,10 @@ private:
     std::atomic<bool> eos_{false};
     std::atomic<bool> seek_pending_{false};
     std::atomic<int64_t> seek_ms_{0};
-    std::atomic<int> sample_rate_{48000};
+    std::atomic<int> sample_rate_{48000};   // engine / ring rate
+    std::atomic<int> source_rate_{48000};   // file rate
     std::atomic<int> channels_{kEngineChannels};
-    std::atomic<int64_t> consumed_frames_{0};
+    std::atomic<int64_t> consumed_frames_{0};  // engine-rate frames pulled
     std::atomic<int64_t> duration_ms_{0};
 
     Backend backend_ = Backend::None;
@@ -113,8 +141,9 @@ private:
     WavState wav_;
     std::unique_ptr<FfmpegState> ffmpeg_;
 
-    // Decode scratch (worker only).
+    // Decode + resample scratch (worker only).
     std::vector<float> decode_scratch_;
+    std::vector<float> resample_scratch_;
 };
 
 }  // namespace trackforge

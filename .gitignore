@@ -24,10 +24,12 @@
 # Local gradle log dumps
 gradle-*.txt
 
-# FFmpeg source/build scratch (prebuilts/*.so + include/ are vendored)
+# FFmpeg / soxr source/build scratch (prebuilts/*.so + include/ are vendored)
 /engine/audio/src/main/cpp/third_party/ffmpeg/.src/
 /engine/audio/src/main/cpp/third_party/ffmpeg/.build/
 /engine/audio/src/main/cpp/third_party/ffmpeg/prebuilts/*/include/
 /engine/audio/src/main/cpp/third_party/ffmpeg/prebuilts/*/LICENSE_REPORT.txt
+/engine/audio/src/main/cpp/third_party/soxr/.src/
+/engine/audio/src/main/cpp/third_party/soxr/.build/
 /.cache/
 

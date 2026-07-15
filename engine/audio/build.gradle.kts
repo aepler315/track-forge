@@ -61,11 +61,14 @@ android {
         }
     }
 
-    // Package amalgamated libffmpeg.so per ABI next to libtrackforge_engine.so (§2 LGPL).
-    // Layout: third_party/ffmpeg/prebuilts/<abi>/libffmpeg.so (from build_android_lgpl.sh).
+    // Package LGPL shared natives next to libtrackforge_engine.so (§2).
+    // Layout: third_party/{ffmpeg,soxr}/prebuilts/<abi>/lib*.so
     sourceSets {
         getByName("main") {
-            jniLibs.srcDir("src/main/cpp/third_party/ffmpeg/prebuilts")
+            jniLibs.srcDirs(
+                "src/main/cpp/third_party/ffmpeg/prebuilts",
+                "src/main/cpp/third_party/soxr/prebuilts",
+            )
         }
     }
 
