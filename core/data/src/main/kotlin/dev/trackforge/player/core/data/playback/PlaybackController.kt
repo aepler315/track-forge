@@ -1,5 +1,8 @@
 package dev.trackforge.player.core.data.playback
 
+import dev.trackforge.player.core.common.PlayWindow
+import dev.trackforge.player.core.common.PlayWindowResolver
+import dev.trackforge.player.core.common.SilenceMeasure
 import dev.trackforge.player.core.common.TransitionPolicy
 import dev.trackforge.player.core.data.QueueEntry
 import dev.trackforge.player.core.data.QueueRepository
@@ -24,6 +27,7 @@ import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
+import kotlin.math.max
 
 /**
  * Live transport session over the explicit queue (§9).
@@ -31,6 +35,9 @@ import kotlin.math.abs
  * Gapless / crossfade: pre-opens the next queue item ~10 s early, arms a native
  * dual-lane transition (equal-power crossfade or hard cut), then adopts the new
  * queue row without a full re-prepare when the engine promotes the next lane.
+ *
+ * Play windows map cue children + silence skip into absolute file times while the
+ * session surface uses display-relative positions (0…region length).
  */
 @Singleton
 class PlaybackController @Inject constructor(
@@ -40,6 +47,7 @@ class PlaybackController @Inject constructor(
     private val dspBuilder: PlaybackDspBuilder,
     private val profileStore: OutputProfileStore,
     private val routeMonitor: AudioRouteMonitor,
+    private val silenceScanner: SilenceScanner,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private val playWhenReady = MutableStateFlow(false)
@@ -49,6 +57,11 @@ class PlaybackController @Inject constructor(
     /** When true, the currentId collector must not re-prepare (gapless adopt). */
     private var suppressPrepareForUri: String? = null
 
+    /** Absolute play region for the prepared primary track. */
+    private var activeWindow: PlayWindow = PlayWindow.full(0)
+    /** Window used when pre-opening the next lane (promoted into [activeWindow] on adopt). */
+    private var nextWindow: PlayWindow? = null
+
     val session: StateFlow<PlaybackSession> = combine(
         queueRepository.observeQueueWithSongs(),
         queueRepository.observePlaybackState(),
@@ -56,13 +69,32 @@ class PlaybackController @Inject constructor(
         playWhenReady,
     ) { entries, playbackState, engine, whenReady ->
         val current = entries.firstOrNull { it.queueItem.id == playbackState.currentQueueItemId }
+        val displayPos = if (engine.preparedUri != null) {
+            activeWindow.toDisplay(engine.positionMs)
+        } else {
+            playbackState.positionMs
+        }
+        val displayDur = when {
+            activeWindow.displayDurationMs > 0 && engine.preparedUri != null ->
+                activeWindow.displayDurationMs
+            current?.song != null -> {
+                val s = current.song
+                val cueLen = if (s.cueStartMs != null && s.cueEndMs != null) {
+                    (s.cueEndMs!! - s.cueStartMs!!).coerceAtLeast(0L)
+                } else {
+                    null
+                }
+                cueLen?.takeIf { it > 0 } ?: s.durationMs.takeIf { it > 0 } ?: engine.durationMs
+            }
+            else -> engine.durationMs
+        }
         PlaybackSession(
             currentEntry = current,
             queue = entries,
             playbackState = playbackState,
             isPlaying = engine.isPlaying,
-            positionMs = if (engine.preparedUri != null) engine.positionMs else playbackState.positionMs,
-            durationMs = current?.song?.durationMs?.takeIf { it > 0 } ?: engine.durationMs,
+            positionMs = displayPos,
+            durationMs = displayDur,
             playWhenReady = whenReady,
         )
     }.stateIn(scope, SharingStarted.Eagerly, PlaybackSession())
@@ -76,6 +108,8 @@ class PlaybackController @Inject constructor(
                     if (currentId == null) {
                         audioEngine.release()
                         prefetchedNextUri = null
+                        activeWindow = PlayWindow.full(0)
+                        nextWindow = null
                         return@collect
                     }
                     val entry = queueRepository.observeQueueWithSongs().first()
@@ -89,6 +123,10 @@ class PlaybackController @Inject constructor(
                         audioEngine.state.value.preparedUri == entry.song.docUri
                     ) {
                         suppressPrepareForUri = null
+                        nextWindow?.let {
+                            activeWindow = it
+                            nextWindow = null
+                        }
                         if (playWhenReady.value && !audioEngine.state.value.isPlaying) {
                             audioEngine.play()
                         }
@@ -116,7 +154,7 @@ class PlaybackController @Inject constructor(
                 }
         }
 
-        // Prefetch + arm transition as we approach the end.
+        // Prefetch + arm transition as we approach the end (engine absolute times).
         scope.launch {
             audioEngine.state
                 .map { Triple(it.positionMs, it.durationMs, it.isPlaying) }
@@ -131,17 +169,18 @@ class PlaybackController @Inject constructor(
             audioEngine.state
                 .map { it.positionMs to it.isPlaying }
                 .distinctUntilChanged()
-                .collect { (positionMs, isPlaying) ->
+                .collect { (absolutePos, isPlaying) ->
                     if (!isPlaying) return@collect
+                    val displayPos = activeWindow.toDisplay(absolutePos)
                     if (lastPersistedPositionMs >= 0 &&
-                        abs(positionMs - lastPersistedPositionMs) < POSITION_PERSIST_QUANTUM_MS
+                        abs(displayPos - lastPersistedPositionMs) < POSITION_PERSIST_QUANTUM_MS
                     ) {
                         return@collect
                     }
                     val currentId = queueRepository.observePlaybackState().first().currentQueueItemId
                         ?: return@collect
-                    lastPersistedPositionMs = positionMs
-                    queueRepository.setCurrentItem(currentId, positionMs)
+                    lastPersistedPositionMs = displayPos
+                    queueRepository.setCurrentItem(currentId, displayPos)
                 }
         }
     }
@@ -160,7 +199,7 @@ class PlaybackController @Inject constructor(
             playWhenReady.value = true
             val state = queueRepository.observePlaybackState().first()
             if (state.currentQueueItemId == queueItemId) {
-                audioEngine.seekTo(0L)
+                seekTo(0L)
                 audioEngine.play()
             } else {
                 prefetchedNextUri = null
@@ -191,7 +230,8 @@ class PlaybackController @Inject constructor(
     fun seekTo(positionMs: Long) {
         prefetchedNextUri = null
         audioEngine.cancelNext()
-        audioEngine.seekTo(positionMs)
+        val absolute = activeWindow.toAbsolute(positionMs)
+        audioEngine.seekTo(absolute)
         scope.launch { persistPositionNow() }
     }
 
@@ -213,8 +253,8 @@ class PlaybackController @Inject constructor(
 
     fun skipToPrevious() {
         scope.launch {
-            val enginePos = audioEngine.state.value.positionMs
-            if (enginePos > RESTART_THRESHOLD_MS) {
+            val displayPos = activeWindow.toDisplay(audioEngine.state.value.positionMs)
+            if (displayPos > RESTART_THRESHOLD_MS) {
                 seekTo(0L)
                 return@launch
             }
@@ -242,6 +282,8 @@ class PlaybackController @Inject constructor(
             persistPositionNow()
             prefetchedNextUri = null
             audioEngine.release()
+            activeWindow = PlayWindow.full(0)
+            nextWindow = null
         }
     }
 
@@ -256,7 +298,7 @@ class PlaybackController @Inject constructor(
         val state = queueRepository.observePlaybackState().first()
         if (state.currentQueueItemId == target.queueItem.id) {
             queueRepository.setCurrentItem(target.queueItem.id, positionMs = 0L)
-            audioEngine.seekTo(0L)
+            seekTo(0L)
             audioEngine.play()
             return
         }
@@ -283,7 +325,6 @@ class PlaybackController @Inject constructor(
             audioEngine.beginTransition(xf)
             suppressPrepareForUri = target.song.docUri
             queueRepository.setCurrentItem(target.queueItem.id, positionMs = 0L)
-            // If transition completes synchronously (simulated), adopt latch.
             if (audioEngine.state.value.transitionComplete) {
                 adoptTransitionedTrack(kind)
             }
@@ -299,7 +340,7 @@ class PlaybackController @Inject constructor(
         val state = queueRepository.observePlaybackState().first()
         when (state.repeatMode) {
             RepeatMode.ONE -> {
-                audioEngine.seekTo(0L)
+                seekTo(0L)
                 if (playWhenReady.value) audioEngine.play()
             }
             RepeatMode.OFF, RepeatMode.QUEUE -> {
@@ -308,7 +349,6 @@ class PlaybackController @Inject constructor(
                 val hasNext = index >= 0 && index + 1 < entries.size
                 when {
                     hasNext -> {
-                        // Prefer seamless natural transition if next was pre-opened.
                         val next = entries[index + 1]
                         val eng = audioEngine.state.value
                         if (eng.hasNextPrepared && eng.nextUri == next.song.docUri) {
@@ -368,22 +408,26 @@ class PlaybackController @Inject constructor(
                 next.song.album,
             ),
         )
-        // Only pre-open when gapless is on or a crossfade is configured.
         if (!policy.gapless && xf <= 0L) return
 
         val lead = TransitionPolicy.prepareLeadMs(xf)
         if (remaining <= lead && prefetchedNextUri != next.song.docUri) {
             prefetchedNextUri = next.song.docUri
             try {
-                audioEngine.prepareNext(next.song.docUri, next.song.durationMs, 0L)
+                val resolved = resolvePlayWindow(next.song, displayStartMs = 0L)
+                nextWindow = resolved.window
+                audioEngine.prepareNext(
+                    next.song.docUri,
+                    resolved.window.endMs,
+                    resolved.absoluteStartMs,
+                )
             } catch (t: Throwable) {
                 Timber.e(t, "prepareNext failed")
                 prefetchedNextUri = null
+                nextWindow = null
             }
         }
 
-        // Arm equal-power crossfade when we enter the fade window (xf > 0).
-        // Gapless (xf == 0) is armed at natural end via onTrackEnded / beginTransition(0).
         val eng = audioEngine.state.value
         if (xf > 0L &&
             remaining <= xf &&
@@ -405,31 +449,90 @@ class PlaybackController @Inject constructor(
         val entries = queueRepository.observeQueueWithSongs().first()
         val entry = entries.firstOrNull { it.song.docUri == uri } ?: return
         suppressPrepareForUri = uri
+        nextWindow?.let {
+            activeWindow = it
+            nextWindow = null
+        }
         val state = queueRepository.observePlaybackState().first()
         if (state.currentQueueItemId != entry.queueItem.id) {
-            queueRepository.setCurrentItem(entry.queueItem.id, positionMs = eng.positionMs)
+            val display = activeWindow.toDisplay(eng.positionMs)
+            queueRepository.setCurrentItem(entry.queueItem.id, positionMs = display)
         }
         audioEngine.clearTransitionComplete()
         prefetchedNextUri = null
         Timber.d("Adopted transitioned track kind=%s uri=%s", kind, uri)
     }
 
-    private suspend fun prepareEntry(entry: QueueEntry, startPositionMs: Long) {
+    private suspend fun prepareEntry(entry: QueueEntry, displayStartMs: Long) {
         val song = entry.song
         if (song.missing) {
             Timber.w("Skipping missing song id=%s uri=%s", song.id, song.docUri)
             return
         }
+        val resolved = resolvePlayWindow(song, displayStartMs)
         // Already playing this URI after gapless promote.
         if (audioEngine.state.value.preparedUri == song.docUri &&
-            audioEngine.state.value.positionMs <= startPositionMs + 500
+            abs(audioEngine.state.value.positionMs - resolved.absoluteStartMs) <= 500
         ) {
+            activeWindow = resolved.window
             return
         }
         lastPersistedPositionMs = -1L
         prefetchedNextUri = null
+        nextWindow = null
         applyDspForSong(song)
-        audioEngine.prepare(song.docUri, song.durationMs, startPositionMs)
+        activeWindow = resolved.window
+        // Engine duration = absolute EOS; start = absolute seek (cue + silence + resume).
+        audioEngine.prepare(song.docUri, resolved.window.endMs, resolved.absoluteStartMs)
+        Timber.d(
+            "Prepared window uri=%s absStart=%d absEnd=%d displayDur=%d",
+            song.docUri,
+            resolved.absoluteStartMs,
+            resolved.window.endMs,
+            resolved.window.displayDurationMs,
+        )
+    }
+
+    private suspend fun resolvePlayWindow(song: Song, displayStartMs: Long): PlayWindowResolver.Result {
+        val silenceOn = settings.observeValue("playback.silenceSkip").first()
+            .toBooleanStrictOrNull() ?: false
+        val thresholdDb = settings.observeValue("playback.silenceThresholdDb").first()
+            .toFloatOrNull() ?: -60f
+        val maxTrimSec = settings.observeValue("playback.silenceMaxTrimSec").first()
+            .toIntOrNull() ?: 5
+        val maxTrimMs = maxTrimSec.coerceIn(0, 30) * 1000L
+
+        val regionStart = song.cueStartMs?.coerceAtLeast(0L) ?: 0L
+        val regionEnd = when {
+            song.cueEndMs != null && song.cueEndMs!! > regionStart -> song.cueEndMs!!
+            song.cueStartMs != null -> regionStart + song.durationMs.coerceAtLeast(0L)
+            else -> song.durationMs.coerceAtLeast(0L)
+        }
+        val fileDuration = max(regionEnd, song.durationMs)
+
+        val measured: SilenceMeasure? = if (silenceOn && maxTrimMs > 0) {
+            silenceScanner.measure(
+                uri = song.docUri.substringBefore('#'),
+                regionStartMs = regionStart,
+                regionEndMs = regionEnd,
+                thresholdDb = thresholdDb,
+                maxTrimMs = maxTrimMs,
+            )
+        } else {
+            null
+        }
+
+        return PlayWindowResolver.resolve(
+            PlayWindowResolver.Input(
+                fileDurationMs = fileDuration,
+                cueStartMs = song.cueStartMs,
+                cueEndMs = song.cueEndMs ?: if (song.cueStartMs != null) regionEnd else null,
+                silenceSkip = silenceOn,
+                maxTrimMsPerEnd = maxTrimMs,
+                measured = measured,
+                displayStartMs = displayStartMs,
+            ),
+        )
     }
 
     private suspend fun applyDspForSong(song: Song) {
@@ -462,9 +565,9 @@ class PlaybackController @Inject constructor(
 
     private suspend fun persistPositionNow() {
         val currentId = queueRepository.observePlaybackState().first().currentQueueItemId ?: return
-        val positionMs = audioEngine.state.value.positionMs
-        lastPersistedPositionMs = positionMs
-        queueRepository.setCurrentItem(currentId, positionMs)
+        val displayPos = activeWindow.toDisplay(audioEngine.state.value.positionMs)
+        lastPersistedPositionMs = displayPos
+        queueRepository.setCurrentItem(currentId, displayPos)
     }
 
     private companion object {

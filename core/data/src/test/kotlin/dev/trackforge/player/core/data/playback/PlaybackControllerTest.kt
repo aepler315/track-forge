@@ -9,11 +9,13 @@ import dev.trackforge.player.core.model.QueueItemSource
 import dev.trackforge.player.core.model.RepeatMode
 import dev.trackforge.player.core.model.ShuffleMode
 import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.common.SilenceMeasure
 import dev.trackforge.player.core.data.eq.EqPresetStore
 import dev.trackforge.player.core.data.output.AudioRouteMonitor
 import dev.trackforge.player.core.data.output.OutputProfileStore
 import dev.trackforge.player.core.data.output.PlaybackDspBuilder
 import dev.trackforge.player.core.settings.SettingsRepository
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -42,7 +44,13 @@ class PlaybackControllerTest {
         val profiles = OutputProfileStore(settings)
         val route = mockk<AudioRouteMonitor>(relaxed = true)
         every { route.deviceKey } returns MutableStateFlow("SPEAKER")
-        return PlaybackController(queue, engine, settings, dsp, profiles, route, scope)
+        val silence = mockk<SilenceScanner>(relaxed = true)
+        coEvery {
+            silence.measure(any(), any(), any(), any(), any())
+        } returns SilenceMeasure()
+        return PlaybackController(
+            queue, engine, settings, dsp, profiles, route, silence, scope,
+        )
     }
 
     @Test
@@ -62,7 +70,7 @@ class PlaybackControllerTest {
 
         assertThat(engine.state.value.preparedUri).isEqualTo(song.docUri)
         assertThat(engine.state.value.isPlaying).isTrue()
-        assertThat(controller.session.value.currentSong?.id).isEqualTo(1L)
+        assertThat(controller.session.value.currentEntry?.song?.id).isEqualTo(1L)
         assertThat(controller.session.value.playWhenReady).isTrue()
     }
 
@@ -87,7 +95,7 @@ class PlaybackControllerTest {
         scope.runCurrent()
 
         assertThat(engine.state.value.preparedUri).isEqualTo("content://b")
-        assertThat(controller.session.value.currentSong?.id).isEqualTo(2L)
+        assertThat(controller.session.value.currentEntry?.song?.id).isEqualTo(2L)
     }
 
     @Test

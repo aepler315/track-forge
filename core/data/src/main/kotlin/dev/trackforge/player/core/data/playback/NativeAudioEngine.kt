@@ -55,10 +55,11 @@ class NativeAudioEngine @Inject constructor(
     override suspend fun prepareNext(uri: String, durationMs: Long, startPositionMs: Long) {
         withContext(Dispatchers.IO) {
             try {
-                val parsed = Uri.parse(uri)
-                val pfd = context.contentResolver.openFileDescriptor(parsed, "r")
+                val openUri = openableUri(uri)
+                val pfd = context.contentResolver.openFileDescriptor(openUri, "r")
                 if (pfd != null) {
                     val fd = pfd.detachFd()
+                    // Keep logical [uri] (may include #cue=N) for host identity matching.
                     NativeEngine.prepareNextFd(fd, uri, durationMs, startPositionMs)
                 } else {
                     Timber.w("prepareNext: openFileDescriptor null for %s", uri)
@@ -166,15 +167,22 @@ class NativeAudioEngine @Inject constructor(
     }
 
     private fun openPrimary(uri: String, durationMs: Long, startPositionMs: Long) {
-        val parsed = Uri.parse(uri)
-        val pfd = context.contentResolver.openFileDescriptor(parsed, "r")
+        val openUri = openableUri(uri)
+        val pfd = context.contentResolver.openFileDescriptor(openUri, "r")
         if (pfd != null) {
             val fd = pfd.detachFd()
+            // Logical [uri] may carry #cue=N; FD opens the base document.
             NativeEngine.prepareFd(fd, uri, durationMs, startPositionMs)
         } else {
             Timber.w("openFileDescriptor returned null for %s — silence clock only", uri)
             NativeEngine.prepare(uri, durationMs, startPositionMs)
         }
+    }
+
+    /** SAF open ignores/rejects fragment; cue children use `docUri#cue=N`. */
+    private fun openableUri(uri: String): Uri {
+        val base = uri.substringBefore('#')
+        return Uri.parse(base)
     }
 
     private fun startPoll() {
