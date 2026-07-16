@@ -46,6 +46,7 @@ void DspBus::Configure(const DspParams& params) {
     limCeilingLin_ = DbToLin(params_.limiterCeilingDb);
 
     RebuildEq();
+    stretch_.Configure(params_.stretch, params_.sampleRate, 2);
     reverb_.Configure(params_.reverb, params_.sampleRate);
     RebuildLimiterDelay();
 
@@ -62,8 +63,13 @@ void DspBus::SetSampleRate(int sampleRate) {
     if (params_.sampleRate == sampleRate) return;
     params_.sampleRate = sampleRate;
     RebuildEq();
+    stretch_.SetSampleRate(sampleRate);
     reverb_.SetSampleRate(sampleRate);
     RebuildLimiterDelay();
+}
+
+int DspBus::SourceFramesFor(int outFrames) {
+    return stretch_.SourceFramesFor(outFrames);
 }
 
 bool DspBus::IsUnity() const {
@@ -71,6 +77,7 @@ bool DspBus::IsUnity() const {
     if (std::fabs(params_.rgGainDb) > 1e-6f) return false;
     if (std::fabs(params_.rgPreampDb) > 1e-6f) return false;
     if (std::fabs(params_.masterVolume - 1.f) > 1e-6f) return false;
+    if (stretch_.IsActive()) return false;
     if (params_.eqEnabled) {
         if (std::fabs(params_.eqPreampDb) > 1e-6f) return false;
         for (int i = 0; i < params_.eqBandCount; ++i) {
@@ -137,94 +144,118 @@ void DspBus::RebuildLimiterDelay() {
     limCeilingLin_ = DbToLin(params_.limiterCeilingDb);
 }
 
-void DspBus::Process(const float* in, float* out, int frames, int channels) {
-    if (frames <= 0 || channels <= 0) return;
-    const size_t samples = static_cast<size_t>(frames) * static_cast<size_t>(channels);
+void DspBus::Process(const float* in, int inFrames, float* out, int outFrames, int channels) {
+    if (outFrames <= 0 || channels <= 0) return;
 
-    if (unity_) {
+    if (unity_ && inFrames == outFrames) {
+        const size_t samples = static_cast<size_t>(outFrames) * static_cast<size_t>(channels);
         if (in != out) std::memcpy(out, in, samples * sizeof(float));
         return;
     }
 
-    if (in != out) std::memcpy(out, in, samples * sizeof(float));
-
-    // Smoothing coefficient for ~20 ms toward target gain.
+    // --- trim / RG / master (smoothed) on the *source* stream, then stretch ---
     const float sr = static_cast<float>(params_.sampleRate > 0 ? params_.sampleRate : 48000);
     const float smooth = 1.f - std::exp(-1.f / (0.001f * kSmoothTauMs * sr));
+    const int srcFrames = inFrames > 0 ? inFrames : outFrames;
+    const size_t srcSamples = static_cast<size_t>(srcFrames) * static_cast<size_t>(channels);
+    if (stretchWork_.size() < srcSamples) {
+        stretchWork_.assign(srcSamples * 2u, 0.f);
+    }
+    if (in != nullptr && srcFrames > 0) {
+        std::memcpy(stretchWork_.data(), in, srcSamples * sizeof(float));
+    } else {
+        std::memset(stretchWork_.data(), 0, srcSamples * sizeof(float));
+    }
 
-    // --- trim / RG / master (smoothed) + EQ ---
-    const bool doEq = params_.eqEnabled && activeEqBands_ > 0;
-    const float eqPre = eqPreampLin_;
-
-    for (int i = 0; i < frames; ++i) {
+    for (int i = 0; i < srcFrames; ++i) {
         smoothGain_ += (targetGain_ - smoothGain_) * smooth;
         const float g = smoothGain_;
-
         if (channels == 1) {
-            float s = out[i] * g;
-            if (doEq) {
-                s *= eqPre;
-                for (int b = 0; b < activeEqBands_; ++b) s = eqL_[b].process(s);
-            }
-            out[i] = s;
+            stretchWork_[static_cast<size_t>(i)] *= g;
         } else {
-            // Stereo (and treat multi as L/R + copy).
-            float L = out[i * channels + 0] * g;
-            float R = out[i * channels + 1] * g;
-            if (doEq) {
-                L *= eqPre;
-                R *= eqPre;
-                for (int b = 0; b < activeEqBands_; ++b) {
-                    L = eqL_[b].process(L);
-                    R = eqR_[b].process(R);
-                }
-            }
-            out[i * channels + 0] = L;
-            out[i * channels + 1] = R;
+            stretchWork_[static_cast<size_t>(i * channels + 0)] *= g;
+            stretchWork_[static_cast<size_t>(i * channels + 1)] *= g;
             for (int c = 2; c < channels; ++c) {
-                out[i * channels + c] *= g;
+                stretchWork_[static_cast<size_t>(i * channels + c)] *= g;
             }
         }
     }
 
-    // stretch: bypassed at 1.0×. Reverb after EQ, before spatial.
+    // stretch → out (or copy when inactive)
+    if (stretch_.IsActive()) {
+        stretch_.Process(stretchWork_.data(), srcFrames, out, outFrames, channels);
+    } else {
+        const int n = std::min(srcFrames, outFrames);
+        const size_t copy = static_cast<size_t>(n) * static_cast<size_t>(channels) * sizeof(float);
+        std::memcpy(out, stretchWork_.data(), copy);
+        if (outFrames > n) {
+            std::memset(out + n * channels, 0,
+                        static_cast<size_t>(outFrames - n) * channels * sizeof(float));
+        }
+    }
+
+    ProcessPostStretch(out, outFrames, channels);
+}
+
+void DspBus::ProcessPostStretch(float* io, int frames, int channels) {
+    // EQ
+    const bool doEq = params_.eqEnabled && activeEqBands_ > 0;
+    const float eqPre = eqPreampLin_;
+    if (doEq) {
+        for (int i = 0; i < frames; ++i) {
+            if (channels == 1) {
+                float s = io[i] * eqPre;
+                for (int b = 0; b < activeEqBands_; ++b) s = eqL_[b].process(s);
+                io[i] = s;
+            } else {
+                float L = io[i * channels + 0] * eqPre;
+                float R = io[i * channels + 1] * eqPre;
+                for (int b = 0; b < activeEqBands_; ++b) {
+                    L = eqL_[b].process(L);
+                    R = eqR_[b].process(R);
+                }
+                io[i * channels + 0] = L;
+                io[i * channels + 1] = R;
+            }
+        }
+    }
+
+    // Reverb after EQ, before spatial.
     if (reverb_.IsActive()) {
-        reverb_.Process(out, frames, channels);
+        reverb_.Process(io, frames, channels);
     }
 
     // Spatial from output profile.
     if (channels >= 2 && (params_.mono || std::fabs(params_.balance) > 1e-6f ||
                           std::fabs(params_.width - 1.f) > 1e-6f)) {
         const float bal = params_.balance < -1.f ? -1.f : (params_.balance > 1.f ? 1.f : params_.balance);
-        // Constant-power pan: L = cos((bal+1)*pi/4), R = sin((bal+1)*pi/4)
-        const float pan = (bal + 1.f) * 0.7853981633974483f;  // * pi/4
+        const float pan = (bal + 1.f) * 0.7853981633974483f;
         const float panL = std::cos(pan);
         const float panR = std::sin(pan);
         const float w = params_.width < 0.f ? 0.f : (params_.width > 2.f ? 2.f : params_.width);
         for (int i = 0; i < frames; ++i) {
-            float L = out[i * channels + 0];
-            float R = out[i * channels + 1];
+            float L = io[i * channels + 0];
+            float R = io[i * channels + 1];
             if (params_.mono) {
                 const float m = 0.5f * (L + R);
                 L = R = m;
             } else if (std::fabs(w - 1.f) > 1e-6f) {
-                // Mid/side width: M=(L+R)/2, S=(L-R)/2 * width
                 const float m = 0.5f * (L + R);
                 const float s = 0.5f * (L - R) * w;
                 L = m + s;
                 R = m - s;
             }
-            out[i * channels + 0] = L * panL;
-            out[i * channels + 1] = R * panR;
+            io[i * channels + 0] = L * panL;
+            io[i * channels + 1] = R * panR;
         }
     }
 
     if (params_.limiterOn) {
-        ProcessLimiter(out, frames, channels);
+        ProcessLimiter(io, frames, channels);
     }
 
     if (params_.ditherOn && params_.outputBitDepth == 16) {
-        ProcessDither(out, frames, channels);
+        ProcessDither(io, frames, channels);
     }
 }
 
@@ -320,7 +351,15 @@ void DspProcessUnity(const float* in, float* out, int frames, int channels) {
 }
 
 void DspProcessBus(const float* in, float* out, int frames, int channels) {
-    DspBus::Instance().Process(in, out, frames, channels);
+    DspBus::Instance().Process(in, frames, out, frames, channels);
+}
+
+void DspProcessBus(const float* in, int inFrames, float* out, int outFrames, int channels) {
+    DspBus::Instance().Process(in, inFrames, out, outFrames, channels);
+}
+
+int DspSourceFramesFor(int outFrames) {
+    return DspBus::Instance().SourceFramesFor(outFrames);
 }
 
 void DspConfigure(const DspParams& params) {

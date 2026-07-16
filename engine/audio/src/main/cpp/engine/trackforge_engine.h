@@ -14,6 +14,8 @@ const char* EngineVersion();
 
 void DspProcessUnity(const float* in, float* out, int frames, int channels);
 void DspProcessBus(const float* in, float* out, int frames, int channels);
+void DspProcessBus(const float* in, int inFrames, float* out, int outFrames, int channels);
+int DspSourceFramesFor(int outFrames);
 void DspConfigure(const DspParams& params);
 void DspSetSampleRate(int sampleRate);
 bool DspIsUnity();

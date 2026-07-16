@@ -27,5 +27,9 @@ interface PracticeRepository {
     /** Sets the loop the player should currently be repeating; null clears it back to whole-song playback. */
     suspend fun setActiveLoop(songId: Long, loopId: Long?)
     suspend fun setSpeed(songId: Long, speedPct: Int)
+
+    suspend fun setPitch(songId: Long, semitones: Int, cents: Int = 0)
+
+    suspend fun setFormantPreserve(songId: Long, preserve: Boolean)
     suspend fun setLastPosition(songId: Long, positionMs: Long)
 }

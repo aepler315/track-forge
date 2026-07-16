@@ -3,6 +3,7 @@
 
 #include <oboe/Oboe.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -20,7 +21,7 @@ constexpr float kPi = 3.14159265358979323846f;
 }  // namespace
 
 const char* EngineVersion() {
-    return "0.7.0-m1-reverb";
+    return "0.8.0-m1-stretch";
 }
 
 // --- Engine::Impl -------------------------------------------------------------
@@ -342,10 +343,13 @@ public:
         const int channels = channel_count_;
         const size_t samples = static_cast<size_t>(numFrames) * static_cast<size_t>(channels);
 
-        // Grow scratch without blocking (vector growth only if undersized — rare after open).
-        if (scratch_a_.size() < samples) {
-            scratch_a_.assign(samples * 2, 0.f);
-            scratch_b_.assign(samples * 2, 0.f);
+        // Source frames may exceed out frames when tempo > 1× (§8.5).
+        const int srcFrames = DspSourceFramesFor(numFrames);
+        const size_t srcSamples =
+            static_cast<size_t>(std::max(srcFrames, numFrames)) * static_cast<size_t>(channels);
+        if (scratch_a_.size() < srcSamples) {
+            scratch_a_.assign(srcSamples * 2, 0.f);
+            scratch_b_.assign(srcSamples * 2, 0.f);
         }
 
         const bool playing = playing_.load(std::memory_order_acquire);
@@ -359,6 +363,7 @@ public:
         }
 
         if (xfade && has_p && has_n && primary_ && next_) {
+            // Crossfade stays 1:1 (transition at current tempo); both lanes same rate.
             primary_->PullInterleaved(scratch_a_.data(), numFrames, channels);
             next_->PullInterleaved(scratch_b_.data(), numFrames, channels);
 
@@ -380,7 +385,7 @@ public:
                 ++pos;
             }
             xfade_pos_frames_.store(pos, std::memory_order_relaxed);
-            DspProcessBus(scratch_a_.data(), out, numFrames, channels);
+            DspProcessBus(scratch_a_.data(), numFrames, out, numFrames, channels);
             position_ms_.store(primary_->PositionMs(), std::memory_order_release);
 
             if (pos >= total) {
@@ -390,8 +395,9 @@ public:
                 }
             }
         } else if (has_p && primary_) {
-            primary_->PullInterleaved(scratch_a_.data(), numFrames, channels);
-            DspProcessBus(scratch_a_.data(), out, numFrames, channels);
+            primary_->PullInterleaved(scratch_a_.data(), srcFrames, channels);
+            DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
+            // Source-time position from decode consumption (§8.5 honesty).
             position_ms_.store(primary_->PositionMs(), std::memory_order_release);
 
             const int64_t duration = duration_ms_.load(std::memory_order_acquire);
@@ -411,12 +417,12 @@ public:
                 }
             }
         } else {
-            std::memset(scratch_a_.data(), 0, samples * sizeof(float));
-            // Silence clock
+            std::memset(scratch_a_.data(), 0, srcSamples * sizeof(float));
+            // Silence clock advances in source time using tempo ratio.
             int64_t pos = position_ms_.load(std::memory_order_relaxed);
-            pos += (static_cast<int64_t>(numFrames) * 1000) / sample_rate_;
+            pos += (static_cast<int64_t>(srcFrames) * 1000) / sample_rate_;
             position_ms_.store(pos, std::memory_order_release);
-            DspProcessBus(scratch_a_.data(), out, numFrames, channels);
+            DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
             const int64_t duration = duration_ms_.load(std::memory_order_acquire);
             if (duration > 0 && pos >= duration) {
                 playing_.store(false, std::memory_order_release);

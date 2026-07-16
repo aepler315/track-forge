@@ -175,19 +175,61 @@ fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
                 }
             }
 
-            item { SectionHeader("Speed") }
+            item { SectionHeader("Speed (pitch-locked)") }
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    listOf(75, 90, 100, 110, 125).forEach { speed ->
+                    listOf(50, 75, 90, 100, 110, 125, 150).forEach { speed ->
                         FilterChip(
                             selected = (uiState.practiceState?.speedPct ?: 100) == speed,
                             onClick = { viewModel.setSpeed(song.id, speed) },
                             label = { Text("${speed}%") },
                         )
                     }
+                }
+            }
+            item { SectionHeader("Pitch") }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(-5, -2, -1, 0, 1, 2, 5).forEach { semi ->
+                        FilterChip(
+                            selected = (uiState.practiceState?.pitchSemitones ?: 0) == semi,
+                            onClick = { viewModel.setPitch(song.id, semi) },
+                            label = {
+                                Text(
+                                    if (semi > 0) "+$semi"
+                                    else if (semi == 0) "0"
+                                    else "$semi",
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Formant preserve", style = MaterialTheme.typography.bodyLarge)
+                    FilterChip(
+                        selected = uiState.practiceState?.formantPreserve != false,
+                        onClick = {
+                            val cur = uiState.practiceState?.formantPreserve != false
+                            viewModel.setFormantPreserve(song.id, !cur)
+                        },
+                        label = {
+                            Text(
+                                if (uiState.practiceState?.formantPreserve != false) "On" else "Off",
+                            )
+                        },
+                    )
                 }
             }
         }

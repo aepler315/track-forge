@@ -4,6 +4,7 @@ import dev.trackforge.player.core.common.ReplayGain
 import dev.trackforge.player.core.data.eq.EqPresetStore
 import dev.trackforge.player.core.data.eq.ReverbPresetStore
 import dev.trackforge.player.core.model.OutputProfile
+import dev.trackforge.player.core.model.PracticeState
 import dev.trackforge.player.core.model.ReverbPreset
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.settings.SettingsRepository
@@ -13,7 +14,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Builds a [DspConfig] from song tags + global settings + the active [OutputProfile].
+ * Builds a [DspConfig] from song tags + global settings + the active [OutputProfile]
+ * + optional [PracticeState] stretch/pitch.
  * Used by prepare-time DSP and route-change re-apply so both paths stay in sync.
  */
 @Singleton
@@ -22,7 +24,11 @@ class PlaybackDspBuilder @Inject constructor(
     private val eqPresets: EqPresetStore,
     private val reverbPresets: ReverbPresetStore,
 ) {
-    suspend fun build(song: Song?, profile: OutputProfile?): DspConfig {
+    suspend fun build(
+        song: Song?,
+        profile: OutputProfile?,
+        practice: PracticeState? = null,
+    ): DspConfig {
         val mode = ReplayGain.parseMode(settings.observeValue("audio.replayGainMode").first())
         val rg = if (song != null) {
             ReplayGain.resolve(
@@ -100,6 +106,12 @@ class PlaybackDspBuilder @Inject constructor(
             reverbWet = revSource?.wet?.coerceIn(0f, 1f) ?: 0.25f,
             reverbDry = revSource?.dry?.coerceIn(0f, 1f) ?: 1f,
             reverbWetLowCutHz = revSource?.wetLowCutHz?.coerceIn(20f, 1000f) ?: 80f,
+            tempoRatio = ((practice?.speedPct ?: 100) / 100f).coerceIn(0.25f, 2f),
+            pitchSemitones = (practice?.pitchSemitones ?: 0).toFloat().coerceIn(-12f, 12f),
+            pitchCents = (practice?.pitchCents ?: 0).toFloat().coerceIn(-100f, 100f),
+            formantPreserve = practice?.formantPreserve
+                ?: (settings.observeValue("practice.formantPreserve").first()
+                    .toBooleanStrictOrNull() ?: true),
         )
     }
 

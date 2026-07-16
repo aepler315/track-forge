@@ -13,6 +13,13 @@ import androidx.room.PrimaryKey
 data class PracticeState(
     @PrimaryKey val songId: Long,
     val activeLoopId: Long? = null,
+    /** Playback speed percent (25…200); 100 = normal. Maps to stretch tempoRatio. */
     val speedPct: Int = 100,
+    /** Coarse pitch shift in semitones (−12…+12). */
+    val pitchSemitones: Int = 0,
+    /** Fine pitch in cents (−100…+100). */
+    val pitchCents: Int = 0,
+    /** Formant preserve under pitch shift (§8.5 / §19.6). */
+    val formantPreserve: Boolean = true,
     val lastPositionMs: Long = 0,
 )

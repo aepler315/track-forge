@@ -50,11 +50,15 @@ else()
     message(STATUS "trackforge: third_party/soxr not vendored yet — linear fallback resampler. See third_party/soxr/README.md.")
 endif()
 
+set(TF_HAVE_STRETCH OFF)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/signalsmith-stretch/CMakeLists.txt")
     add_subdirectory(third_party/signalsmith-stretch)
-    list(APPEND TF_THIRD_PARTY_LIBS signalsmith_stretch)
+    # Header-only MIT — no separate .so; TF_STRETCH_* dirs exported by subdirectory.
+    if(TF_STRETCH_AVAILABLE)
+        set(TF_HAVE_STRETCH ON)
+    endif()
 else()
-    message(STATUS "trackforge: third_party/signalsmith-stretch not vendored yet — building without libsignalsmith_stretch.so. See third_party/signalsmith-stretch/README.md.")
+    message(STATUS "trackforge: third_party/signalsmith-stretch not vendored yet — linear-resample stretch fallback. See third_party/signalsmith-stretch/README.md.")
 endif()
 
 # --- googletest (test-only) ------------------------------------------------
@@ -93,6 +97,17 @@ if(TF_HAVE_SOXR)
     message(STATUS "trackforge: soxr resampler ENABLED")
 else()
     message(STATUS "trackforge: soxr disabled (linear fallback resampler)")
+endif()
+
+if(TF_HAVE_STRETCH)
+    target_compile_definitions(trackforge_engine PRIVATE TF_HAVE_STRETCH=1)
+    target_include_directories(trackforge_engine PRIVATE
+        "${TF_STRETCH_INCLUDE_DIR}"
+        "${TF_STRETCH_LINEAR_INCLUDE_DIR}"
+    )
+    message(STATUS "trackforge: signalsmith-stretch ENABLED")
+else()
+    message(STATUS "trackforge: signalsmith-stretch disabled (tempo uses linear resample fallback)")
 endif()
 
 # Oboe is statically linked (Apache-2.0, allowed by §2). The LGPL libs are

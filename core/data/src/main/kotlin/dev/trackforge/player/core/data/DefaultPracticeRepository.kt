@@ -75,7 +75,22 @@ class DefaultPracticeRepository @Inject constructor(
 
     override suspend fun setSpeed(songId: Long, speedPct: Int) {
         val state = stateDao.getBySong(songId) ?: PracticeState(songId = songId)
-        stateDao.upsert(state.copy(speedPct = speedPct))
+        stateDao.upsert(state.copy(speedPct = speedPct.coerceIn(25, 200)))
+    }
+
+    override suspend fun setPitch(songId: Long, semitones: Int, cents: Int) {
+        val state = stateDao.getBySong(songId) ?: PracticeState(songId = songId)
+        stateDao.upsert(
+            state.copy(
+                pitchSemitones = semitones.coerceIn(-12, 12),
+                pitchCents = cents.coerceIn(-100, 100),
+            ),
+        )
+    }
+
+    override suspend fun setFormantPreserve(songId: Long, preserve: Boolean) {
+        val state = stateDao.getBySong(songId) ?: PracticeState(songId = songId)
+        stateDao.upsert(state.copy(formantPreserve = preserve))
     }
 
     override suspend fun setLastPosition(songId: Long, positionMs: Long) {

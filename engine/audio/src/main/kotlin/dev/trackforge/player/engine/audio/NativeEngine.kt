@@ -121,6 +121,10 @@ object NativeEngine {
             reverbWet = config.reverbWet,
             reverbDry = config.reverbDry,
             reverbWetLowCutHz = config.reverbWetLowCutHz,
+            tempoRatio = config.tempoRatio,
+            pitchSemitones = config.pitchSemitones,
+            pitchCents = config.pitchCents,
+            formantPreserve = config.formantPreserve,
         )
     }
 
@@ -180,6 +184,10 @@ object NativeEngine {
         reverbWet: Float,
         reverbDry: Float,
         reverbWetLowCutHz: Float,
+        tempoRatio: Float,
+        pitchSemitones: Float,
+        pitchCents: Float,
+        formantPreserve: Boolean,
     )
     private external fun nativeRebuildStream(
         sampleRateOverrideHz: Int,
@@ -219,6 +227,12 @@ data class DspConfig(
     val reverbWet: Float = 0.25f,
     val reverbDry: Float = 1f,
     val reverbWetLowCutHz: Float = 80f,
+    // Time-stretch / pitch (§8.5)
+    /** Playback speed 0.25…2.0 (1.0 = normal). */
+    val tempoRatio: Float = 1f,
+    val pitchSemitones: Float = 0f,
+    val pitchCents: Float = 0f,
+    val formantPreserve: Boolean = true,
 )
 
 data class EqBand(

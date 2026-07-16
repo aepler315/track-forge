@@ -2,6 +2,7 @@
 
 #include "dsp_biquad.h"
 #include "dsp_reverb.h"
+#include "dsp_stretch.h"
 
 #include <atomic>
 #include <cstdint>
@@ -16,6 +17,9 @@ struct DspParams {
     float rgPeak = 1.f;           // linear peak for clip protection; ≤0 means unknown
     float rgPreampDb = 0.f;       // always applied with RG path
     bool clipProtection = true;
+
+    // Time-stretch / pitch (§8.5) — post-RG, pre-EQ.
+    StretchParams stretch{};
 
     bool eqEnabled = false;
     float eqPreampDb = 0.f;
@@ -45,7 +49,7 @@ struct DspParams {
 
 /**
  * §8.1 bus stages used for M1:
- *   trim → RG+preamp (clip-protect) → stretch[bypass] → EQ+preamp →
+ *   trim → RG+preamp (clip-protect) → stretch → EQ+preamp →
  *   reverb → spatial → master → lookahead limiter → TPDF dither
  *
  * RT-safe: Process never allocates or locks. Configure may allocate (call from
@@ -65,13 +69,27 @@ public:
     void SetSampleRate(int sampleRate);
 
     /**
-     * Oboe callback path. [in] may equal [out]. When the chain is fully unity,
-     * behaves as bit-exact copy (§21.3).
+     * How many interleaved source frames to pull for [outFrames] of output.
+     * Equals outFrames when stretch is inactive (1.0× / 0 semis).
      */
-    void Process(const float* in, float* out, int frames, int channels);
+    int SourceFramesFor(int outFrames);
+
+    /**
+     * Oboe callback path.
+     * [inFrames] must match SourceFramesFor(outFrames) when stretch is active.
+     * When unity and inFrames==outFrames, bit-exact copy (§21.3).
+     */
+    void Process(const float* in, int inFrames, float* out, int outFrames, int channels);
+
+    /** Convenience 1:1 process (null tests / no stretch). */
+    void Process(const float* in, float* out, int frames, int channels) {
+        Process(in, frames, out, frames, channels);
+    }
 
     /** True when Process is a pure memcpy (null-test / unity). */
     bool IsUnity() const;
+
+    bool StretchActive() const { return stretch_.IsActive(); }
 
     DspParams CurrentParams() const { return params_; }
 
@@ -80,6 +98,7 @@ private:
 
     void RebuildEq();
     void RebuildLimiterDelay();
+    void ProcessPostStretch(float* io, int frames, int channels);
     void ProcessLimiter(float* io, int frames, int channels);
     void ProcessDither(float* io, int frames, int channels);
     static float DbToLin(float db);
@@ -90,6 +109,9 @@ private:
     // Gain stages (smoothed toward targets each Process call).
     float targetGain_ = 1.f;   // trim * rg * preamps * master * clip scale
     float smoothGain_ = 1.f;
+
+    TimeStretchStage stretch_;
+    std::vector<float> stretchWork_;  // post-gain / pre-stretch buffer
 
     // EQ: per-channel cascade of up to 16 biquads.
     Biquad eqL_[DspParams::kMaxEqBands];
@@ -114,5 +136,7 @@ private:
 // C API used by existing call sites / null tests.
 void DspProcessUnity(const float* in, float* out, int frames, int channels);
 void DspProcessBus(const float* in, float* out, int frames, int channels);
+void DspProcessBus(const float* in, int inFrames, float* out, int outFrames, int channels);
+int DspSourceFramesFor(int outFrames);
 
 }  // namespace trackforge

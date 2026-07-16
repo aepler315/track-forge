@@ -50,8 +50,12 @@ class PlaybackControllerTest {
         coEvery {
             silence.measure(any(), any(), any(), any(), any())
         } returns SilenceMeasure()
+        val practice = mockk<dev.trackforge.player.core.data.PracticeRepository>(relaxed = true)
+        every { practice.observeState(any()) } returns flowOf(
+            dev.trackforge.player.core.model.PracticeState(songId = 0),
+        )
         return PlaybackController(
-            queue, engine, settings, dsp, profiles, route, silence, scope,
+            queue, engine, settings, dsp, profiles, route, silence, practice, scope,
         )
     }
 

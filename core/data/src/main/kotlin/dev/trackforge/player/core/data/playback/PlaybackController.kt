@@ -4,6 +4,7 @@ import dev.trackforge.player.core.common.PlayWindow
 import dev.trackforge.player.core.common.PlayWindowResolver
 import dev.trackforge.player.core.common.SilenceMeasure
 import dev.trackforge.player.core.common.TransitionPolicy
+import dev.trackforge.player.core.data.PracticeRepository
 import dev.trackforge.player.core.data.QueueEntry
 import dev.trackforge.player.core.data.QueueRepository
 import dev.trackforge.player.core.data.output.AudioRouteMonitor
@@ -48,6 +49,7 @@ class PlaybackController @Inject constructor(
     private val profileStore: OutputProfileStore,
     private val routeMonitor: AudioRouteMonitor,
     private val silenceScanner: SilenceScanner,
+    private val practiceRepository: PracticeRepository,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private val playWhenReady = MutableStateFlow(false)
@@ -285,6 +287,36 @@ class PlaybackController @Inject constructor(
             activeWindow = PlayWindow.full(0)
             nextWindow = null
         }
+    }
+
+    /**
+     * Practice suite: set pitch-locked tempo (25…200%) and re-apply DSP stretch.
+     */
+    fun setPracticeSpeed(songId: Long, speedPct: Int) {
+        scope.launch {
+            practiceRepository.setSpeed(songId, speedPct)
+            reapplyDspIfCurrent(songId)
+        }
+    }
+
+    fun setPracticePitch(songId: Long, semitones: Int, cents: Int = 0) {
+        scope.launch {
+            practiceRepository.setPitch(songId, semitones, cents)
+            reapplyDspIfCurrent(songId)
+        }
+    }
+
+    fun setPracticeFormant(songId: Long, preserve: Boolean) {
+        scope.launch {
+            practiceRepository.setFormantPreserve(songId, preserve)
+            reapplyDspIfCurrent(songId)
+        }
+    }
+
+    private suspend fun reapplyDspIfCurrent(songId: Long) {
+        val song = session.value.currentEntry?.song ?: return
+        if (song.id != songId) return
+        applyDspForSong(song)
     }
 
     private suspend fun jumpToIndex(
@@ -541,7 +573,12 @@ class PlaybackController @Inject constructor(
         } catch (_: Throwable) {
             null
         }
-        audioEngine.configureDsp(dspBuilder.build(song, profile))
+        val practice = try {
+            practiceRepository.observeState(song.id).first()
+        } catch (_: Throwable) {
+            null
+        }
+        audioEngine.configureDsp(dspBuilder.build(song, profile, practice))
     }
 
     private suspend fun loadTransitionSettings(): TransitionPolicy.Settings =

@@ -154,7 +154,11 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureDsp(
     jfloat reverbDiffusion,
     jfloat reverbWet,
     jfloat reverbDry,
-    jfloat reverbWetLowCutHz) {
+    jfloat reverbWetLowCutHz,
+    jfloat tempoRatio,
+    jfloat pitchSemitones,
+    jfloat pitchCents,
+    jboolean formantPreserve) {
     trackforge::DspParams p{};
     p.trimDb = trimDb;
     p.rgGainDb = rgGainDb;
@@ -180,6 +184,10 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureDsp(
     p.reverb.wet = reverbWet;
     p.reverb.dry = reverbDry;
     p.reverb.wetLowCutHz = reverbWetLowCutHz;
+    p.stretch.tempoRatio = tempoRatio > 0.f ? tempoRatio : 1.f;
+    p.stretch.pitchSemitones = pitchSemitones;
+    p.stretch.pitchCents = pitchCents;
+    p.stretch.formantPreserve = formantPreserve == JNI_TRUE;
 
     int n = eqBandCount;
     if (n < 0) n = 0;

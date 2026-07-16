@@ -87,7 +87,16 @@ class NowPlayingViewModel @Inject constructor(
     }
 
     fun setSpeed(songId: Long, speedPct: Int) {
-        viewModelScope.launch { practiceRepository.setSpeed(songId, speedPct) }
+        // Routes through PlaybackController so native stretch is reconfigured live.
+        playbackController.setPracticeSpeed(songId, speedPct)
+    }
+
+    fun setPitch(songId: Long, semitones: Int) {
+        playbackController.setPracticePitch(songId, semitones, cents = 0)
+    }
+
+    fun setFormantPreserve(songId: Long, preserve: Boolean) {
+        playbackController.setPracticeFormant(songId, preserve)
     }
 
     private fun PlaybackSession.toUiState(
