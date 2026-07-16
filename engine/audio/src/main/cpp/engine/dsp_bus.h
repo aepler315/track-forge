@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dsp_biquad.h"
+#include "dsp_reverb.h"
 
 #include <atomic>
 #include <cstdint>
@@ -22,6 +23,9 @@ struct DspParams {
     EqBandParams eqBands[kMaxEqBands]{};
     int eqBandCount = 0;
 
+    // Plate reverb (§8.1 / §12) — post-EQ, pre-spatial.
+    ReverbParams reverb{};
+
     bool limiterOn = true;
     float limiterCeilingDb = -0.5f;
     float limiterLookaheadMs = 5.f;
@@ -33,16 +37,16 @@ struct DspParams {
     float masterVolume = 1.f;  // linear
     int sampleRate = 48000;
 
-    // Spatial (§12 output profile): applied after EQ, before limiter.
+    // Spatial (§12 output profile): applied after reverb, before limiter.
     float balance = 0.f;   // -1 left … +1 right
     float width = 1.f;     // 0 mono mid … 1 normal … 2 wide
     bool mono = false;
 };
 
 /**
- * §8.1 bus stages used for M1 (others bypassed):
+ * §8.1 bus stages used for M1:
  *   trim → RG+preamp (clip-protect) → stretch[bypass] → EQ+preamp →
- *   reverb[bypass] → spatial[bypass] → master → lookahead limiter → TPDF dither
+ *   reverb → spatial → master → lookahead limiter → TPDF dither
  *
  * RT-safe: Process never allocates or locks. Configure may allocate (call from
  * non-RT when sample rate / lookahead changes).
@@ -92,6 +96,8 @@ private:
     Biquad eqR_[DspParams::kMaxEqBands];
     int activeEqBands_ = 0;
     float eqPreampLin_ = 1.f;
+
+    PlateReverb reverb_;
 
     // Lookahead limiter: delay buffer of interleaved float.
     std::vector<float> limDelay_;

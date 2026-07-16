@@ -5,7 +5,7 @@ package dev.trackforge.player.engine.audio
  * keeps the JNI boundary in one place; features never touch System.loadLibrary.
  *
  * M1: transport + Oboe + decode lane + soxr rate-match + DSP bus
- * (trim → RG → EQ → limiter → dither).
+ * (trim → RG → EQ → reverb → spatial → limiter → dither).
  */
 object NativeEngine {
 
@@ -113,6 +113,14 @@ object NativeEngine {
             balance = config.balance,
             width = config.width,
             mono = config.mono,
+            reverbEnabled = config.reverbEnabled,
+            reverbDecaySec = config.reverbDecaySec,
+            reverbPreDelayMs = config.reverbPreDelayMs,
+            reverbDamping = config.reverbDamping,
+            reverbDiffusion = config.reverbDiffusion,
+            reverbWet = config.reverbWet,
+            reverbDry = config.reverbDry,
+            reverbWetLowCutHz = config.reverbWetLowCutHz,
         )
     }
 
@@ -164,6 +172,14 @@ object NativeEngine {
         balance: Float,
         width: Float,
         mono: Boolean,
+        reverbEnabled: Boolean,
+        reverbDecaySec: Float,
+        reverbPreDelayMs: Float,
+        reverbDamping: Float,
+        reverbDiffusion: Float,
+        reverbWet: Float,
+        reverbDry: Float,
+        reverbWetLowCutHz: Float,
     )
     private external fun nativeRebuildStream(
         sampleRateOverrideHz: Int,
@@ -194,6 +210,15 @@ data class DspConfig(
     /** Stereo width: 0 = mono mid, 1 = normal, 2 = wide. */
     val width: Float = 1f,
     val mono: Boolean = false,
+    // Plate reverb (§8.1 / §12)
+    val reverbEnabled: Boolean = false,
+    val reverbDecaySec: Float = 1.5f,
+    val reverbPreDelayMs: Float = 20f,
+    val reverbDamping: Float = 0.5f,
+    val reverbDiffusion: Float = 0.7f,
+    val reverbWet: Float = 0.25f,
+    val reverbDry: Float = 1f,
+    val reverbWetLowCutHz: Float = 80f,
 )
 
 data class EqBand(

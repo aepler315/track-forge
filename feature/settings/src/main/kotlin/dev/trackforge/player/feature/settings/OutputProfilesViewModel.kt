@@ -4,9 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.data.eq.EqPresetStore
+import dev.trackforge.player.core.data.eq.ReverbPresetStore
 import dev.trackforge.player.core.data.output.OutputProfileStore
 import dev.trackforge.player.core.model.EqPreset
 import dev.trackforge.player.core.model.OutputProfile
+import dev.trackforge.player.core.model.ReverbPreset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,12 +25,14 @@ data class OutputProfilesUiState(
     val showAddBluetooth: Boolean = false,
     val error: String? = null,
     val eqPresets: List<EqPreset> = emptyList(),
+    val reverbPresets: List<ReverbPreset> = emptyList(),
 )
 
 @HiltViewModel
 class OutputProfilesViewModel @Inject constructor(
     private val store: OutputProfileStore,
     private val eqPresets: EqPresetStore,
+    private val reverbPresets: ReverbPresetStore,
 ) : ViewModel() {
 
     private val editingKey = MutableStateFlow<String?>(null)
@@ -52,6 +56,8 @@ class OutputProfilesViewModel @Inject constructor(
         )
     }.combine(eqPresets.observeLibrary()) { state, library ->
         state.copy(eqPresets = library)
+    }.combine(reverbPresets.observeLibrary()) { state, library ->
+        state.copy(reverbPresets = library)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OutputProfilesUiState())
 
     fun openProfile(deviceKey: String) {

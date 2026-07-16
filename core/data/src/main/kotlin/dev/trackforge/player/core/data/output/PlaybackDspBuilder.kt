@@ -2,7 +2,9 @@ package dev.trackforge.player.core.data.output
 
 import dev.trackforge.player.core.common.ReplayGain
 import dev.trackforge.player.core.data.eq.EqPresetStore
+import dev.trackforge.player.core.data.eq.ReverbPresetStore
 import dev.trackforge.player.core.model.OutputProfile
+import dev.trackforge.player.core.model.ReverbPreset
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.settings.SettingsRepository
 import dev.trackforge.player.engine.audio.DspConfig
@@ -18,6 +20,7 @@ import javax.inject.Singleton
 class PlaybackDspBuilder @Inject constructor(
     private val settings: SettingsRepository,
     private val eqPresets: EqPresetStore,
+    private val reverbPresets: ReverbPresetStore,
 ) {
     suspend fun build(song: Song?, profile: OutputProfile?): DspConfig {
         val mode = ReplayGain.parseMode(settings.observeValue("audio.replayGainMode").first())
@@ -51,14 +54,24 @@ class PlaybackDspBuilder @Inject constructor(
         }
         val limiterDefault = settings.observeValue("audio.limiter").first().toBooleanStrictOrNull() ?: true
         val globalEqOn = settings.observeValue("eq.enabled").first().toBooleanStrictOrNull() ?: false
-        val boundPreset = profile?.eqPresetId?.takeIf { it.isNotBlank() }?.let { eqPresets.getById(it) }
-        // Profile binding forces that EQ on for the route; otherwise honor global toggle + working bands.
-        val eqOn = boundPreset != null || globalEqOn
+        val boundEq = profile?.eqPresetId?.takeIf { it.isNotBlank() }?.let { eqPresets.getById(it) }
+        val eqOn = boundEq != null || globalEqOn
         val eqSource = when {
-            boundPreset != null -> boundPreset
+            boundEq != null -> boundEq
             globalEqOn -> eqPresets.getWorking()
             else -> null
         }
+
+        val globalRevOn = settings.observeValue("reverb.enabled").first().toBooleanStrictOrNull() ?: false
+        val boundRev = profile?.reverbPresetId?.takeIf { it.isNotBlank() }
+            ?.let { reverbPresets.getById(it) }
+        val revOn = boundRev != null || globalRevOn
+        val revSource: ReverbPreset? = when {
+            boundRev != null -> boundRev
+            globalRevOn -> reverbPresets.getWorking()
+            else -> null
+        }
+
         return DspConfig(
             trimDb = 0f,
             rgGainDb = rg.gainDb,
@@ -79,6 +92,14 @@ class PlaybackDspBuilder @Inject constructor(
             balance = profile?.balance?.coerceIn(-1f, 1f) ?: 0f,
             width = profile?.width?.coerceIn(0f, 2f) ?: 1f,
             mono = profile?.mono ?: false,
+            reverbEnabled = revOn && revSource != null,
+            reverbDecaySec = revSource?.decaySec?.coerceIn(0.1f, 10f) ?: 1.5f,
+            reverbPreDelayMs = revSource?.preDelayMs?.coerceIn(0f, 200f) ?: 20f,
+            reverbDamping = revSource?.damping?.coerceIn(0f, 1f) ?: 0.5f,
+            reverbDiffusion = revSource?.diffusion?.coerceIn(0f, 0.95f) ?: 0.7f,
+            reverbWet = revSource?.wet?.coerceIn(0f, 1f) ?: 0.25f,
+            reverbDry = revSource?.dry?.coerceIn(0f, 1f) ?: 1f,
+            reverbWetLowCutHz = revSource?.wetLowCutHz?.coerceIn(20f, 1000f) ?: 80f,
         )
     }
 

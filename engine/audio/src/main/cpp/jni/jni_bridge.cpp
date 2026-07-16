@@ -146,7 +146,15 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureDsp(
     jint sampleRate,
     jfloat balance,
     jfloat width,
-    jboolean mono) {
+    jboolean mono,
+    jboolean reverbEnabled,
+    jfloat reverbDecaySec,
+    jfloat reverbPreDelayMs,
+    jfloat reverbDamping,
+    jfloat reverbDiffusion,
+    jfloat reverbWet,
+    jfloat reverbDry,
+    jfloat reverbWetLowCutHz) {
     trackforge::DspParams p{};
     p.trimDb = trimDb;
     p.rgGainDb = rgGainDb;
@@ -164,6 +172,14 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureDsp(
     p.balance = balance;
     p.width = width;
     p.mono = mono == JNI_TRUE;
+    p.reverb.enabled = reverbEnabled == JNI_TRUE;
+    p.reverb.decaySec = reverbDecaySec;
+    p.reverb.preDelayMs = reverbPreDelayMs;
+    p.reverb.damping = reverbDamping;
+    p.reverb.diffusion = reverbDiffusion;
+    p.reverb.wet = reverbWet;
+    p.reverb.dry = reverbDry;
+    p.reverb.wetLowCutHz = reverbWetLowCutHz;
 
     int n = eqBandCount;
     if (n < 0) n = 0;

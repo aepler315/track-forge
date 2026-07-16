@@ -20,7 +20,7 @@ constexpr float kPi = 3.14159265358979323846f;
 }  // namespace
 
 const char* EngineVersion() {
-    return "0.6.0-m1-output-profiles";
+    return "0.7.0-m1-reverb";
 }
 
 // --- Engine::Impl -------------------------------------------------------------

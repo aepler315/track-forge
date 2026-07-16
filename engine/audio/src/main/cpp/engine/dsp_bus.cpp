@@ -46,6 +46,7 @@ void DspBus::Configure(const DspParams& params) {
     limCeilingLin_ = DbToLin(params_.limiterCeilingDb);
 
     RebuildEq();
+    reverb_.Configure(params_.reverb, params_.sampleRate);
     RebuildLimiterDelay();
 
     unity_ = IsUnity();
@@ -61,6 +62,7 @@ void DspBus::SetSampleRate(int sampleRate) {
     if (params_.sampleRate == sampleRate) return;
     params_.sampleRate = sampleRate;
     RebuildEq();
+    reverb_.SetSampleRate(sampleRate);
     RebuildLimiterDelay();
 }
 
@@ -80,6 +82,7 @@ bool DspBus::IsUnity() const {
             return false;
         }
     }
+    if (params_.reverb.enabled && params_.reverb.wet > 1e-6f) return false;
     if (params_.mono) return false;
     if (std::fabs(params_.balance) > 1e-6f) return false;
     if (std::fabs(params_.width - 1.f) > 1e-6f) return false;
@@ -184,7 +187,12 @@ void DspBus::Process(const float* in, float* out, int frames, int channels) {
         }
     }
 
-    // stretch / reverb: bypassed. Spatial from output profile.
+    // stretch: bypassed at 1.0×. Reverb after EQ, before spatial.
+    if (reverb_.IsActive()) {
+        reverb_.Process(out, frames, channels);
+    }
+
+    // Spatial from output profile.
     if (channels >= 2 && (params_.mono || std::fabs(params_.balance) > 1e-6f ||
                           std::fabs(params_.width - 1.f) > 1e-6f)) {
         const float bal = params_.balance < -1.f ? -1.f : (params_.balance > 1.f ? 1.f : params_.balance);

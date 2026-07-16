@@ -78,6 +78,10 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
             EqBandEditorScreen(onBack = viewModel::closeEditor)
             return
         }
+        "reverb.params" -> {
+            ReverbEditorScreen(onBack = viewModel::closeEditor)
+            return
+        }
     }
 
     if (openSection != null) {
@@ -489,4 +493,5 @@ private val WIRED_EDITORS = setOf(
     "audio.outputProfiles",
     "eq.presets",
     "eq.bandEditor",
+    "reverb.params",
 )

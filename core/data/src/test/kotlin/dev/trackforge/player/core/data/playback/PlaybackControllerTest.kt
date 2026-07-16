@@ -11,6 +11,7 @@ import dev.trackforge.player.core.model.ShuffleMode
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.common.SilenceMeasure
 import dev.trackforge.player.core.data.eq.EqPresetStore
+import dev.trackforge.player.core.data.eq.ReverbPresetStore
 import dev.trackforge.player.core.data.output.AudioRouteMonitor
 import dev.trackforge.player.core.data.output.OutputProfileStore
 import dev.trackforge.player.core.data.output.PlaybackDspBuilder
@@ -40,7 +41,8 @@ class PlaybackControllerTest {
     ): PlaybackController {
         val settings = FakeSettingsRepository()
         val eq = EqPresetStore(settings)
-        val dsp = PlaybackDspBuilder(settings, eq)
+        val reverb = ReverbPresetStore(settings)
+        val dsp = PlaybackDspBuilder(settings, eq, reverb)
         val profiles = OutputProfileStore(settings)
         val route = mockk<AudioRouteMonitor>(relaxed = true)
         every { route.deviceKey } returns MutableStateFlow("SPEAKER")
