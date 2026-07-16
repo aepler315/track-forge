@@ -60,6 +60,15 @@ object VariantMatching {
     fun extractStemName(fileNameWithoutExtension: String): String? =
         TRAILING_PARENTHETICAL.find(fileNameWithoutExtension)?.groupValues?.get(1)
 
+    /**
+     * Display/raw stem name from a file stem (no extension).
+     * Preferred packs: `drums.flac` → `drums`.
+     * Legacy packs: `04 Bat Country (Bass)` → `Bass`.
+     */
+    fun resolveStemRawName(fileNameWithoutExtension: String): String =
+        extractStemName(fileNameWithoutExtension)
+            ?: fileNameWithoutExtension.trim().ifEmpty { fileNameWithoutExtension }
+
     private fun stripExtension(fileName: String): String {
         val dot = fileName.lastIndexOf('.')
         return if (dot > 0) fileName.substring(0, dot) else fileName

@@ -3,6 +3,8 @@ package dev.trackforge.player.feature.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.trackforge.player.core.common.StemSilenceEstimator
+import dev.trackforge.player.core.data.scan.StemSilenceAudit
 import dev.trackforge.player.core.settings.SettingDefinition
 import dev.trackforge.player.core.settings.SettingsRegistry
 import dev.trackforge.player.core.settings.SettingsRepository
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import timber.log.Timber
 import javax.inject.Inject
 
 data class SettingRowState(
@@ -35,17 +38,21 @@ data class SettingsUiState(
     val sectionRows: List<SettingRowState> = emptyList(),
     /** Registry key of a custom EDITOR screen currently open (e.g. audio.outputProfiles). */
     val openEditorKey: String? = null,
+    /** One-shot status line for ACTION settings (e.g. stem silence scan). */
+    val actionMessage: String? = null,
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
+    private val stemSilenceAudit: StemSilenceAudit,
 ) : ViewModel() {
 
     private val query = MutableStateFlow("")
     private val openSection = MutableStateFlow<SettingsSection?>(null)
     private val openEditorKey = MutableStateFlow<String?>(null)
+    private val actionMessage = MutableStateFlow<String?>(null)
 
     private val searchHits: StateFlow<List<SettingRowState>> = query
         .debounce(120)
@@ -101,6 +108,8 @@ class SettingsViewModel @Inject constructor(
             sectionRows = rows,
             openEditorKey = editorKey,
         )
+    }.combine(actionMessage) { state, msg ->
+        state.copy(actionMessage = msg)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
     fun onQueryChange(value: String) {
@@ -134,7 +143,27 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun onAction(key: String) {
-        // Actions (rescan, backup, clear caches…) wire to real side-effects in later slices.
-        // Registry presence + UI affordance are M1; handlers land with their feature owners.
+        when (key) {
+            "library.stemSilenceScan" -> viewModelScope.launch {
+                actionMessage.value = "Scanning stems…"
+                try {
+                    val result = stemSilenceAudit.scanAllAndWriteLogs()
+                    actionMessage.value =
+                        "Stem silence: ${result.entries} files, " +
+                            "est. ${StemSilenceEstimator.formatBytes(result.totalEstimatedSavingsBytes)} " +
+                            "reclaimable (${result.logsWritten} log(s) written under Stems roots)."
+                } catch (t: Throwable) {
+                    Timber.e(t, "Stem silence scan failed")
+                    actionMessage.value = "Stem silence scan failed: ${t.message}"
+                }
+            }
+            else -> {
+                // Other actions (rescan, backup, clear caches…) land with their feature owners.
+            }
+        }
+    }
+
+    fun clearActionMessage() {
+        actionMessage.value = null
     }
 }

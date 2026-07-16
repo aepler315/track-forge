@@ -114,31 +114,69 @@ Room entities (key fields only; add timestamps/indices as needed). All file refe
 
 The algorithm is the product's spine. It MUST be implemented exactly as specified and covered by the test corpus in §21.3.
 
-**Configuration.** Instrumental root(s), stems root(s); global pair by default, optional per-main-root mapping. Suffix lists (user-editable, §19.2): instrumental suffixes default `[" (Instrumental)"]`, stems suffixes default `[" (Stems)"]`. Matching is per-path-segment, case-insensitive, extension-agnostic. Optional lenient toggle: ignore leading track numbers (`^\d{1,3}[\s.\-_]+`), default **off**.
+**Configuration.** Instrumental root(s), stems root(s); global pair by default, optional per-main-root mapping. Suffix lists (user-editable, §19.2): instrumental suffixes default `[" (Instrumental)"]`, stems suffixes default `[" (Stems)"]` (may be empty when trees already mirror without labeled suffixes). Matching is per-path-segment, case-insensitive, extension-agnostic. Optional lenient toggle: ignore leading track numbers (`^\d{1,3}[\s.\-_]+`), default **off**.
+
+**Root display names are irrelevant.** Each MAIN / INSTRUMENTAL / STEMS tree is its own SAF root (§4 / §19.1). The user may name the stems root "Stems", "Artists", or anything else — that folder name is never part of `relPath` / `normKey`. There is no separate browsable "Artists" catalog of stem files; stems are only reached through a canonical song's Stems mode.
 
 **normalize(relPath):** for each segment: strip extension (final segment only) → strip one trailing configured suffix if present (compare case-insensitively; instrumental list under the instrumental root, stems list under the stems root, both lists for stem-set directories) → Unicode NFC, casefold, collapse internal whitespace, trim. Join with `/`. The result is `normKey`.
 
-**Main index:** every main-root audio file → normKey. Handles both ratified depths (`Artists/<Artist>/<Song>` and `Artists/<Artist>/<Album>/<Song>`) automatically since normalization is per-segment — depth simply matches depth.
+**Main index:** every main-root audio file → normKey. Artist / Album / Title for display and search prefer tags, but when a tag-mask field is disabled (or as path fallback), derive from hierarchy: for `Artist/Album/Song.flac`, artist = parent-of-album folder, album = parent folder, title = filename stem (track number stripped when masked). Both ratified depths (`<Artist>/<Song>` and `<Artist>/<Album>/<Song>`) work because normalization is per-segment — depth simply matches depth.
 
 **Instrumental match:** file under instrumental root whose normKey equals a main normKey → `variants` row.
 
-**Stems match:** *directory* under stems root whose normKey equals a main normKey → `stem_sets` row; every audio file inside it becomes a stem. Stem name = final trailing parenthetical of the filename stem, e.g. `04 Bat Country (Bass).flac` → `Bass`; no parenthetical → raw filename stem → registry alias resolution → else generic `Stem n` appearance. Per-song stem counts MAY vary; never assume a fixed set.
+**Stems match (preferred layout):** a *directory* under the stems root whose normKey equals a main normKey → `stem_sets` row; every audio file **directly inside** that directory is a stem.
 
-**Worked example (real user data, MUST pass verbatim as a test):**
+**Preferred stems tree (MUST support; preferred for new libraries):**
 
 ```
-Main:  Music/Artists/Avenged Sevenfold/City Of Evil/04 Bat Country.flac
-       → normKey: artists/avenged sevenfold/city of evil/04 bat country
-Inst:  Music/Instrumentals/Avenged Sevenfold (Instrumental)/City Of Evil (Instrumental)/04 Bat Country (Instrumental).flac
+StemsRoot/                         ← SAF root (name arbitrary: "Stems", "Artists", …)
+  <Artist>/
+    <Album>/
+      <Song>/                      ← song folder; its path is the normKey
+        drums.flac
+        guitar.flac
+        bass.flac
+        vocals.flac
+        piano.flac
+        …
+```
+
+- **Artist / Album / Title** for the stem set come from the folder path (`Artist` / `Album` / song-folder name), not from inventing a parallel Artists browser of stem files.
+- Stem identity = filename (extension stripped), e.g. `drums.flac` → raw name `drums` → registry → canonical **Drums**. Trailing parenthetical still works for legacy packs: `04 Bat Country (Bass).flac` → `Bass`.
+- Per-song stem counts MAY vary; never assume a fixed set. Sparse stems (one short blip in a long file) are valid.
+
+**Legacy stems layout (still MUST match):** suffix-labeled mirrors of the main tree, e.g. `Artist (Stems)/Album (Stems)/04 Song (Stems)/04 Song (Bass).flac` — same normKey algorithm, stem name from trailing parenthetical.
+
+**Worked example — preferred layout (MUST pass as a test):**
+
+```
+Main:  MainRoot/Big Star/#1 Record/In The Street.flac
+       → normKey: big star/#1 record/in the street
+Stems: StemsRoot/Big Star/#1 Record/In The Street/
+       → directory normKey identical → stem set
+       Files: drums.flac, guitar.flac, piano.flac, vocals.flac, …
+```
+
+**Worked example — legacy labeled layout (MUST pass verbatim):**
+
+```
+Main:  MainRoot/Avenged Sevenfold/City Of Evil/04 Bat Country.flac
+       → normKey: avenged sevenfold/city of evil/04 bat country
+Inst:  InstRoot/Avenged Sevenfold (Instrumental)/City Of Evil (Instrumental)/04 Bat Country (Instrumental).flac
        → segments each shed " (Instrumental)" → identical normKey → matched
-Stems: Music/Stems/Avenged Sevenfold (Stems)/City Of Evil (Stems)/04 Bat Country (Stems)/
+Stems: StemsRoot/Avenged Sevenfold (Stems)/City Of Evil (Stems)/04 Bat Country (Stems)/
        → directory sheds " (Stems)" per segment → identical normKey → stem set
        Files: 04 Bat Country (Bass|Drums|Guitar|Other|Piano|Vocals).flac → six named stems
 ```
 
-Note the suffix appears at **every** segment level and stems live in a per-song subdirectory — both are first-class, not edge cases.
-
 **Non-matches:** orphans go to Library Health, never into the library. Variants and stems are invisible to browse, search, shuffle, playlists, and stats-as-songs; they exist only through their canonical song.
+
+**Stem silence audit (library hygiene, not playback silence-skip).** Many multi-track stem exports are full-song duration with long silent head/tail (or a single mid-file blip). TrackForge MAY scan stem audio under STEMS roots, estimate reclaimable bytes if lead/trail silence were trimmed, and prompt the user with a sensitivity control (threshold dB + max-trim/end). Results are **permanently logged inside the stems tree itself** at:
+
+- `.trackforge/stem-silence.json` (machine-readable source of truth), and optionally
+- `.trackforge/stem-silence.md` (human summary)
+
+under each STEMS root. The log is portable with the library; re-scans update entries in place. Actual destructive re-encode/trim of stem files is user-confirmed and out of band from the audit log.
 
 ---
 

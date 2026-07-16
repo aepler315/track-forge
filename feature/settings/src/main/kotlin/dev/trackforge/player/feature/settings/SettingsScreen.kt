@@ -88,10 +88,12 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
         SectionScreen(
             section = openSection,
             rows = uiState.sectionRows,
+            actionMessage = uiState.actionMessage,
             onBack = viewModel::closeSection,
             onSetValue = viewModel::setValue,
             onAction = viewModel::onAction,
             onOpenEditor = viewModel::openEditor,
+            onClearActionMessage = viewModel::clearActionMessage,
         )
         return
     }
@@ -159,10 +161,12 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
 private fun SectionScreen(
     section: SettingsSection,
     rows: List<SettingRowState>,
+    actionMessage: String?,
     onBack: () -> Unit,
     onSetValue: (String, String) -> Unit,
     onAction: (String) -> Unit,
     onOpenEditor: (String) -> Unit,
+    onClearActionMessage: () -> Unit,
 ) {
     Scaffold(
         topBar = {
@@ -177,6 +181,18 @@ private fun SectionScreen(
         },
     ) { padding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (actionMessage != null) {
+                item {
+                    Text(
+                        text = actionMessage,
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .clickable { onClearActionMessage() },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
             items(rows, key = { it.definition.key }) { row ->
                 SettingControl(
                     definition = row.definition,

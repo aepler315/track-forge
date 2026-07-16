@@ -14,6 +14,9 @@ interface StemSetDao {
     @Query("SELECT * FROM stem_sets WHERE songId = :songId LIMIT 1")
     fun observeBySong(songId: Long): Flow<StemSet?>
 
+    @Query("SELECT * FROM stem_sets")
+    suspend fun getAll(): List<StemSet>
+
     @Upsert
     suspend fun upsert(stemSet: StemSet): Long
 

@@ -119,4 +119,25 @@ class VariantMatchingTest {
         )
         assertThat(main).isNotEqualTo(unrelated)
     }
+
+    @Test
+    fun `preferred stems layout Artist Album Song folder matches main file`() {
+        // StemsRoot name is not in relPath — only Artist/Album/Song.
+        val mainKey = VariantMatching.normalizeRelPath(
+            "Big Star/#1 Record/In The Street.flac",
+        )
+        val stemsDirKey = VariantMatching.normalizeRelPath(
+            relPath = "Big Star/#1 Record/In The Street",
+            stripLastSegmentExtension = false,
+        )
+        assertThat(mainKey).isEqualTo("big star/#1 record/in the street")
+        assertThat(stemsDirKey).isEqualTo(mainKey)
+    }
+
+    @Test
+    fun `bare stem filenames resolve to themselves when no parenthetical`() {
+        assertThat(VariantMatching.resolveStemRawName("drums")).isEqualTo("drums")
+        assertThat(VariantMatching.resolveStemRawName("piano")).isEqualTo("piano")
+        assertThat(VariantMatching.resolveStemRawName("04 Bat Country (Bass)")).isEqualTo("Bass")
+    }
 }

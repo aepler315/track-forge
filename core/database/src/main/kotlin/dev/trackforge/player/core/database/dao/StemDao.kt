@@ -11,6 +11,12 @@ interface StemDao {
     @Query("SELECT * FROM stems WHERE stemSetId = :stemSetId ORDER BY fileOrder")
     fun observeByStemSet(stemSetId: Long): Flow<List<Stem>>
 
+    @Query("SELECT * FROM stems WHERE stemSetId = :stemSetId ORDER BY fileOrder")
+    suspend fun getByStemSet(stemSetId: Long): List<Stem>
+
+    @Query("SELECT * FROM stems")
+    suspend fun getAll(): List<Stem>
+
     @Upsert
     suspend fun upsertAll(stems: List<Stem>): List<Long>
 

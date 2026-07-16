@@ -476,7 +476,8 @@ class FolderScanner @Inject constructor(
 
             val stems = stemFiles.mapIndexed { index, file ->
                 val fileStem = file.relPath.substringAfterLast('/').substringBeforeLast('.')
-                val rawName = VariantMatching.extractStemName(fileStem) ?: fileStem
+                // Preferred: drums.flac → "drums"; legacy: "… (Bass)" → "Bass".
+                val rawName = VariantMatching.resolveStemRawName(fileStem)
                 val tags = tagExtractor.extract(file.docUri)
                 Stem(
                     stemSetId = stemSetId,

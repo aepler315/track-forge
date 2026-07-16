@@ -106,6 +106,28 @@ object SettingsRegistry {
                 keywords = listOf("compilation", "various", "artists"),
             )
             editor("library.health", "Library Health", summary = "Orphans, duplicates, missing files, broken cues", keywords = listOf("health", "orphan", "duplicate", "missing"))
+            slider(
+                key = "library.stemSilenceThresholdDb",
+                title = "Stem silence audit threshold",
+                default = -50,
+                range = -90..-20,
+                summary = "dB; quieter = more aggressive silence detection for stem space audit",
+                keywords = listOf("stem", "silence", "threshold", "space"),
+            )
+            slider(
+                key = "library.stemSilenceMaxTrimSec",
+                title = "Stem silence audit max trim",
+                default = 60,
+                range = 1..300,
+                summary = "Seconds scanned at each end of a stem file",
+                keywords = listOf("stem", "silence", "trim", "space"),
+            )
+            action(
+                key = "library.stemSilenceScan",
+                title = "Scan stems for reclaimable silence",
+                summary = "Writes .trackforge/stem-silence.json (+ .md) under each Stems root",
+                keywords = listOf("stem", "silence", "scan", "space", "audit"),
+            )
         }
 
         // --- 19.2 Variants & Stems ----------------------------------------------
