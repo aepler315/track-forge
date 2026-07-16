@@ -1,6 +1,7 @@
 package dev.trackforge.player.core.data.scan
 
 import dev.trackforge.player.core.common.CueSheetParser
+import dev.trackforge.player.core.common.StemPackDetector
 import dev.trackforge.player.core.common.VariantMatching
 import dev.trackforge.player.core.database.DefaultStemRegistry
 import dev.trackforge.player.core.database.dao.FolderDao
@@ -127,7 +128,28 @@ class FolderScanner @Inject constructor(
         }
         val settings = loadScanSettings()
 
-        roots.filter { it.type == RootType.MAIN }.forEach { scanMainRoot(it, settings) }
+        val knownStemNames = StemPackDetector.namesFromRegistry(
+            registry.map { it.canonicalName to it.aliases },
+        )
+
+        // Songs only come from MAIN. If a tree was wrongly added as MAIN and retyped to
+        // INSTRUMENTAL/STEMS, hide any song rows that still hang off that root.
+        roots.filter { it.type != RootType.MAIN }.forEach { root ->
+            val stray = songDao.getByRoot(root.id).filter { !it.missing }
+            if (stray.isNotEmpty()) {
+                Timber.i(
+                    "Hiding %d non-canonical songs under %s root %d",
+                    stray.size,
+                    root.type,
+                    root.id,
+                )
+                songDao.markMissing(stray.map { it.id })
+            }
+        }
+
+        roots.filter { it.type == RootType.MAIN }.forEach {
+            scanMainRoot(it, settings, knownStemNames)
+        }
         roots.filter { it.type == RootType.INSTRUMENTAL }.forEach { scanInstrumentalRoot(it, settings) }
         roots.filter { it.type == RootType.STEMS }.forEach { scanStemsRoot(it, registry, settings) }
     }
@@ -144,7 +166,11 @@ class FolderScanner @Inject constructor(
         hideCueSource = settingsRepository.hideCueSource.first(),
     )
 
-    private suspend fun scanMainRoot(root: Root, settings: ScanSettings) {
+    private suspend fun scanMainRoot(
+        root: Root,
+        settings: ScanSettings,
+        knownStemNames: Set<String>,
+    ) {
         val nodes = fileTreeSource.walk(root.treeUri)
         val persistedDocUris = mutableSetOf<String>()
         // Seeded from every existing folder (not just this root's) so effectiveDisabledTagFields can
@@ -162,9 +188,23 @@ class FolderScanner @Inject constructor(
             emptyList()
         }
 
+        // Stem-pack dirs under a MAIN tree (Artist/Album/Song/drums.flac) must never become songs.
+        val stemPackDirs = detectStemPackDirs(nodes, knownStemNames)
+        if (stemPackDirs.isNotEmpty()) {
+            Timber.i(
+                "Skipping %d stem-pack folders under MAIN root %d (not library songs)",
+                stemPackDirs.size,
+                root.id,
+            )
+        }
+
         val audioFiles = nodes
             .filter { !it.isDirectory && isAudioFile(it.relPath) }
             .filterNot { file -> excludedDirs.any { dir -> file.relPath.startsWith("$dir/") } }
+            .filterNot { file ->
+                val parent = file.relPath.substringBeforeLast('/', missingDelimiterValue = "")
+                parent in stemPackDirs
+            }
             .filterNot { file ->
                 val name = file.relPath.substringAfterLast('/')
                 settings.ignorePatterns.any { pattern -> globMatches(pattern, name) }
@@ -497,6 +537,23 @@ class FolderScanner @Inject constructor(
         registry.firstOrNull { entry ->
             entry.canonicalName.equals(name, ignoreCase = true) || entry.aliases.any { it.equals(name, ignoreCase = true) }
         }?.canonicalName
+
+    /**
+     * Parent-directory paths (relPath) that look like stem packs — audio files inside are
+     * not canonical songs when discovered under a MAIN root.
+     */
+    private fun detectStemPackDirs(
+        nodes: List<TreeNode>,
+        knownStemNames: Set<String>,
+    ): Set<String> {
+        val byParent = nodes
+            .filter { !it.isDirectory && isAudioFile(it.relPath) }
+            .groupBy { it.relPath.substringBeforeLast('/', missingDelimiterValue = "") }
+        return byParent.filter { (_, files) ->
+            val stems = files.map { it.relPath.substringAfterLast('/').substringBeforeLast('.') }
+            StemPackDetector.isStemPackDirectory(stems, knownStemNames)
+        }.keys.toSet()
+    }
 
     private suspend fun getOrCreateFolder(rootId: Long, relPath: String, folderCache: MutableMap<Long, Folder>): Folder {
         folderDao.findByRelPath(rootId, relPath)?.let {

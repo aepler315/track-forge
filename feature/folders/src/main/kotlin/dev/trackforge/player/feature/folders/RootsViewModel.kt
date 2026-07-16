@@ -22,13 +22,30 @@ class RootsViewModel @Inject constructor(
     val roots: StateFlow<List<Root>> = libraryRepository.observeRoots()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    /** [treeUri] must already have a persistable permission grant taken by the caller. */
-    fun addMainRoot(treeUri: String) {
+    /**
+     * [treeUri] must already have a persistable permission grant taken by the caller.
+     * Type must be MAIN / INSTRUMENTAL / STEMS — stems registered as MAIN flood Songs.
+     */
+    fun addRoot(treeUri: String, type: RootType) {
         viewModelScope.launch {
             libraryRepository.addRoot(
-                Root(type = RootType.MAIN, treeUri = treeUri, sortOrder = roots.value.size),
+                Root(type = type, treeUri = treeUri, sortOrder = roots.value.size),
             )
             scanScheduler.scanNow()
         }
+    }
+
+    /** Re-type an existing root (e.g. fix a Stems tree that was added as MAIN). */
+    fun setRootType(rootId: Long, type: RootType) {
+        viewModelScope.launch {
+            val current = roots.value.firstOrNull { it.id == rootId } ?: return@launch
+            if (current.type == type) return@launch
+            libraryRepository.addRoot(current.copy(type = type))
+            scanScheduler.scanNow()
+        }
+    }
+
+    fun rescan() {
+        scanScheduler.scanNow()
     }
 }
