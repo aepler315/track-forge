@@ -1,6 +1,7 @@
 package dev.trackforge.player.core.data.output
 
 import dev.trackforge.player.core.common.ReplayGain
+import dev.trackforge.player.core.data.eq.EqPresetStore
 import dev.trackforge.player.core.model.OutputProfile
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.settings.SettingsRepository
@@ -16,6 +17,7 @@ import javax.inject.Singleton
 @Singleton
 class PlaybackDspBuilder @Inject constructor(
     private val settings: SettingsRepository,
+    private val eqPresets: EqPresetStore,
 ) {
     suspend fun build(song: Song?, profile: OutputProfile?): DspConfig {
         val mode = ReplayGain.parseMode(settings.observeValue("audio.replayGainMode").first())
@@ -48,6 +50,15 @@ class PlaybackDspBuilder @Inject constructor(
             else -> 0
         }
         val limiterDefault = settings.observeValue("audio.limiter").first().toBooleanStrictOrNull() ?: true
+        val globalEqOn = settings.observeValue("eq.enabled").first().toBooleanStrictOrNull() ?: false
+        val boundPreset = profile?.eqPresetId?.takeIf { it.isNotBlank() }?.let { eqPresets.getById(it) }
+        // Profile binding forces that EQ on for the route; otherwise honor global toggle + working bands.
+        val eqOn = boundPreset != null || globalEqOn
+        val eqSource = when {
+            boundPreset != null -> boundPreset
+            globalEqOn -> eqPresets.getWorking()
+            else -> null
+        }
         return DspConfig(
             trimDb = 0f,
             rgGainDb = rg.gainDb,
@@ -55,9 +66,9 @@ class PlaybackDspBuilder @Inject constructor(
             rgPreampDb = basePreamp + profileOffset,
             clipProtection = settings.observeValue("audio.clipProtection").first()
                 .toBooleanStrictOrNull() ?: true,
-            eqEnabled = settings.observeValue("eq.enabled").first().toBooleanStrictOrNull() ?: false,
-            eqPreampDb = 0f,
-            eqBands = emptyList(),
+            eqEnabled = eqOn && eqSource != null,
+            eqPreampDb = eqSource?.preampDb ?: 0f,
+            eqBands = eqSource?.let { EqPresetStore.toEngineBands(it.bands) }.orEmpty(),
             limiterOn = profile?.limiterOn ?: limiterDefault,
             limiterCeilingDb = settings.observeValue("audio.limiterCeilingDb").first()
                 .toFloatOrNull() ?: -0.5f,
@@ -76,7 +87,7 @@ class PlaybackDspBuilder @Inject constructor(
         profile?.sampleRateOverride?.takeIf { it > 0 }?.let { return it }
         val raw = settings.observeValue("audio.sampleRate").first()
         return when (raw) {
-            "match_source", "", null -> null
+            "match_source", "" -> null
             else -> raw.toIntOrNull()?.takeIf { it > 0 }
         }
     }

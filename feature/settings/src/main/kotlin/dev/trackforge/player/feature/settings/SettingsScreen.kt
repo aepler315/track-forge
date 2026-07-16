@@ -70,6 +70,14 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
             OutputProfilesScreen(onBack = viewModel::closeEditor)
             return
         }
+        "eq.presets" -> {
+            EqPresetsScreen(onBack = viewModel::closeEditor)
+            return
+        }
+        "eq.bandEditor" -> {
+            EqBandEditorScreen(onBack = viewModel::closeEditor)
+            return
+        }
     }
 
     if (openSection != null) {
@@ -477,4 +485,8 @@ private fun encodeJsonStringList(items: List<String>): String =
     Json.encodeToString(ListSerializer(String.serializer()), items)
 
 /** Registry keys that have a dedicated Compose editor screen. */
-private val WIRED_EDITORS = setOf("audio.outputProfiles")
+private val WIRED_EDITORS = setOf(
+    "audio.outputProfiles",
+    "eq.presets",
+    "eq.bandEditor",
+)

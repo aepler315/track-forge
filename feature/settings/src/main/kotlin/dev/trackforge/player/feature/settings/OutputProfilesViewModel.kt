@@ -3,7 +3,9 @@ package dev.trackforge.player.feature.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.trackforge.player.core.data.eq.EqPresetStore
 import dev.trackforge.player.core.data.output.OutputProfileStore
+import dev.trackforge.player.core.model.EqPreset
 import dev.trackforge.player.core.model.OutputProfile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -20,11 +22,13 @@ data class OutputProfilesUiState(
     val draft: OutputProfile? = null,
     val showAddBluetooth: Boolean = false,
     val error: String? = null,
+    val eqPresets: List<EqPreset> = emptyList(),
 )
 
 @HiltViewModel
 class OutputProfilesViewModel @Inject constructor(
     private val store: OutputProfileStore,
+    private val eqPresets: EqPresetStore,
 ) : ViewModel() {
 
     private val editingKey = MutableStateFlow<String?>(null)
@@ -46,6 +50,8 @@ class OutputProfilesViewModel @Inject constructor(
             showAddBluetooth = addBt,
             error = err,
         )
+    }.combine(eqPresets.observeLibrary()) { state, library ->
+        state.copy(eqPresets = library)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OutputProfilesUiState())
 
     fun openProfile(deviceKey: String) {

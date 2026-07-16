@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import dev.trackforge.player.core.model.EqPreset
 import dev.trackforge.player.core.model.OutputProfile
 import kotlin.math.roundToInt
 
@@ -66,6 +67,7 @@ fun OutputProfilesScreen(
         ProfileEditorScreen(
             profile = draft,
             isBuiltIn = isBuiltInKey(draft.deviceKey),
+            eqPresets = uiState.eqPresets,
             onBack = viewModel::closeEditor,
             onChange = viewModel::updateDraft,
             onSave = viewModel::saveDraft,
@@ -140,6 +142,7 @@ fun OutputProfilesScreen(
 private fun ProfileEditorScreen(
     profile: OutputProfile,
     isBuiltIn: Boolean,
+    eqPresets: List<EqPreset>,
     onBack: () -> Unit,
     onChange: ((OutputProfile) -> OutputProfile) -> Unit,
     onSave: () -> Unit,
@@ -263,16 +266,10 @@ private fun ProfileEditorScreen(
                 onChange = { rate -> onChange { it.copy(sampleRateOverride = rate) } },
             )
 
-            // --- Preset ids (bind later when EQ/reverb libraries exist) ---
-            OutlinedTextField(
-                value = profile.eqPresetId.orEmpty(),
-                onValueChange = { id ->
-                    onChange { it.copy(eqPresetId = id.ifBlank { null }) }
-                },
-                label = { Text("EQ preset id (optional)") },
-                supportingText = { Text("Binds when EQ presets land; leave blank for none") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
+            EqPresetDropdown(
+                selectedId = profile.eqPresetId,
+                presets = eqPresets,
+                onChange = { id -> onChange { it.copy(eqPresetId = id) } },
             )
             OutlinedTextField(
                 value = profile.reverbPresetId.orEmpty(),
@@ -395,6 +392,66 @@ private fun SampleRateDropdown(
                         text = { Text(text) },
                         onClick = {
                             onChange(rate)
+                            expanded = false
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EqPresetDropdown(
+    selectedId: String?,
+    presets: List<EqPreset>,
+    onChange: (String?) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val label = when {
+        selectedId.isNullOrBlank() -> "None (use global / working EQ)"
+        else -> presets.firstOrNull { it.id.equals(selectedId, true) }?.name
+            ?: presets.firstOrNull { it.name.equals(selectedId, true) }?.name
+            ?: selectedId
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text("EQ preset", style = MaterialTheme.typography.bodyLarge)
+        Text(
+            "Bound preset applies on this route even if global EQ is off",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ExposedDropdownMenuBox(
+            expanded = expanded,
+            onExpandedChange = { expanded = it },
+        ) {
+            OutlinedTextField(
+                value = label,
+                onValueChange = {},
+                readOnly = true,
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                modifier = Modifier
+                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+            )
+            ExposedDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text("None (use global / working EQ)") },
+                    onClick = {
+                        onChange(null)
+                        expanded = false
+                    },
+                )
+                presets.forEach { p ->
+                    DropdownMenuItem(
+                        text = { Text(p.name) },
+                        onClick = {
+                            onChange(p.id)
                             expanded = false
                         },
                     )
