@@ -1,0 +1,26 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Keep CMake/NDK build dirs out of VCS but track third-party source.
+/app/build/
+/core/*/build/
+/engine/*/build/
+/feature/*/build/
+/build-ohl/
+# Kotlin compiler session files
+.kotlin/
+
+# Local gradle log dumps
+gradle-*.txt
+

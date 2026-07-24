@@ -15,6 +15,7 @@ import dev.trackforge.player.core.database.dao.PracticeMarkerDao
 import dev.trackforge.player.core.database.dao.PracticeStateDao
 import dev.trackforge.player.core.database.dao.QueueDao
 import dev.trackforge.player.core.database.dao.RootDao
+import dev.trackforge.player.core.database.dao.SavedMixDao
 import dev.trackforge.player.core.database.dao.SearchDao
 import dev.trackforge.player.core.database.dao.SettingsDao
 import dev.trackforge.player.core.database.dao.SongDao
@@ -34,6 +35,7 @@ import dev.trackforge.player.core.model.PracticeMarker
 import dev.trackforge.player.core.model.PracticeState
 import dev.trackforge.player.core.model.QueueItem
 import dev.trackforge.player.core.model.Root
+import dev.trackforge.player.core.model.SavedMix
 import dev.trackforge.player.core.model.SettingEntry
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.model.Stem
@@ -62,6 +64,7 @@ import dev.trackforge.player.core.model.Variant
         PracticeLoop::class,
         PracticeMarker::class,
         PracticeState::class,
+        SavedMix::class,
     ],
     version = 3,
     // No exported schema history yet — first-cut M1 schema, not shipped. Turn on once migrations matter.
@@ -88,4 +91,5 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun practiceLoopDao(): PracticeLoopDao
     abstract fun practiceMarkerDao(): PracticeMarkerDao
     abstract fun practiceStateDao(): PracticeStateDao
+    abstract fun savedMixDao(): SavedMixDao
 }

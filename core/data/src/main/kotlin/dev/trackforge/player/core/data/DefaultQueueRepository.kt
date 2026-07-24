@@ -77,6 +77,10 @@ class DefaultQueueRepository @Inject constructor(
         updateState { it.copy(repeatMode = mode) }
     }
 
+    override suspend fun setVariantMode(mode: dev.trackforge.player.core.model.VariantMode) {
+        updateState { it.copy(variantMode = mode) }
+    }
+
     override suspend fun setCurrentItem(queueItemId: Long?, positionMs: Long) {
         updateState { it.copy(currentQueueItemId = queueItemId, positionMs = positionMs) }
     }

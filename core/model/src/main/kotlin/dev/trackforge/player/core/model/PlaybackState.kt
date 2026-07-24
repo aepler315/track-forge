@@ -31,6 +31,7 @@ data class PlaybackState(
     val positionMs: Long = 0,
     val shuffleMode: ShuffleMode = ShuffleMode.OFF,
     val repeatMode: RepeatMode = RepeatMode.OFF,
+    val variantMode: VariantMode = VariantMode.MAIN,
 ) {
     companion object {
         const val SINGLETON_ID = 0

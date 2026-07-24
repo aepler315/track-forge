@@ -35,5 +35,6 @@ interface QueueRepository {
 
     suspend fun setShuffleMode(mode: ShuffleMode)
     suspend fun setRepeatMode(mode: RepeatMode)
+    suspend fun setVariantMode(mode: dev.trackforge.player.core.model.VariantMode)
     suspend fun setCurrentItem(queueItemId: Long?, positionMs: Long)
 }

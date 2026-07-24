@@ -21,6 +21,7 @@ import dev.trackforge.player.core.database.dao.PracticeMarkerDao
 import dev.trackforge.player.core.database.dao.PracticeStateDao
 import dev.trackforge.player.core.database.dao.QueueDao
 import dev.trackforge.player.core.database.dao.RootDao
+import dev.trackforge.player.core.database.dao.SavedMixDao
 import dev.trackforge.player.core.database.dao.SearchDao
 import dev.trackforge.player.core.database.dao.SettingsDao
 import dev.trackforge.player.core.database.dao.SongDao
@@ -115,4 +116,7 @@ object DatabaseModule {
 
     @Provides
     fun providePracticeStateDao(database: AppDatabase): PracticeStateDao = database.practiceStateDao()
+
+    @Provides
+    fun provideSavedMixDao(database: AppDatabase): SavedMixDao = database.savedMixDao()
 }

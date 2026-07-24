@@ -4,6 +4,7 @@ import dev.trackforge.player.core.common.PlayWindow
 import dev.trackforge.player.core.common.PlayWindowResolver
 import dev.trackforge.player.core.common.SilenceMeasure
 import dev.trackforge.player.core.common.TransitionPolicy
+import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.PracticeRepository
 import dev.trackforge.player.core.data.QueueEntry
 import dev.trackforge.player.core.data.QueueRepository
@@ -13,6 +14,7 @@ import dev.trackforge.player.core.data.output.PlaybackDspBuilder
 import dev.trackforge.player.core.model.PlaybackState
 import dev.trackforge.player.core.model.RepeatMode
 import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.model.VariantType
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -43,6 +46,7 @@ import kotlin.math.max
 @Singleton
 class PlaybackController @Inject constructor(
     private val queueRepository: QueueRepository,
+    private val libraryRepository: LibraryRepository,
     private val audioEngine: AudioEngine,
     private val settings: SettingsRepository,
     private val dspBuilder: PlaybackDspBuilder,
@@ -313,6 +317,18 @@ class PlaybackController @Inject constructor(
         }
     }
 
+    fun setVariantMode(mode: dev.trackforge.player.core.model.VariantMode) {
+        scope.launch {
+            queueRepository.setVariantMode(mode)
+            // Re-prepare the current song with the new variant URI at the same position.
+            val current = session.value.currentEntry ?: return@launch
+            prepareEntry(current, session.value.positionMs)
+            if (playWhenReady.value) {
+                audioEngine.play()
+            }
+        }
+    }
+
     private suspend fun reapplyDspIfCurrent(songId: Long) {
         val song = session.value.currentEntry?.song ?: return
         if (song.id != songId) return
@@ -429,6 +445,8 @@ class PlaybackController @Inject constructor(
         }
         if (next.song.missing || next.song.docUri == current.song.docUri) return
 
+        val variantUri = resolveVariantUri(next.song, state.variantMode)
+
         val policy = loadTransitionSettings()
         val xf = TransitionPolicy.crossfadeMs(
             kind = TransitionPolicy.Kind.NaturalEnd,
@@ -443,13 +461,13 @@ class PlaybackController @Inject constructor(
         if (!policy.gapless && xf <= 0L) return
 
         val lead = TransitionPolicy.prepareLeadMs(xf)
-        if (remaining <= lead && prefetchedNextUri != next.song.docUri) {
-            prefetchedNextUri = next.song.docUri
+        if (remaining <= lead && prefetchedNextUri != variantUri) {
+            prefetchedNextUri = variantUri
             try {
-                val resolved = resolvePlayWindow(next.song, displayStartMs = 0L)
+                val resolved = resolvePlayWindow(next.song, displayStartMs = 0L, overrideUri = variantUri)
                 nextWindow = resolved.window
                 audioEngine.prepareNext(
-                    next.song.docUri,
+                    variantUri,
                     resolved.window.endMs,
                     resolved.absoluteStartMs,
                 )
@@ -464,12 +482,12 @@ class PlaybackController @Inject constructor(
         if (xf > 0L &&
             remaining <= xf &&
             eng.hasNextPrepared &&
-            eng.nextUri == next.song.docUri &&
+            eng.nextUri == variantUri &&
             !eng.transitionComplete
         ) {
             applyDspForSong(next.song)
             audioEngine.beginTransition(xf)
-            suppressPrepareForUri = next.song.docUri
+            suppressPrepareForUri = variantUri
             queueRepository.setCurrentItem(next.queueItem.id, positionMs = 0L)
         }
     }
@@ -479,7 +497,11 @@ class PlaybackController @Inject constructor(
         if (!eng.transitionComplete) return
         val uri = eng.preparedUri ?: return
         val entries = queueRepository.observeQueueWithSongs().first()
-        val entry = entries.firstOrNull { it.song.docUri == uri } ?: return
+        // Match by docUri (which might be the variant URI)
+        val entry = entries.firstOrNull { 
+            val state = queueRepository.observePlaybackState().first()
+            resolveVariantUri(it.song, state.variantMode) == uri 
+        } ?: return
         suppressPrepareForUri = uri
         nextWindow?.let {
             activeWindow = it
@@ -501,9 +523,13 @@ class PlaybackController @Inject constructor(
             Timber.w("Skipping missing song id=%s uri=%s", song.id, song.docUri)
             return
         }
-        val resolved = resolvePlayWindow(song, displayStartMs)
+        
+        val mode = queueRepository.observePlaybackState().first().variantMode
+        val variantUri = resolveVariantUri(song, mode)
+
+        val resolved = resolvePlayWindow(song, displayStartMs, overrideUri = variantUri)
         // Already playing this URI after gapless promote.
-        if (audioEngine.state.value.preparedUri == song.docUri &&
+        if (audioEngine.state.value.preparedUri == variantUri &&
             abs(audioEngine.state.value.positionMs - resolved.absoluteStartMs) <= 500
         ) {
             activeWindow = resolved.window
@@ -515,17 +541,32 @@ class PlaybackController @Inject constructor(
         applyDspForSong(song)
         activeWindow = resolved.window
         // Engine duration = absolute EOS; start = absolute seek (cue + silence + resume).
-        audioEngine.prepare(song.docUri, resolved.window.endMs, resolved.absoluteStartMs)
+        audioEngine.prepare(variantUri, resolved.window.endMs, resolved.absoluteStartMs)
         Timber.d(
             "Prepared window uri=%s absStart=%d absEnd=%d displayDur=%d",
-            song.docUri,
+            variantUri,
             resolved.absoluteStartMs,
             resolved.window.endMs,
             resolved.window.displayDurationMs,
         )
     }
 
-    private suspend fun resolvePlayWindow(song: Song, displayStartMs: Long): PlayWindowResolver.Result {
+    private suspend fun resolveVariantUri(song: Song, mode: dev.trackforge.player.core.model.VariantMode): String {
+        return when (mode) {
+            dev.trackforge.player.core.model.VariantMode.MAIN -> song.docUri
+            dev.trackforge.player.core.model.VariantMode.INST -> {
+                libraryRepository.observeVariants(song.id).first()
+                    .firstOrNull { it.type == VariantType.INSTRUMENTAL }?.docUri ?: song.docUri
+            }
+            dev.trackforge.player.core.model.VariantMode.STEMS -> song.docUri // Fallback for now
+        }
+    }
+
+    private suspend fun resolvePlayWindow(
+        song: Song, 
+        displayStartMs: Long,
+        overrideUri: String? = null
+    ): PlayWindowResolver.Result {
         val silenceOn = settings.observeValue("playback.silenceSkip").first()
             .toBooleanStrictOrNull() ?: false
         val thresholdDb = settings.observeValue("playback.silenceThresholdDb").first()
@@ -542,9 +583,10 @@ class PlaybackController @Inject constructor(
         }
         val fileDuration = max(regionEnd, song.durationMs)
 
+        val uriForSilence = (overrideUri ?: song.docUri).substringBefore('#')
         val measured: SilenceMeasure? = if (silenceOn && maxTrimMs > 0) {
             silenceScanner.measure(
-                uri = song.docUri.substringBefore('#'),
+                uri = uriForSilence,
                 regionStartMs = regionStart,
                 regionEndMs = regionEnd,
                 thresholdDb = thresholdDb,

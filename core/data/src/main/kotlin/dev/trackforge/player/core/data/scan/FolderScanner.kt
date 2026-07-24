@@ -224,6 +224,7 @@ class FolderScanner @Inject constructor(
             val existing = songDao.findByDocUri(node.docUri)
             val normKey = VariantMatching.normalizeRelPath(
                 node.relPath,
+                suffixes = settings.instrumentalSuffixes + settings.stemsSuffixes,
                 stripLeadingTrackNumber = settings.lenientLeadingTrackNumbers,
             )
 
@@ -232,6 +233,26 @@ class FolderScanner @Inject constructor(
             // for Library Health instead of becoming a second ambiguous song.
             val collision = songDao.findByNormKey(normKey)
             if (collision != null && collision.id != existing?.id) {
+                // If it's in a MAIN root and looks like an instrumental, try to add it as a variant
+                // instead of just flagging it as a duplicate.
+                if (node.relPath.lowercase().contains("instrumental")) {
+                     val tags = tagExtractor.extract(node.docUri)
+                     variantDao.upsert(
+                        Variant(
+                            songId = collision.id,
+                            type = VariantType.INSTRUMENTAL,
+                            docUri = node.docUri,
+                            codec = tags?.codec,
+                            sampleRate = tags?.sampleRate,
+                            durationMs = tags?.durationMs,
+                            status = VariantStatus.OK,
+                        )
+                    )
+                    // Clear any stale duplicate flag since we handled it as a variant.
+                    libraryHealthDao.deleteByTypeAndDocUri(HealthIssueType.DUPLICATE_MAIN, node.docUri)
+                    continue
+                }
+
                 libraryHealthDao.insertIfAbsent(
                     LibraryHealthIssue(
                         type = HealthIssueType.DUPLICATE_MAIN,
