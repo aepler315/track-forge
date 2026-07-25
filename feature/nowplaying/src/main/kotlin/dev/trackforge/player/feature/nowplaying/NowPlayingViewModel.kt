@@ -9,8 +9,6 @@ import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.playback.PlaybackSession
 import dev.trackforge.player.core.model.PracticeLoop
 import dev.trackforge.player.core.model.PracticeMarker
-import dev.trackforge.player.core.model.PracticeLoop
-import dev.trackforge.player.core.model.PracticeMarker
 import dev.trackforge.player.core.model.PracticeState
 import dev.trackforge.player.core.model.SavedMix
 import dev.trackforge.player.core.model.Song
@@ -84,38 +82,51 @@ class NowPlayingViewModel @Inject constructor(
                     practiceState = null
                 ))
             } else {
-                combine(
+                // Combine multi-flow into structured sub-states to bypass the 5-flow limit of named combine
+                val libraryFlow = combine(
                     libraryRepository.observeVariants(song.id),
                     libraryRepository.observeStemSet(song.id),
+                    libraryRepository.observeStemRegistry(),
                     libraryRepository.observeSavedMix(song.id),
-                    sessionMixTweaks,
-                    practiceRepository.observeLoops(song.id),
-                    practiceRepository.observeMarkers(song.id),
-                    practiceRepository.observeState(song.id),
-                ) { variants, stemSet, savedMix, tweaks, loops, markers, practiceState ->
+                ) { variants, stemSet, registry, savedMix ->
                     val stems = if (stemSet != null) libraryRepository.observeStems(stemSet.id).first() else emptyList()
-                    val registry = libraryRepository.observeStemRegistry().first()
-                    
-                    // Precedence (§10): Global Profile (TODO) < Saved Mix < Session Tweaks
-                    val baseMix = savedMix?.let { 
+                    val baseMix = savedMix?.let {
                         try {
                             Json.decodeFromString<Map<String, StemMixRule>>(it.mix)
-                        } catch (e: Exception) {
+                        } catch (_: Exception) {
                             emptyMap()
                         }
                     } ?: emptyMap()
                     
-                    session.toUiState(
-                        variantMode = session.playbackState.variantMode,
+                    LibrarySubState(
                         hasInstrumental = variants.any { it.type == VariantType.INSTRUMENTAL },
-                        hasStems = stemSet != null,
                         stemSet = stemSet,
                         stems = stems,
                         stemRegistry = registry,
-                        currentMix = baseMix + tweaks,
-                        loops = loops,
-                        markers = markers,
-                        practiceState = practiceState
+                        baseMix = baseMix
+                    )
+                }
+
+                val practiceFlow = combine(
+                    practiceRepository.observeLoops(song.id),
+                    practiceRepository.observeMarkers(song.id),
+                    practiceRepository.observeState(song.id)
+                ) { loops, markers, state ->
+                    PracticeSubState(loops, markers, state)
+                }
+
+                combine(libraryFlow, practiceFlow, sessionMixTweaks) { lib, practice, tweaks ->
+                    session.toUiState(
+                        variantMode = session.playbackState.variantMode,
+                        hasInstrumental = lib.hasInstrumental,
+                        hasStems = lib.stemSet != null,
+                        stemSet = lib.stemSet,
+                        stems = lib.stems,
+                        stemRegistry = lib.stemRegistry,
+                        currentMix = lib.baseMix + tweaks,
+                        loops = practice.loops,
+                        markers = practice.markers,
+                        practiceState = practice.state
                     )
                 }
             }
@@ -133,7 +144,6 @@ class NowPlayingViewModel @Inject constructor(
 
     fun updateStemMix(stemName: String, rule: StemMixRule) {
         sessionMixTweaks.update { it + (stemName to rule) }
-        // TODO: Push to engine once multi-lane lands
     }
 
     fun saveStemMix(songId: Long) {
@@ -164,7 +174,6 @@ class NowPlayingViewModel @Inject constructor(
     }
 
     fun setSpeed(songId: Long, speedPct: Int) {
-        // Routes through PlaybackController so native stretch is reconfigured live.
         playbackController.setPracticeSpeed(songId, speedPct)
     }
 
@@ -202,5 +211,19 @@ class NowPlayingViewModel @Inject constructor(
         loops = loops,
         markers = markers,
         practiceState = practiceState,
+    )
+
+    private data class LibrarySubState(
+        val hasInstrumental: Boolean,
+        val stemSet: StemSet?,
+        val stems: List<Stem>,
+        val stemRegistry: List<StemRegistryEntry>,
+        val baseMix: Map<String, StemMixRule>
+    )
+
+    private data class PracticeSubState(
+        val loops: List<PracticeLoop>,
+        val markers: List<PracticeMarker>,
+        val state: PracticeState?
     )
 }

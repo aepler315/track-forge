@@ -36,6 +36,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.hilt.android)
+    implementation(libs.coil.compose)
     ksp(libs.hilt.compiler)
     // Processes @HiltViewModel — the Dagger compiler above does not.
     ksp(libs.androidx.hilt.compiler)

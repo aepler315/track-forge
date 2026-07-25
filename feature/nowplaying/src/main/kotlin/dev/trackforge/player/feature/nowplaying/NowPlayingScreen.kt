@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,15 +17,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
@@ -37,7 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -45,6 +45,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -56,26 +57,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import coil.compose.AsyncImage
 import dev.trackforge.player.core.model.PracticeLoop
+import dev.trackforge.player.core.model.Stem
+import dev.trackforge.player.core.model.StemMixRule
+import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.VariantMode
 import java.util.Locale
 import kotlin.math.max
-
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.rememberCoroutineScope
-import dev.trackforge.player.core.model.Stem
-import dev.trackforge.player.core.model.StemMixRule
-import kotlinx.coroutines.launch
-
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Refresh
-import dev.trackforge.player.core.model.StemRegistryEntry
 
 /** Now Playing screen overhaul (§18.4): art, variant pill, transport, and practice suite. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -83,7 +76,6 @@ import dev.trackforge.player.core.model.StemRegistryEntry
 fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
     val uiState by viewModel.uiState.collectAsState()
     val song = uiState.currentSong
-    val sheetState = rememberModalBottomSheetState()
     var showMixer by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -96,7 +88,7 @@ fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
                             text = song?.album ?: "Unknown Album",
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },
@@ -109,9 +101,9 @@ fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
                     IconButton(onClick = { /* TODO: Overflow */ }) {
                         Icon(Icons.Default.MoreVert, contentDescription = "More options")
                     }
-                }
+                },
             )
-        }
+        },
     ) { padding ->
         if (song == null) {
             Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
@@ -119,7 +111,7 @@ fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
                     text = "Nothing playing — tap a song in Songs or Queue to start.",
                     style = MaterialTheme.typography.bodyLarge,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(32.dp)
+                    modifier = Modifier.padding(32.dp),
                 )
             }
             return@Scaffold
@@ -130,7 +122,7 @@ fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
                 .fillMaxSize()
                 .padding(padding)
                 .padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // Art Zone (§18.4)
             Spacer(modifier = Modifier.height(16.dp))
@@ -138,16 +130,23 @@ fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(12.dp),
             ) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.MusicNote,
-                        contentDescription = null,
-                        modifier = Modifier.size(120.dp),
-                        tint = MaterialTheme.colorScheme.primaryContainer
-                    )
-                    // TODO: Coil Image for artSource
+                    if (song.artSource != null) {
+                        AsyncImage(
+                            model = song.artSource,
+                            contentDescription = "Album Art",
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.MusicNote,
+                            contentDescription = null,
+                            modifier = Modifier.size(120.dp),
+                            tint = MaterialTheme.colorScheme.primaryContainer,
+                        )
+                    }
                 }
             }
 
@@ -160,7 +159,7 @@ fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
                 onModeSelected = { mode ->
                     viewModel.setVariantMode(mode)
                     if (mode == VariantMode.STEMS) showMixer = true
-                }
+                },
             )
 
             if (showMixer) {
@@ -168,7 +167,7 @@ fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
                     uiState = uiState,
                     onDismiss = { showMixer = false },
                     onUpdateRule = viewModel::updateStemMix,
-                    onSave = { viewModel.saveStemMix(song.id) }
+                    onSave = { viewModel.saveStemMix(song.id) },
                 )
             }
 
@@ -176,7 +175,7 @@ fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
             Spacer(modifier = Modifier.height(24.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -184,21 +183,21 @@ fun NowPlayingScreen(viewModel: NowPlayingViewModel = hiltViewModel()) {
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = song.artist ?: "Unknown Artist",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.secondary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 IconButton(onClick = { /* TODO: Favorite */ }) {
                     Icon(
                         if (song.favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                         contentDescription = "Favorite",
-                        tint = if (song.favorite) Color.Red else MaterialTheme.colorScheme.onSurface
+                        tint = if (song.favorite) Color.Red else MaterialTheme.colorScheme.onSurface,
                     )
                 }
             }
@@ -228,7 +227,7 @@ fun VariantPill(
     currentMode: VariantMode,
     hasInstrumental: Boolean,
     hasStems: Boolean,
-    onModeSelected: (VariantMode) -> Unit
+    onModeSelected: (VariantMode) -> Unit,
 ) {
     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
         VariantMode.entries.forEachIndexed { index, mode ->
@@ -249,9 +248,9 @@ fun VariantPill(
                             VariantMode.INST -> "Inst"
                             VariantMode.STEMS -> "Stems"
                         },
-                        style = MaterialTheme.typography.labelSmall
+                        style = MaterialTheme.typography.labelSmall,
                     )
-                }
+                },
             )
         }
     }
@@ -263,25 +262,25 @@ private fun StemMixerSheet(
     uiState: NowPlayingUiState,
     onDismiss: () -> Unit,
     onUpdateRule: (String, StemMixRule) -> Unit,
-    onSave: () -> Unit
+    onSave: () -> Unit,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState()
+        sheetState = rememberModalBottomSheetState(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 32.dp, start = 16.dp, end = 16.dp)
+                .padding(bottom = 32.dp, start = 16.dp, end = 16.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Stem Mixer", style = MaterialTheme.typography.titleLarge)
                 Row {
-                    IconButton(onClick = { 
+                    IconButton(onClick = {
                         uiState.stems.forEach { stem ->
                             onUpdateRule(stem.canonicalName ?: stem.rawName, StemMixRule())
                         }
@@ -295,12 +294,12 @@ private fun StemMixerSheet(
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
-            
+
             if (uiState.stems.isEmpty()) {
                 Text(
                     "No stems detected for this song.",
                     style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(16.dp)
+                    modifier = Modifier.padding(16.dp),
                 )
             } else {
                 LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
@@ -308,12 +307,12 @@ private fun StemMixerSheet(
                         val canonical = stem.canonicalName ?: stem.rawName
                         val rule = uiState.currentMix[canonical] ?: StemMixRule()
                         val registryEntry = uiState.stemRegistry.firstOrNull { it.canonicalName == stem.canonicalName }
-                        
+
                         StemRow(
                             stem = stem,
                             rule = rule,
                             registryEntry = registryEntry,
-                            onUpdate = { onUpdateRule(canonical, it) }
+                            onUpdate = { onUpdateRule(canonical, it) },
                         )
                     }
                 }
@@ -327,10 +326,10 @@ private fun StemRow(
     stem: Stem,
     rule: StemMixRule,
     registryEntry: StemRegistryEntry?,
-    onUpdate: (StemMixRule) -> Unit
+    onUpdate: (StemMixRule) -> Unit,
 ) {
     val color = registryEntry?.colorArgb?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
-    
+
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -338,25 +337,25 @@ private fun StemRow(
                     .size(40.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(color.copy(alpha = 0.2f)),
-                contentAlignment = Alignment.Center
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Default.MusicNote, // TODO: Use iconKey from registry
                     contentDescription = null,
-                    tint = color
+                    tint = color,
                 )
             }
             Spacer(modifier = Modifier.width(16.dp))
             Text(
                 text = stem.canonicalName ?: stem.rawName,
                 style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
             )
             IconButton(onClick = { onUpdate(rule.copy(mute = !rule.mute)) }) {
                 Icon(
-                    if (rule.mute) Icons.Default.Close else Icons.Default.Mic, // Placeholder icons
+                    if (rule.mute) Icons.Default.Close else Icons.Default.Mic,
                     contentDescription = "Mute",
-                    tint = if (rule.mute) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    tint = if (rule.mute) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 )
             }
         }
@@ -364,7 +363,7 @@ private fun StemRow(
             value = rule.gainDb,
             onValueChange = { onUpdate(rule.copy(gainDb = it)) },
             valueRange = -24f..6f,
-            modifier = Modifier.padding(start = 56.dp)
+            modifier = Modifier.padding(start = 56.dp),
         )
     }
 }
@@ -373,14 +372,14 @@ private fun StemRow(
 private fun PracticeToolsSection(
     uiState: NowPlayingUiState,
     song: dev.trackforge.player.core.model.Song,
-    viewModel: NowPlayingViewModel
+    viewModel: NowPlayingViewModel,
 ) {
     var showPractice by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Button(
             onClick = { showPractice = !showPractice },
-            modifier = Modifier.align(Alignment.CenterHorizontally)
+            modifier = Modifier.align(Alignment.CenterHorizontally),
         ) {
             Text(if (showPractice) "Hide Practice Tools" else "Show Practice Tools")
         }
@@ -391,13 +390,13 @@ private fun PracticeToolsSection(
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         listOf(50, 75, 90, 100, 110, 125, 150).forEach { speed ->
                             FilterChip(
                                 selected = (uiState.practiceState?.speedPct ?: 100) == speed,
                                 onClick = { viewModel.setSpeed(song.id, speed) },
-                                label = { Text("${speed}%") },
+                                label = { Text("$speed%") },
                             )
                         }
                     }
@@ -406,7 +405,7 @@ private fun PracticeToolsSection(
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         listOf(-5, -2, -1, 0, 1, 2, 5).forEach { semi ->
                             FilterChip(
@@ -505,13 +504,13 @@ private fun TransportSection(
                 onClick = onToggle,
                 modifier = Modifier
                     .size(64.dp)
-                    .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(32.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(32.dp)),
             ) {
                 Icon(
                     if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     contentDescription = if (isPlaying) "Pause" else "Play",
                     modifier = Modifier.size(40.dp),
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
             IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
