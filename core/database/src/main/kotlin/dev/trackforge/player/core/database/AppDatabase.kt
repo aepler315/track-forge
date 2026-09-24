@@ -76,8 +76,10 @@ import dev.trackforge.player.core.model.Variant
         Lyrics::class,
     ],
     version = 9,
-    // No exported schema history yet — first-cut M1 schema, not shipped. Turn on once migrations matter.
-    exportSchema = false,
+    // Schema JSONs land in core/database/schemas/ (room.schemaLocation KSP arg). From now on
+    // every version bump must ship a real Migration before release (M1 still uses destructive
+    // fallback, tracked in DatabaseModule).
+    exportSchema = true,
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {

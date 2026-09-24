@@ -17,6 +17,12 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
+// Room schema history: every version bump writes core/database/schemas/<version>.json for
+// review, so future migrations can be written and tested instead of wiping user data.
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 dependencies {
     implementation(project(":core:model"))
     implementation(libs.room.runtime)
