@@ -208,6 +208,9 @@ class PlaybackService : MediaLibraryService() {
                     if (song != null) playbackController.toggleFavorite(song.id, song.favorite)
                 }
                 NotificationSlot.VARIANT_CYCLE -> playbackController.cycleVariant()
+                else -> return Futures.immediateFuture(
+                    SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED),
+                )
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
