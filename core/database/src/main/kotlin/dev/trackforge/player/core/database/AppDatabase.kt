@@ -75,14 +75,19 @@ import dev.trackforge.player.core.model.Variant
         TagBackup::class,
         Lyrics::class,
     ],
-    version = 9,
-    // Schema JSONs land in core/database/schemas/ (room.schemaLocation KSP arg). From now on
-    // every version bump must ship a real Migration before release (M1 still uses destructive
-    // fallback, tracked in DatabaseModule).
+    version = AppDatabase.VERSION,
+    // Schema JSONs land in core/database/schemas/ (room.schemaLocation KSP arg). Every bump
+    // must ship a real Migration registered in AppMigrations — enforced by AppMigrationsTest;
+    // the production builder has no destructive fallback (DatabaseModule).
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
+    companion object {
+        /** Single source of truth for the schema version (annotation + migration gate test). */
+        const val VERSION = 9
+    }
+
     abstract fun rootDao(): RootDao
     abstract fun folderDao(): FolderDao
     abstract fun songDao(): SongDao

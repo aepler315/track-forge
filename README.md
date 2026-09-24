@@ -43,6 +43,20 @@ Known environment quirk: with an IDE open, Gradle may fail to delete
 `build/generated/res/resValues/debug` (Windows file locks). Close the IDE or
 stop its daemons (`gradlew.bat --stop`) before running tests.
 
+## Database migrations
+
+Schema JSONs are exported to `core/database/schemas/dev.trackforge.player.core.database.AppDatabase/`
+on every version bump (v9 is the first exported schema). The production builder has **no
+destructive fallback** — an unmapped bump crashes at DB open instead of silently wiping
+user data, and `AppMigrationsTest` fails the build when `AppDatabase.VERSION` advances
+without a contiguous migration chain. To bump:
+
+1. Raise `AppDatabase.VERSION` in `core/database/.../AppDatabase.kt`.
+2. Commit the schema JSON KSP generates under `core/database/schemas/`.
+3. Write the `Migration(old, new)` and register it in `AppMigrations.ALL`.
+4. Add a `MigrationTestHelper` test (room-testing + Robolectric, same pattern as the
+   `:core:data` integration tests) and run `gradlew.bat :core:database:testDebugUnitTest`.
+
 ## Third-party / licensing
 
 FFmpeg 7.1.1, soxr 0.1.3, and signalsmith-stretch are vendored under
