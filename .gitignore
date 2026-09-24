@@ -37,3 +37,6 @@ gradle-*.txt
 /.claude/
 /.junie/
 
+# Stale build dirs moved aside to dodge IDE file locks (pending deletion)
+**/build.locked/
+
