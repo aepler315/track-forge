@@ -117,6 +117,9 @@ class PlaybackController @Inject constructor(
     val effectivePractice: StateFlow<PracticeState?> = _effectivePractice.asStateFlow()
     private val _speedTrainer = MutableStateFlow(SpeedTrainerSnapshot())
     val speedTrainer: StateFlow<SpeedTrainerSnapshot> = _speedTrainer.asStateFlow()
+    /** Latest engine transport failure (§3.4) — latched until the next successful prepare. */
+    val engineError: StateFlow<EnginePlaybackError?> =
+        audioEngine.state.map { it.error }.stateIn(scope, SharingStarted.Eagerly, null)
     private val tapWallMs = ArrayDeque<Long>()
 
     val session: StateFlow<PlaybackSession> = combine(

@@ -2,6 +2,7 @@ package dev.trackforge.player.core.data.playback
 
 import android.content.Context
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.trackforge.player.engine.audio.DspConfig
 import dev.trackforge.player.engine.audio.NativeEngine
@@ -12,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,21 +37,49 @@ class NativeAudioEngine @Inject constructor(
 
     private var pollJob: Job? = null
 
+    /**
+     * §3.4: latch the latest transport failure onto [state] instead of logging alone.
+     * Latest failure wins; polling and unrelated calls preserve the latch. Cleared only
+     * by a successful [prepare] (or [release]). Minor, self-correcting call sites
+     * (play/pause/seek, DSP tweaks, telemetry sync) intentionally stay log-only.
+     */
+    private fun fail(stage: EngineFailureStage, uri: String?, message: String, t: Throwable? = null) {
+        Timber.e(t, "Engine failure stage=%s uri=%s: %s", stage, uri, message)
+        _state.update {
+            it.copy(error = EnginePlaybackError(uri = uri, stage = stage, message = message))
+        }
+    }
+
+    private fun clearError() {
+        _state.update { if (it.error == null) it else it.copy(error = null) }
+    }
+
     override suspend fun prepare(uri: String, durationMs: Long, startPositionMs: Long) {
         stopPoll()
+        var fdLaneOpened = false
         withContext(Dispatchers.IO) {
             try {
                 NativeEngine.release()
-                openPrimary(uri, durationMs, startPositionMs)
+                fdLaneOpened = openPrimary(uri, durationMs, startPositionMs)
+                if (!fdLaneOpened) {
+                    fail(
+                        EngineFailureStage.PREPARE_FALLBACK,
+                        uri,
+                        "SAF openFileDescriptor returned null — silence clock only",
+                    )
+                }
             } catch (t: Throwable) {
-                Timber.e(t, "Native prepare failed for %s — falling back to URI-only silence", uri)
+                fail(EngineFailureStage.PREPARE, uri, t.message ?: t.javaClass.simpleName, t)
                 try {
                     NativeEngine.prepare(uri, durationMs, startPositionMs)
                 } catch (t2: Throwable) {
-                    Timber.e(t2, "URI-only prepare also failed")
+                    fail(EngineFailureStage.PREPARE_FALLBACK, uri, t2.message ?: t2.javaClass.simpleName, t2)
                 }
             }
         }
+        // fdLaneOpened == true only when the FD decode lane opened cleanly; every other
+        // path above has latched a PREPARE/PREPARE_FALLBACK error.
+        if (fdLaneOpened) clearError()
         syncFromNative(isPlaying = false)
     }
 
@@ -61,12 +91,18 @@ class NativeAudioEngine @Inject constructor(
                 if (pfd != null) {
                     val fd = pfd.detachFd()
                     // Keep logical [uri] (may include #cue=N) for host identity matching.
-                    NativeEngine.prepareNextFd(fd, uri, durationMs, startPositionMs)
+                    try {
+                        NativeEngine.prepareNextFd(fd, uri, durationMs, startPositionMs)
+                    } catch (t: Throwable) {
+                        // Native did not take ownership — close the detached fd.
+                        closeDetachedFd(fd)
+                        throw t
+                    }
                 } else {
-                    Timber.w("prepareNext: openFileDescriptor null for %s", uri)
+                    fail(EngineFailureStage.PREPARE_NEXT, uri, "openFileDescriptor returned null")
                 }
             } catch (t: Throwable) {
-                Timber.e(t, "prepareNext failed for %s", uri)
+                fail(EngineFailureStage.PREPARE_NEXT, uri, t.message ?: t.javaClass.simpleName, t)
             }
         }
         syncFromNative(isPlaying = _state.value.isPlaying)
@@ -76,7 +112,7 @@ class NativeAudioEngine @Inject constructor(
         try {
             NativeEngine.beginTransition(crossfadeMs)
         } catch (t: Throwable) {
-            Timber.e(t, "beginTransition failed")
+            fail(EngineFailureStage.TRANSITION, null, t.message ?: t.javaClass.simpleName, t)
         }
         startPoll()
         syncFromNative(isPlaying = null)
@@ -86,7 +122,8 @@ class NativeAudioEngine @Inject constructor(
         try {
             NativeEngine.cancelNext()
         } catch (t: Throwable) {
-            Timber.e(t, "cancelNext failed")
+            // A stale next lane would still promote at EOS — audible failure.
+            fail(EngineFailureStage.TRANSITION, null, t.message ?: t.javaClass.simpleName, t)
         }
         syncFromNative(isPlaying = _state.value.isPlaying)
     }
@@ -112,7 +149,7 @@ class NativeAudioEngine @Inject constructor(
                 resumePositionMs = resumePositionMs,
             )
         } catch (t: Throwable) {
-            Timber.e(t, "rebuildStream failed")
+            fail(EngineFailureStage.OUTPUT_STREAM, null, t.message ?: t.javaClass.simpleName, t)
         }
         syncFromNative(isPlaying = if (resumePlaying) true else null)
         if (resumePlaying) startPoll()
@@ -256,12 +293,12 @@ class NativeAudioEngine @Inject constructor(
                 }
                 NativeEngine.prepareStems(fds, uris, durs, startPositionMs, logicalUri)
             } catch (t: Throwable) {
-                Timber.e(t, "Native prepareStems failed — falling back to first lane URI")
+                fail(EngineFailureStage.STEMS, logicalUri, t.message ?: t.javaClass.simpleName, t)
                 try {
                     val first = lanes.first()
                     openPrimary(first.uri, durationMs, startPositionMs)
                 } catch (t2: Throwable) {
-                    Timber.e(t2, "Stem fallback prepare also failed")
+                    fail(EngineFailureStage.STEMS, logicalUri, t2.message ?: t2.javaClass.simpleName, t2)
                 }
             }
         }
@@ -295,7 +332,7 @@ class NativeAudioEngine @Inject constructor(
                 NativeEngine.prepareIncomingStems(fds, uris, durs, startPositionMs, logicalUri)
                 NativeEngine.incomingStemCount() > 0
             } catch (t: Throwable) {
-                Timber.e(t, "Native prepareIncomingStems failed")
+                fail(EngineFailureStage.STEMS, logicalUri, t.message ?: t.javaClass.simpleName, t)
                 false
             }
         }
@@ -307,7 +344,7 @@ class NativeAudioEngine @Inject constructor(
         try {
             NativeEngine.beginVariantSwap(crossfadeMs)
         } catch (t: Throwable) {
-            Timber.e(t, "beginVariantSwap failed")
+            fail(EngineFailureStage.VARIANT_SWAP, null, t.message ?: t.javaClass.simpleName, t)
         }
         startPoll()
         syncFromNative(isPlaying = null)
@@ -321,16 +358,35 @@ class NativeAudioEngine @Inject constructor(
         }
     }
 
-    private fun openPrimary(uri: String, durationMs: Long, startPositionMs: Long) {
+    /** Returns true when the FD decode lane opened; false when only the URI silence clock ran. */
+    private fun openPrimary(uri: String, durationMs: Long, startPositionMs: Long): Boolean {
         val openUri = openableUri(uri)
         val pfd = context.contentResolver.openFileDescriptor(openUri, "r")
         if (pfd != null) {
             val fd = pfd.detachFd()
-            // Logical [uri] may carry #cue=N; FD opens the base document.
-            NativeEngine.prepareFd(fd, uri, durationMs, startPositionMs)
-        } else {
-            Timber.w("openFileDescriptor returned null for %s — silence clock only", uri)
-            NativeEngine.prepare(uri, durationMs, startPositionMs)
+            try {
+                // Logical [uri] may carry #cue=N; FD opens the base document.
+                // Ownership of [fd] transfers to native (closed on engine Release) — native
+                // never throws on its own paths, so this guard only covers link/marshal
+                // failures and keeps the detached fd from leaking across a prepare retry.
+                NativeEngine.prepareFd(fd, uri, durationMs, startPositionMs)
+            } catch (t: Throwable) {
+                closeDetachedFd(fd)
+                throw t
+            }
+            return true
+        }
+        Timber.w("openFileDescriptor returned null for %s — silence clock only", uri)
+        NativeEngine.prepare(uri, durationMs, startPositionMs)
+        return false
+    }
+
+    /** Adopt-and-close for an fd that was detached but never handed to native. */
+    private fun closeDetachedFd(fd: Int) {
+        try {
+            ParcelFileDescriptor.adoptFd(fd).close()
+        } catch (t: Throwable) {
+            Timber.w(t, "closeDetachedFd failed for fd=%d", fd)
         }
     }
 
@@ -377,6 +433,7 @@ class NativeAudioEngine @Inject constructor(
                 nextUri = next,
                 transitionComplete = transition,
                 loopWrapCount = NativeEngine.loopWrapCount(),
+                error = _state.value.error,
             )
         } catch (t: Throwable) {
             Timber.e(t, "syncFromNative failed")

@@ -146,4 +146,35 @@ data class EnginePlaybackState(
     val transitionComplete: Boolean = false,
     /** Increments each time the engine wraps an active A-B loop (§8.7). */
     val loopWrapCount: Long = 0L,
+    /**
+     * §3.4: latest transport failure, latched until the next successful [AudioEngine.prepare]
+     * (or [AudioEngine.release]). Null while healthy. Engines must set this instead of
+     * logging alone; see [EnginePlaybackError].
+     */
+    val error: EnginePlaybackError? = null,
+)
+
+/** Where an engine transport failure originated — drives severity and UI copy (§3.4). */
+enum class EngineFailureStage {
+    /** Primary FD prepare threw (URI-only silence-clock fallback was attempted). */
+    PREPARE,
+    /** Only the URI silence clock could be prepared — no audio will decode. */
+    PREPARE_FALLBACK,
+    /** Gapless/crossfade prefetch of the next lane failed (hard prepare will run at EOS). */
+    PREPARE_NEXT,
+    /** Transition arm/cancel failed. */
+    TRANSITION,
+    /** Route-change output stream rebuild failed. */
+    OUTPUT_STREAM,
+    /** Stem lane open/prepare failed (mix will be incomplete or silent). */
+    STEMS,
+    /** Variant swap arming failed. */
+    VARIANT_SWAP,
+}
+
+data class EnginePlaybackError(
+    /** Logical request URI, when known (may carry #cue=N). */
+    val uri: String?,
+    val stage: EngineFailureStage,
+    val message: String,
 )

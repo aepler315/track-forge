@@ -57,6 +57,14 @@ without a contiguous migration chain. To bump:
 4. Add a `MigrationTestHelper` test (room-testing + Robolectric, same pattern as the
    `:core:data` integration tests) and run `gradlew.bat :core:database:testDebugUnitTest`.
 
+## Playback error state
+
+`EnginePlaybackState.error` latches the latest engine transport failure instead of a
+log-only swallow: `NativeAudioEngine` sets it (stage + uri + message), `PlaybackController.engineError`
+exposes it to UI/session consumers, and it clears only on a successful `prepare()`.
+Latest failure wins; state polling preserves the latch. Stages: PREPARE, PREPARE_FALLBACK
+(silence-clock only), PREPARE_NEXT, TRANSITION, OUTPUT_STREAM, STEMS, VARIANT_SWAP.
+
 ## Third-party / licensing
 
 FFmpeg 7.1.1, soxr 0.1.3, and signalsmith-stretch are vendored under
