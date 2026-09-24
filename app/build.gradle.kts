@@ -139,13 +139,4 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
 
-    androidTestImplementation(platform(libs.compose.bom))
-    androidTestImplementation(libs.compose.ui.test)
-    androidTestImplementation(libs.compose.ui.test.manifest)
-    androidTestImplementation(libs.test.core.ktx)
-    androidTestImplementation(libs.test.runner)
-    androidTestImplementation(libs.test.rules)
-    androidTestImplementation(libs.test.espresso.core)
-    androidTestImplementation(libs.truth)
-    androidTestImplementation(libs.mockk)
 }
