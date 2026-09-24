@@ -4,7 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.common.StemSilenceEstimator
+import dev.trackforge.player.core.data.privacy.PrivacyController
+import dev.trackforge.player.core.data.privacy.PrivacyState
+import dev.trackforge.player.core.data.privacy.RevealToggleResult
+import dev.trackforge.player.core.data.scan.ScanScheduler
 import dev.trackforge.player.core.data.scan.StemSilenceAudit
+import dev.trackforge.player.core.data.waveform.WaveformRepository
 import dev.trackforge.player.core.settings.SettingDefinition
 import dev.trackforge.player.core.settings.SettingsRegistry
 import dev.trackforge.player.core.settings.SettingsRepository
@@ -47,7 +52,16 @@ data class SettingsUiState(
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val stemSilenceAudit: StemSilenceAudit,
+    private val waveformRepository: WaveformRepository,
+    private val privacy: PrivacyController,
+    private val scanScheduler: ScanScheduler,
 ) : ViewModel() {
+
+    val privacyState: StateFlow<PrivacyState> = privacy.state
+
+    fun toggleReveal(): RevealToggleResult = privacy.toggleReveal()
+
+    fun confirmReveal() = privacy.reveal()
 
     private val query = MutableStateFlow("")
     private val openSection = MutableStateFlow<SettingsSection?>(null)
@@ -157,8 +171,16 @@ class SettingsViewModel @Inject constructor(
                     actionMessage.value = "Stem silence scan failed: ${t.message}"
                 }
             }
+            "library.quickRescan", "library.fullRescan" -> {
+                scanScheduler.scanNow()
+                actionMessage.value = "Library scan started."
+            }
+            "advanced.clearWaveformCache" -> viewModelScope.launch {
+                waveformRepository.clearCache()
+                actionMessage.value = "Waveform cache cleared."
+            }
             else -> {
-                // Other actions (rescan, backup, clear caches…) land with their feature owners.
+                // Other actions (backup, clear caches…) land with their feature owners.
             }
         }
     }

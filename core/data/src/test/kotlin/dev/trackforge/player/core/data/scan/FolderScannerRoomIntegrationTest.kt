@@ -3,11 +3,14 @@ package dev.trackforge.player.core.data.scan
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
+import dev.trackforge.player.core.data.folders.VariantMapping
 import dev.trackforge.player.core.database.AppDatabase
 import dev.trackforge.player.core.database.DefaultStemRegistry
+import dev.trackforge.player.core.model.HealthIssueType
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootType
 import dev.trackforge.player.core.settings.DefaultSettingsRepository
+import dev.trackforge.player.core.settings.SettingsKeys
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -181,5 +184,45 @@ class FolderScannerRoomIntegrationTest {
         val song = db.songDao().observeAll().first().single()
         // Would be zero if the scanner still used VariantMatching.DEFAULT_INSTRUMENTAL_SUFFIXES.
         assertThat(db.variantDao().observeBySong(song.id).first()).hasSize(1)
+    }
+
+    @Test
+    fun `per-root mapping does not attach an inst tree pinned to a different main`() = runBlocking {
+        val mainA = db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
+        val mainB = db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "other", sortOrder = 1))
+        db.rootDao().upsert(
+            Root(type = RootType.INSTRUMENTAL, treeUri = "inst", sortOrder = 2, mappedMainRootId = mainB),
+        )
+        val settingsRepository = DefaultSettingsRepository(db.settingsDao())
+        settingsRepository.setValue(SettingsKeys.VARIANT_MAPPING, VariantMapping.PER_ROOT)
+        val tree = mapOf(
+            "main" to listOf(file("main/Song.flac", "Song.flac")),
+            "other" to emptyList(),
+            "inst" to listOf(file("inst/Song (Instrumental).flac", "Song (Instrumental).flac")),
+        )
+        val scanner = FolderScanner(
+            fileTreeSource = FakeFileTreeSource(tree),
+            tagExtractor = NullTagExtractor(),
+            rootDao = db.rootDao(),
+            folderDao = db.folderDao(),
+            songDao = db.songDao(),
+            variantDao = db.variantDao(),
+            stemSetDao = db.stemSetDao(),
+            stemDao = db.stemDao(),
+            stemRegistryDao = db.stemRegistryDao(),
+            settingsRepository = settingsRepository,
+            libraryHealthDao = db.libraryHealthDao(),
+        )
+
+        scanner.scanAll()
+        val song = db.songDao().observeAll().first().single()
+        assertThat(db.variantDao().observeBySong(song.id).first()).isEmpty()
+        assertThat(db.libraryHealthDao().getAll().map { it.type }).contains(HealthIssueType.ORPHAN_INSTRUMENTAL)
+
+        val inst = db.rootDao().getAll().single { it.type == RootType.INSTRUMENTAL }
+        db.rootDao().upsert(inst.copy(mappedMainRootId = mainA))
+        scanner.scanAll()
+        assertThat(db.variantDao().observeBySong(song.id).first()).hasSize(1)
+        assertThat(db.libraryHealthDao().getAll()).isEmpty()
     }
 }

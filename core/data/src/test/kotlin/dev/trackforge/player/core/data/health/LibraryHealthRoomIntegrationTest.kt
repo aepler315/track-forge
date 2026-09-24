@@ -7,12 +7,17 @@ import dev.trackforge.player.core.database.AppDatabase
 import dev.trackforge.player.core.data.scan.FakeFileTreeSource
 import dev.trackforge.player.core.data.scan.FileTreeEntry
 import dev.trackforge.player.core.data.scan.FolderScanner
+import dev.trackforge.player.core.common.ArtSource
+import dev.trackforge.player.core.data.scan.FailingTagExtractor
 import dev.trackforge.player.core.data.scan.NullTagExtractor
+import dev.trackforge.player.core.data.scan.TagExtractor
 import dev.trackforge.player.core.data.scan.dir
 import dev.trackforge.player.core.data.scan.file
 import dev.trackforge.player.core.model.HealthIssueType
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootType
+import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.model.VariantType
 import dev.trackforge.player.core.settings.DefaultSettingsRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -127,11 +132,303 @@ class LibraryHealthRoomIntegrationTest {
         assertThat(issues.single().relPath).isEqualTo("Artist (Stems)/Song (Stems)")
 
         // User ignores it; a rescan must not resurrect or un-ignore it.
-        val repository = DefaultLibraryHealthRepository(db.libraryHealthDao(), db.songDao())
+        val repository = healthRepository()
         repository.ignoreIssue(issues.single().id)
         scannerFor(tree).scanAll()
 
         assertThat(repository.observeIssues().first()).isEmpty()
         assertThat(db.libraryHealthDao().getAll().single().ignored).isTrue()
     }
+
+    @Test
+    fun `locate missing song restores it under the new uri`() = runBlocking {
+        val songId = db.songDao().upsert(
+            Song(
+                folderId = 0,
+                normKey = "artist/gone",
+                fileName = "Gone.flac",
+                docUri = "old://gone",
+                title = "Gone",
+                artist = "Artist",
+                albumArtist = null,
+                album = null,
+                missing = true,
+            ),
+        )
+        val repository = healthRepository()
+        repository.locateSong(songId, "new://found", "Found.flac")
+
+        val song = db.songDao().getById(songId)!!
+        assertThat(song.missing).isFalse()
+        assertThat(song.docUri).isEqualTo("new://found")
+        assertThat(song.fileName).isEqualTo("Found.flac")
+        assertThat(repository.observeMissingSongs().first()).isEmpty()
+    }
+
+    @Test
+    fun `rebind orphan instrumental attaches a variant and survives rescan`() = runBlocking {
+        db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
+        db.rootDao().upsert(Root(type = RootType.INSTRUMENTAL, treeUri = "inst", sortOrder = 1))
+        val tree = mapOf(
+            "main" to listOf(file("main/Other Song.flac", "Other Song.flac")),
+            "inst" to listOf(file("inst/Song (Instrumental).flac", "Song (Instrumental).flac")),
+        )
+        scannerFor(tree).scanAll()
+
+        val main = db.songDao().observeAll().first().single()
+        val orphan = db.libraryHealthDao().getAll().single { it.type == HealthIssueType.ORPHAN_INSTRUMENTAL }
+        healthRepository().rebindOrphan(orphan.id, main.id)
+
+        assertThat(db.variantDao().getBySong(main.id).single().docUri)
+            .isEqualTo("inst/Song (Instrumental).flac")
+        assertThat(db.libraryHealthDao().getAll()).isEmpty()
+
+        scannerFor(tree).scanAll()
+        assertThat(db.libraryHealthDao().getAll()).isEmpty()
+        assertThat(db.variantDao().getBySong(main.id).single().type).isEqualTo(VariantType.INSTRUMENTAL)
+    }
+
+    @Test
+    fun `rebind orphan stem set attaches stems and survives rescan`() = runBlocking {
+        db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
+        db.rootDao().upsert(Root(type = RootType.STEMS, treeUri = "stems", sortOrder = 1))
+        val tree = mapOf(
+            "main" to listOf(file("main/Other Song.flac", "Other Song.flac")),
+            "stems" to listOf(dir("stems/Song (Stems)", "Song (Stems)")),
+            "stems/Song (Stems)" to listOf(
+                file("stems/Song (Stems)/drums.flac", "drums.flac"),
+                file("stems/Song (Stems)/bass.flac", "bass.flac"),
+            ),
+        )
+        scannerFor(tree).scanAll()
+
+        val main = db.songDao().observeAll().first().single()
+        val orphan = db.libraryHealthDao().getAll().single { it.type == HealthIssueType.ORPHAN_STEM_SET }
+        healthRepository(tree).rebindOrphan(orphan.id, main.id)
+
+        val set = db.stemSetDao().getBySong(main.id)!!
+        assertThat(set.dirDocUri).isEqualTo("stems/Song (Stems)")
+        assertThat(db.stemDao().getByStemSet(set.id).map { it.rawName }).containsExactly("drums", "bass")
+        assertThat(db.libraryHealthDao().getAll()).isEmpty()
+
+        scannerFor(tree).scanAll()
+        assertThat(db.libraryHealthDao().getAll()).isEmpty()
+        assertThat(db.stemSetDao().getBySong(main.id)?.dirDocUri).isEqualTo("stems/Song (Stems)")
+    }
+
+    @Test
+    fun `name-colliding stems in a matched set flag unmatched, winner is mixed, ignore survives`() = runBlocking {
+        db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
+        db.rootDao().upsert(Root(type = RootType.STEMS, treeUri = "stems", sortOrder = 1))
+        val tree = mapOf(
+            "main" to listOf(file("main/Song.flac", "Song.flac")),
+            "stems" to listOf(dir("stems/Song", "Song")),
+            "stems/Song" to listOf(
+                file("stems/Song/drums.flac", "drums.flac"),
+                file("stems/Song/Song (Drums).flac", "Song (Drums).flac"),
+                file("stems/Song/bass.flac", "bass.flac"),
+            ),
+        )
+
+        scannerFor(tree).scanAll()
+
+        val song = db.songDao().observeAll().first().single()
+        val set = db.stemSetDao().getBySong(song.id)!!
+        assertThat(db.stemDao().getByStemSet(set.id).map { it.rawName })
+            .containsExactly("drums", "bass")
+
+        val unmatched = db.libraryHealthDao().getAll().single()
+        assertThat(unmatched.type).isEqualTo(HealthIssueType.UNMATCHED_STEM_FILE)
+        assertThat(unmatched.docUri).isEqualTo("stems/Song/Song (Drums).flac")
+
+        healthRepository().ignoreIssue(unmatched.id)
+        scannerFor(tree).scanAll()
+        assertThat(healthRepository().observeIssues().first()).isEmpty()
+        assertThat(db.libraryHealthDao().getAll().single().ignored).isTrue()
+    }
+
+    @Test
+    fun `decode failure flags the song and clears when a later scan can decode`() = runBlocking {
+        db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
+        val tree = mapOf("main" to listOf(file("main/Broken.flac", "Broken.flac")))
+
+        FolderScanner(
+            fileTreeSource = FakeFileTreeSource(tree),
+            tagExtractor = FailingTagExtractor(),
+            rootDao = db.rootDao(),
+            folderDao = db.folderDao(),
+            songDao = db.songDao(),
+            variantDao = db.variantDao(),
+            stemSetDao = db.stemSetDao(),
+            stemDao = db.stemDao(),
+            stemRegistryDao = db.stemRegistryDao(),
+            settingsRepository = DefaultSettingsRepository(db.settingsDao()),
+            libraryHealthDao = db.libraryHealthDao(),
+        ).scanAll()
+
+        val song = db.songDao().observeAll().first().single()
+        assertThat(song.fileName).isEqualTo("Broken.flac")
+        val issue = db.libraryHealthDao().getAll().single()
+        assertThat(issue.type).isEqualTo(HealthIssueType.DECODE_FAILURE)
+        assertThat(issue.docUri).isEqualTo("main/Broken.flac")
+        assertThat(issue.songId).isEqualTo(song.id)
+
+        scannerFor(tree).scanAll()
+        assertThat(db.libraryHealthDao().getAll()).isEmpty()
+        assertThat(db.songDao().observeAll().first()).hasSize(1)
+    }
+
+    @Test
+    fun `garbage cue and missing referenced audio are broken cues, a valid sheet clears`() = runBlocking {
+        db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
+        val garbage = mapOf(
+            "main" to listOf(
+                file("main/Album.flac", "Album.flac"),
+                file("main/Album.cue", "Album.cue"),
+            ),
+        )
+        val garbageContents = mapOf("main/Album.cue" to "this is not a cue sheet".toByteArray())
+
+        FolderScanner(
+            fileTreeSource = FakeFileTreeSource(garbage, garbageContents),
+            tagExtractor = NullTagExtractor(),
+            rootDao = db.rootDao(),
+            folderDao = db.folderDao(),
+            songDao = db.songDao(),
+            variantDao = db.variantDao(),
+            stemSetDao = db.stemSetDao(),
+            stemDao = db.stemDao(),
+            stemRegistryDao = db.stemRegistryDao(),
+            settingsRepository = DefaultSettingsRepository(db.settingsDao()),
+            libraryHealthDao = db.libraryHealthDao(),
+        ).scanAll()
+
+        val garbageIssue = db.libraryHealthDao().getAll().single()
+        assertThat(garbageIssue.type).isEqualTo(HealthIssueType.BROKEN_CUE)
+        assertThat(garbageIssue.docUri).isEqualTo("main/Album.cue")
+
+        val missingAudio = mapOf(
+            "main" to listOf(file("main/Album.cue", "Album.cue")),
+        )
+        val missingContents = mapOf(
+            "main/Album.cue" to """
+                FILE "Missing.flac" WAVE
+                  TRACK 01 AUDIO
+                    TITLE "Intro"
+                    INDEX 01 00:00:00
+            """.trimIndent().toByteArray(),
+        )
+        FolderScanner(
+            fileTreeSource = FakeFileTreeSource(missingAudio, missingContents),
+            tagExtractor = NullTagExtractor(),
+            rootDao = db.rootDao(),
+            folderDao = db.folderDao(),
+            songDao = db.songDao(),
+            variantDao = db.variantDao(),
+            stemSetDao = db.stemSetDao(),
+            stemDao = db.stemDao(),
+            stemRegistryDao = db.stemRegistryDao(),
+            settingsRepository = DefaultSettingsRepository(db.settingsDao()),
+            libraryHealthDao = db.libraryHealthDao(),
+        ).scanAll()
+
+        val missingIssue = db.libraryHealthDao().getAll().single { it.type == HealthIssueType.BROKEN_CUE }
+        assertThat(missingIssue.docUri).isEqualTo("main/Album.cue")
+
+        val validCue = """
+            FILE "Album.flac" WAVE
+              TRACK 01 AUDIO
+                TITLE "Intro"
+                INDEX 01 00:00:00
+        """.trimIndent()
+        FolderScanner(
+            fileTreeSource = FakeFileTreeSource(garbage, mapOf("main/Album.cue" to validCue.toByteArray())),
+            tagExtractor = NullTagExtractor(),
+            rootDao = db.rootDao(),
+            folderDao = db.folderDao(),
+            songDao = db.songDao(),
+            variantDao = db.variantDao(),
+            stemSetDao = db.stemSetDao(),
+            stemDao = db.stemDao(),
+            stemRegistryDao = db.stemRegistryDao(),
+            settingsRepository = DefaultSettingsRepository(db.settingsDao()),
+            libraryHealthDao = db.libraryHealthDao(),
+        ).scanAll()
+
+        assertThat(db.libraryHealthDao().getAll().filter { it.type == HealthIssueType.BROKEN_CUE }).isEmpty()
+        assertThat(db.songDao().observeAll().first().any { it.isCueChild }).isTrue()
+    }
+
+    @Test
+    fun `folder cover is artSource and keeps the song out of the no-art bucket`() = runBlocking {
+        db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
+        val tree = mapOf(
+            "main" to listOf(
+                file("main/Song.flac", "Song.flac"),
+                file("main/cover.jpg", "cover.jpg"),
+                file("main/photo.png", "photo.png"),
+            ),
+        )
+        scannerFor(tree).scanAll()
+
+        val song = db.songDao().observeAll().first().single()
+        assertThat(song.artSource).isEqualTo("main/cover.jpg")
+        assertThat(healthRepository().observeNoArtSongs().first()).isEmpty()
+    }
+
+    @Test
+    fun `no folder art and no embedded picture is the no-art health bucket`() = runBlocking {
+        db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
+        val tree = mapOf("main" to listOf(file("main/Bare.flac", "Bare.flac")))
+        scannerFor(tree).scanAll()
+
+        val song = db.songDao().observeAll().first().single()
+        assertThat(song.artSource).isEqualTo(ArtSource.NONE)
+        assertThat(healthRepository().observeNoArtSongs().first().map { it.id })
+            .containsExactly(song.id)
+        Unit
+    }
+
+    @Test
+    fun `embedded art wins over cover jpg on the same scan`() = runBlocking {
+        db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
+        val tree = mapOf(
+            "main" to listOf(
+                file("main/Song.flac", "Song.flac"),
+                file("main/cover.jpg", "cover.jpg"),
+            ),
+        )
+        val tags = object : TagExtractor {
+            override suspend fun extract(docUri: String) =
+                NullTagExtractor().extract(docUri)!!.copy(hasEmbeddedArt = true)
+        }
+        FolderScanner(
+            fileTreeSource = FakeFileTreeSource(tree),
+            tagExtractor = tags,
+            rootDao = db.rootDao(),
+            folderDao = db.folderDao(),
+            songDao = db.songDao(),
+            variantDao = db.variantDao(),
+            stemSetDao = db.stemSetDao(),
+            stemDao = db.stemDao(),
+            stemRegistryDao = db.stemRegistryDao(),
+            settingsRepository = DefaultSettingsRepository(db.settingsDao()),
+            libraryHealthDao = db.libraryHealthDao(),
+        ).scanAll()
+
+        val song = db.songDao().observeAll().first().single()
+        assertThat(song.artSource).isEqualTo(ArtSource.embedded("main/Song.flac"))
+        assertThat(healthRepository().observeNoArtSongs().first()).isEmpty()
+    }
+
+    private fun healthRepository(tree: Map<String, List<FileTreeEntry>> = emptyMap()) =
+        DefaultLibraryHealthRepository(
+            libraryHealthDao = db.libraryHealthDao(),
+            songDao = db.songDao(),
+            variantDao = db.variantDao(),
+            stemSetDao = db.stemSetDao(),
+            stemDao = db.stemDao(),
+            stemRegistryDao = db.stemRegistryDao(),
+            fileTreeSource = FakeFileTreeSource(tree),
+        )
 }

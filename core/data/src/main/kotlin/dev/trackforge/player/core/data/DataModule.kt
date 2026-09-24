@@ -21,6 +21,16 @@ import dev.trackforge.player.core.data.search.DefaultSearchRepository
 import dev.trackforge.player.core.data.search.SearchRepository
 import dev.trackforge.player.core.data.stats.DefaultStatsRepository
 import dev.trackforge.player.core.data.stats.StatsRepository
+import dev.trackforge.player.core.data.lyrics.DefaultLyricsRepository
+import dev.trackforge.player.core.data.lyrics.HttpLrclibClient
+import dev.trackforge.player.core.data.lyrics.LrclibClient
+import dev.trackforge.player.core.data.lyrics.LyricsRepository
+import dev.trackforge.player.core.data.tags.DefaultTagEditorRepository
+import dev.trackforge.player.core.data.tags.MetadataLookup
+import dev.trackforge.player.core.data.tags.MusicBrainzLookup
+import dev.trackforge.player.core.data.tags.TagEditorRepository
+import dev.trackforge.player.core.data.waveform.DefaultWaveformPregenerator
+import dev.trackforge.player.core.data.waveform.WaveformPregenerator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,6 +66,21 @@ abstract class DataModule {
 
     @Binds
     abstract fun bindTagExtractor(impl: MediaMetadataRetrieverTagExtractor): TagExtractor
+
+    @Binds
+    abstract fun bindWaveformPregenerator(impl: DefaultWaveformPregenerator): WaveformPregenerator
+
+    @Binds
+    abstract fun bindTagEditorRepository(impl: DefaultTagEditorRepository): TagEditorRepository
+
+    @Binds
+    abstract fun bindMetadataLookup(impl: MusicBrainzLookup): MetadataLookup
+
+    @Binds
+    abstract fun bindLyricsRepository(impl: DefaultLyricsRepository): LyricsRepository
+
+    @Binds
+    abstract fun bindLrclibClient(impl: HttpLrclibClient): LrclibClient
 
     /**
      * Production engine: Oboe + decode lane via [NativeAudioEngine]. Unit tests construct

@@ -43,6 +43,10 @@ class MediaMetadataRetrieverTagExtractor @Inject constructor(
                 sampleRate = null,
                 bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull(),
                 channels = null,
+                hasEmbeddedArt = retriever.embeddedPicture != null,
+                // MMR has no public lyrics key (METADATA_KEY_LYRICS is hidden / not in the
+                // compile SDK). TagLib supplies USLT/LYRICS once vendored (§15).
+                lyrics = null,
             )
         } catch (e: RuntimeException) {
             Timber.w(e, "Failed to extract tags for %s", docUri)

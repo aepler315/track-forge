@@ -1,11 +1,30 @@
 package dev.trackforge.player.app
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import dagger.hilt.android.HiltAndroidApp
 import dev.trackforge.player.app.playback.PlaybackServiceConnector
+import dev.trackforge.player.app.widget.WidgetUpdater
+import dev.trackforge.player.app.shortcuts.LauncherShortcuts
+import dev.trackforge.player.core.data.output.AudioFocusController
+import dev.trackforge.player.core.data.output.DeviceAutomationController
 import dev.trackforge.player.core.data.output.OutputRouteController
+import dev.trackforge.player.core.data.privacy.PrivacyController
+import dev.trackforge.player.core.data.playback.ApplicationScope
+import dev.trackforge.player.core.data.scan.LibraryChangeWatcher
+import dev.trackforge.player.core.data.scan.ScanScheduler
+import dev.trackforge.player.core.data.stats.StatsScheduler
+import dev.trackforge.player.core.settings.SettingsKeys
+import dev.trackforge.player.core.settings.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import timber.log.Timber
 import javax.inject.Inject
 
@@ -20,6 +39,36 @@ class TrackForgeApplication : Application(), Configuration.Provider {
     /** Route change → output profile + Oboe stream rebuild (§8.6 / §12). */
     @Inject lateinit var outputRouteController: OutputRouteController
 
+    /** Home-screen widgets follow the playback session (§18.7). */
+    @Inject lateinit var widgetUpdater: WidgetUpdater
+
+    /** §16 session: auto-hide private folders on screen off. */
+    @Inject lateinit var privacyController: PrivacyController
+
+    @Inject lateinit var deviceAutomation: DeviceAutomationController
+
+    @Inject lateinit var audioFocus: AudioFocusController
+
+    @Inject lateinit var launcherShortcuts: LauncherShortcuts
+
+    /** Nightly §14 daily_stats rollup from play_events. */
+    @Inject lateinit var statsScheduler: StatsScheduler
+
+    @Inject lateinit var scanScheduler: ScanScheduler
+
+    /** §5 / §19.1 FileObserver + MediaStore watch → rescan. */
+    @Inject lateinit var libraryChangeWatcher: LibraryChangeWatcher
+
+    @Inject lateinit var settings: SettingsRepository
+
+    @Inject @ApplicationScope lateinit var appScope: CoroutineScope
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) privacyController.onScreenOff()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         if (BuildConfig.DEBUG) {
@@ -27,7 +76,24 @@ class TrackForgeApplication : Application(), Configuration.Provider {
         }
         // Touch the field so R8/Hilt cannot treat the injection as unused.
         playbackServiceConnector
+        widgetUpdater
         outputRouteController.start()
+        deviceAutomation.start()
+        audioFocus.start()
+        launcherShortcuts.publish()
+        statsScheduler.start()
+        libraryChangeWatcher.start()
+        appScope.launch {
+            if (settings.observeValue(SettingsKeys.SCAN_ON_LAUNCH).first() != "false") {
+                scanScheduler.scanNow()
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(screenOffReceiver, filter)
+        }
     }
 
     // ScanWorker is a @HiltWorker (core:data); this replaces WorkManager's default

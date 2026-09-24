@@ -45,6 +45,17 @@ struct DspParams {
     float balance = 0.f;   // -1 left … +1 right
     float width = 1.f;     // 0 mono mid … 1 normal … 2 wide
     bool mono = false;
+    /** 0 both, 1 left, 2 right (§11). */
+    int channelIso = 0;
+
+    // Metronome / count-in (§8.7) — mixed after spatial, before limiter.
+    bool metroOn = false;
+    float metroBpm = 120.f;
+    int metroNum = 4;
+    int metroDen = 4;
+    int64_t metroOffsetMs = 0;
+    float metroGain = 0.8f;
+    int countInBeats = 0;
 };
 
 /**
@@ -67,6 +78,15 @@ public:
 
     /** Host thread: sample-rate change only (e.g. Oboe stream open). */
     void SetSampleRate(int sampleRate);
+
+    /** Host thread: practice overlay (isolation + metronome + count-in). */
+    void SetPracticeOverlay(int channelIso, bool metroOn, float bpm, int num, int den,
+                            int64_t offsetMs, float gain, int countInBeats);
+
+    /** Oboe callback: source-time at the start of this output buffer. */
+    void SetSourceTimeMs(int64_t sourceMs);
+
+    bool CountInActive() const;
 
     /**
      * How many interleaved source frames to pull for [outFrames] of output.
@@ -99,6 +119,7 @@ private:
     void RebuildEq();
     void RebuildLimiterDelay();
     void ProcessPostStretch(float* io, int frames, int channels);
+    void MixMetronome(float* io, int frames, int channels, int64_t sourceStartMs, bool countIn);
     void ProcessLimiter(float* io, int frames, int channels);
     void ProcessDither(float* io, int frames, int channels);
     static float DbToLin(float db);
@@ -131,6 +152,11 @@ private:
 
     // TPDF PRNG
     uint32_t rng_ = 0xA341316Cu;
+
+    int64_t source_time_ms_ = 0;
+    int64_t count_in_playhead_ms_ = 0;
+    int count_in_beats_left_ = 0;
+    int last_count_in_beat_ = -1;
 };
 
 // C API used by existing call sites / null tests.

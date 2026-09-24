@@ -1,6 +1,7 @@
 package dev.trackforge.player.core.data
 
 import dev.trackforge.player.core.common.M3u8Entry
+import dev.trackforge.player.core.common.PracticeName
 import dev.trackforge.player.core.common.M3u8Format
 import dev.trackforge.player.core.common.VariantMatching
 import dev.trackforge.player.core.database.dao.PlaylistDao
@@ -32,12 +33,19 @@ class DefaultPlaylistRepository @Inject constructor(
 
     override suspend fun createPlaylist(name: String): Long {
         val now = System.currentTimeMillis()
-        return playlistDao.upsert(Playlist(name = name, createdAt = now, updatedAt = now))
+        return playlistDao.upsert(
+            Playlist(name = PracticeName.normalize(name, "Playlist"), createdAt = now, updatedAt = now),
+        )
     }
 
     override suspend fun renamePlaylist(playlistId: Long, name: String) {
         val existing = playlistDao.getById(playlistId) ?: return
-        playlistDao.upsert(existing.copy(name = name, updatedAt = System.currentTimeMillis()))
+        playlistDao.upsert(
+            existing.copy(
+                name = PracticeName.normalize(name, existing.name),
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
     }
 
     override suspend fun deletePlaylist(playlistId: Long) {

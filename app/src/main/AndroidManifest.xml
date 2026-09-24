@@ -2,10 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- §15 Fetch (MusicBrainz / Discogs) is user-initiated; no background scrape. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- Media3 session notification / lock-screen transport (§2 M1). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- §16 optional Biometric/PIN gate for revealing PRIVATE folders. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
         android:name=".TrackForgeApplication"
@@ -14,12 +18,21 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="dev.trackforge.player.SHORTCUT" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
 
@@ -28,9 +41,57 @@
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".widget.BarWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_bar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_bar_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.ArtWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_art">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_art_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.QueueWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_queue">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_queue_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.WidgetActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="dev.trackforge.player.widget.PLAY_PAUSE" />
+                <action android:name="dev.trackforge.player.widget.NEXT" />
+                <action android:name="dev.trackforge.player.widget.PREV" />
+                <action android:name="dev.trackforge.player.widget.PLAY_QUEUE_ITEM" />
+            </intent-filter>
+        </receiver>
 
         <!-- Default WorkManager init is replaced by TrackForgeApplication's Configuration.Provider,
              which wires the HiltWorkerFactory so @HiltWorker (e.g. ScanWorker) can be constructed. -->

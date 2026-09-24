@@ -1,0 +1,187 @@
+package dev.trackforge.player.core.data.lyrics
+
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.google.common.truth.Truth.assertThat
+import dev.trackforge.player.core.data.scan.FakeFileTreeSource
+import dev.trackforge.player.core.data.scan.FileTreeEntry
+import dev.trackforge.player.core.data.scan.NullTagExtractor
+import dev.trackforge.player.core.data.scan.TagExtractor
+import dev.trackforge.player.core.data.scan.file
+import dev.trackforge.player.core.database.AppDatabase
+import dev.trackforge.player.core.model.LyricsSource
+import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.settings.DefaultSettingsRepository
+import dev.trackforge.player.core.settings.SettingsKeys
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class LyricsRepositoryRoomIntegrationTest {
+
+    private lateinit var db: AppDatabase
+
+    @Before
+    fun setUp() {
+        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    @Test
+    fun `sidecar lrc is resolved when there is no embedded lyric`() = runBlocking {
+        val tree = mapOf(
+            "main" to listOf(
+                file("main/Song.flac", "Song.flac"),
+                file("main/Song.lrc", "Song.lrc"),
+            ),
+        )
+        val contents = mapOf("main/Song.lrc" to "[00:01.00]Hello".toByteArray())
+        val songId = db.songDao().upsert(sample(docUri = "main/Song.flac"))
+        val repo = repo(tree, contents)
+        val got = repo.resolve(db.songDao().getById(songId)!!)
+        assertThat(got!!.source).isEqualTo(LyricsSource.LRC)
+        assertThat(got.synced).isTrue()
+        assertThat(got.body).contains("Hello")
+        Unit
+    }
+
+    @Test
+    fun `embedded lyrics beat a sidecar`() = runBlocking {
+        val tree = mapOf(
+            "main" to listOf(
+                file("main/Song.flac", "Song.flac"),
+                file("main/Song.lrc", "Song.lrc"),
+            ),
+        )
+        val contents = mapOf("main/Song.lrc" to "[00:01.00]Sidecar".toByteArray())
+        val extractor = object : TagExtractor {
+            override suspend fun extract(docUri: String) =
+                NullTagExtractor().extract(docUri)!!.copy(lyrics = "[00:02.00]Embedded")
+        }
+        val songId = db.songDao().upsert(sample(docUri = "main/Song.flac"))
+        val repo = repo(tree, contents, extractor)
+        val got = repo.resolve(db.songDao().getById(songId)!!)
+        assertThat(got!!.source).isEqualTo(LyricsSource.EMBEDDED)
+        assertThat(got.body).contains("Embedded")
+        Unit
+    }
+
+    @Test
+    fun `fetch stores online lyrics and writes a sidecar`() = runBlocking {
+        val tree = mapOf("main" to listOf(file("main/Song.flac", "Song.flac")))
+        val fileTree = FakeFileTreeSource(tree)
+        val songId = db.songDao().upsert(sample(title = "The Black", artist = "Asking Alexandria"))
+        val client = LrclibClient { _, _, _ -> "[00:01.00]Online" to true }
+        val repo = DefaultLyricsRepository(
+            lyricsDao = db.lyricsDao(),
+            fileTree = fileTree,
+            tagExtractor = NullTagExtractor(),
+            settings = DefaultSettingsRepository(db.settingsDao()),
+            lrclib = client,
+        )
+        val got = repo.fetch(db.songDao().getById(songId)!!)
+        assertThat(got!!.source).isEqualTo(LyricsSource.ONLINE)
+        assertThat(fileTree.readBytes("main/Song.lrc")!!.toString(Charsets.UTF_8)).contains("Online")
+        Unit
+    }
+
+    @Test
+    fun `resolve does not auto-fetch when the setting is off`() = runBlocking {
+        val tree = mapOf("main" to listOf(file("main/Song.flac", "Song.flac")))
+        var called = false
+        val songId = db.songDao().upsert(sample(title = "The Black"))
+        val repo = DefaultLyricsRepository(
+            db.lyricsDao(),
+            FakeFileTreeSource(tree),
+            NullTagExtractor(),
+            DefaultSettingsRepository(db.settingsDao()),
+            LrclibClient { _, _, _ ->
+                called = true
+                "Online" to true
+            },
+        )
+        val got = repo.resolve(db.songDao().getById(songId)!!)
+        assertThat(got).isNull()
+        assertThat(called).isFalse()
+        Unit
+    }
+
+    @Test
+    fun `auto-fetch runs when nothing local and the setting is on`() = runBlocking {
+        val tree = mapOf("main" to listOf(file("main/Song.flac", "Song.flac")))
+        val settings = DefaultSettingsRepository(db.settingsDao())
+        settings.setValue(SettingsKeys.AUTO_FETCH_LYRICS, "true")
+        val songId = db.songDao().upsert(sample(title = "The Black"))
+        val repo = DefaultLyricsRepository(
+            db.lyricsDao(),
+            FakeFileTreeSource(tree),
+            NullTagExtractor(),
+            settings,
+            LrclibClient { _, _, _ -> "[00:01.00]Online" to true },
+        )
+        val got = repo.resolve(db.songDao().getById(songId)!!)
+        assertThat(got!!.source).isEqualTo(LyricsSource.ONLINE)
+        assertThat(got.body).contains("Online")
+        Unit
+    }
+
+    @Test
+    fun `fetch skips sidecar when the setting is off`() = runBlocking {
+        val tree = mapOf("main" to listOf(file("main/Song.flac", "Song.flac")))
+        val fileTree = FakeFileTreeSource(tree)
+        val settings = DefaultSettingsRepository(db.settingsDao())
+        settings.setValue(SettingsKeys.SAVE_LRC_SIDECAR, "false")
+        val songId = db.songDao().upsert(sample(title = "T"))
+        val repo = DefaultLyricsRepository(
+            db.lyricsDao(), fileTree, NullTagExtractor(), settings,
+            LrclibClient { _, _, _ -> "Plain" to false },
+        )
+        repo.fetch(db.songDao().getById(songId)!!)
+        assertThat(fileTree.readBytes("main/Song.lrc")).isNull()
+        assertThat(repo.observe(songId).first().lyrics!!.source).isEqualTo(LyricsSource.ONLINE)
+        Unit
+    }
+
+    private fun sample(
+        docUri: String = "main/Song.flac",
+        title: String? = "Song",
+        artist: String? = null,
+    ) = Song(
+        folderId = 0,
+        normKey = "n",
+        fileName = "Song.flac",
+        docUri = docUri,
+        title = title,
+        artist = artist,
+        albumArtist = artist,
+        album = null,
+    )
+
+    private fun repo(
+        tree: Map<String, List<FileTreeEntry>>,
+        contents: Map<String, ByteArray> = emptyMap(),
+        extractor: TagExtractor = NullTagExtractor(),
+    ) = DefaultLyricsRepository(
+        lyricsDao = db.lyricsDao(),
+        fileTree = FakeFileTreeSource(tree, contents),
+        tagExtractor = extractor,
+        settings = DefaultSettingsRepository(db.settingsDao()),
+        lrclib = LrclibClient { _, _, _ -> null },
+    )
+
+    private fun LrclibClient(block: suspend (String?, String?, String?) -> Pair<String, Boolean>?): LrclibClient =
+        object : LrclibClient {
+            override suspend fun fetch(artist: String?, title: String?, album: String?) = block(artist, title, album)
+        }
+}

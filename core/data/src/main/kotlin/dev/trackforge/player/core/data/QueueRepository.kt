@@ -11,9 +11,8 @@ import kotlinx.coroutines.flow.Flow
 data class QueueEntry(val queueItem: QueueItem, val song: Song)
 
 /**
- * The explicit queue (§9) — items a user placed via Play Next / Add to Queue, on top of whatever
- * context (album/playlist/etc.) is playing. The context itself isn't modeled here; only the
- * persisted explicit list and the singleton playback/shuffle/repeat state are.
+ * The explicit queue (§9) — Play Next / Add to Queue on top of a playback context.
+ * Context type/id live on the singleton [PlaybackState] row.
  */
 interface QueueRepository {
     fun observeQueue(): Flow<List<QueueItem>>
@@ -37,4 +36,5 @@ interface QueueRepository {
     suspend fun setRepeatMode(mode: RepeatMode)
     suspend fun setVariantMode(mode: dev.trackforge.player.core.model.VariantMode)
     suspend fun setCurrentItem(queueItemId: Long?, positionMs: Long)
+    suspend fun setContext(contextType: String?, contextId: String?)
 }

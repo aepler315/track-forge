@@ -1,5 +1,6 @@
 package dev.trackforge.player.app.playback
 
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.C
@@ -10,11 +11,19 @@ import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import dev.trackforge.player.core.common.ArtSource
+import dev.trackforge.player.core.data.LibraryRepository
+import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.playback.PlaybackSession
+import dev.trackforge.player.core.data.privacy.PrivacyController
+import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.RepeatMode
+import dev.trackforge.player.core.settings.SettingsKeys
+import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -26,15 +35,36 @@ import kotlinx.coroutines.launch
 class TrackForgePlayer(
     private val controller: PlaybackController,
     private val scope: CoroutineScope,
+    private val settings: SettingsRepository,
+    private val privacy: PrivacyController,
+    private val library: LibraryRepository,
+    private val onPlayMediaIds: (List<String>) -> Unit = {},
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var latestSession: PlaybackSession = controller.session.value
+    private var lockScreenArt: Boolean = true
+    private var folders: List<Folder> = emptyList()
+    private var revealed: Boolean = false
 
     init {
         scope.launch {
-            controller.session.collectLatest { session ->
+            combine(
+                controller.session,
+                privacy.state,
+                library.observeAllFolders(),
+            ) { session, priv, folderList ->
+                Triple(session, priv.revealed, folderList)
+            }.collectLatest { (session, rev, folderList) ->
                 latestSession = session
+                revealed = rev
+                folders = folderList
+                mainHandler.post { invalidateState() }
+            }
+        }
+        scope.launch {
+            settings.observeValue(SettingsKeys.LOCK_SCREEN_ART).collectLatest { raw ->
+                lockScreenArt = raw != "false"
                 mainHandler.post { invalidateState() }
             }
         }
@@ -42,7 +72,8 @@ class TrackForgePlayer(
 
     override fun getState(): State {
         val session = latestSession
-        val song = session.currentSong
+        val current = session.currentSong
+        val song = PrivacyFilter.publicSong(current, folders, revealed)
         val mediaItem = if (song != null) {
             MediaItem.Builder()
                 .setMediaId(song.id.toString())
@@ -52,6 +83,22 @@ class TrackForgePlayer(
                         .setTitle(song.title ?: song.fileName)
                         .setArtist(song.artist)
                         .setAlbumTitle(song.album)
+                        .apply {
+                            if (lockScreenArt) {
+                                ArtSource.coilModel(song.artSource)?.let { setArtworkUri(Uri.parse(it)) }
+                            }
+                        }
+                        .build(),
+                )
+                .build()
+        } else if (current != null) {
+            // Playing a private track while unrevealed: keep transport, scrub metadata (§16).
+            MediaItem.Builder()
+                .setMediaId(current.id.toString())
+                .setUri(current.docUri)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle("TrackForge")
                         .build(),
                 )
                 .build()
@@ -79,6 +126,9 @@ class TrackForgePlayer(
                     .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
                     .add(Player.COMMAND_GET_TIMELINE)
                     .add(Player.COMMAND_GET_METADATA)
+                    .add(Player.COMMAND_SET_MEDIA_ITEM)
+                    .add(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+                    .add(Player.COMMAND_PREPARE)
                     .build(),
             )
             .setPlayWhenReady(session.playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
@@ -119,6 +169,16 @@ class TrackForgePlayer(
     }
 
     override fun handlePrepare(): ListenableFuture<*> = Futures.immediateVoidFuture()
+
+    override fun handleSetMediaItems(
+        mediaItems: List<MediaItem>,
+        startIndex: Int,
+        startPositionMs: Long,
+    ): ListenableFuture<*> {
+        val ids = mediaItems.drop(startIndex.coerceAtLeast(0)).map { it.mediaId }
+        if (ids.isNotEmpty()) onPlayMediaIds(ids)
+        return Futures.immediateVoidFuture()
+    }
 
     override fun handleSeek(
         mediaItemIndex: Int,

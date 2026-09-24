@@ -17,11 +17,39 @@ internal class FakeFileTreeSource(
     private val tree: Map<String, List<FileTreeEntry>>,
     private val contents: Map<String, ByteArray> = emptyMap(),
 ) : FileTreeSource {
+    private val extra = mutableMapOf<String, ByteArray>()
     override suspend fun listChildren(treeUri: String): List<FileTreeEntry> = tree[treeUri].orEmpty()
-    override suspend fun readBytes(docUri: String): ByteArray? = contents[docUri]
+    override suspend fun readBytes(docUri: String): ByteArray? = extra[docUri] ?: contents[docUri]
+    override suspend fun writeBytes(docUri: String, bytes: ByteArray): Boolean {
+        extra[docUri] = bytes
+        return true
+    }
 }
 
+/** Successful extract with no tags — scanner tests that aren't about decode failure. */
 internal class NullTagExtractor : TagExtractor {
+    override suspend fun extract(docUri: String): ExtractedTags? = ExtractedTags(
+        title = null,
+        artist = null,
+        albumArtist = null,
+        album = null,
+        trackNo = null,
+        trackTotal = null,
+        discNo = null,
+        year = null,
+        genre = null,
+        composer = null,
+        comment = null,
+        durationMs = 0,
+        codec = null,
+        sampleRate = null,
+        bitrate = null,
+        channels = null,
+    )
+}
+
+/** TagExtractor contract: null means the file could not be opened/decoded. */
+internal class FailingTagExtractor : TagExtractor {
     override suspend fun extract(docUri: String): ExtractedTags? = null
 }
 
@@ -38,9 +66,10 @@ internal fun fakeSettingsRepository(
     hideCueSource: Boolean = true,
     statsCountThresholdPercent: Int = 50,
     statsCountThresholdMinutes: Int = 4,
+    extras: Map<String, String> = emptyMap(),
 ): SettingsRepository = object : SettingsRepository {
     override fun observeValue(key: String) =
-        flowOf(SettingsRegistry.get(key)?.defaultValue.orEmpty())
+        flowOf(extras[key] ?: SettingsRegistry.get(key)?.defaultValue.orEmpty())
 
     override suspend fun setValue(key: String, value: String) = Unit
 

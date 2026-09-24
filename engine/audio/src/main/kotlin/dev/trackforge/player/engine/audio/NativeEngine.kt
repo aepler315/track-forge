@@ -4,8 +4,8 @@ package dev.trackforge.player.engine.audio
  * Kotlin surface over libtrackforge_engine.so (§B/§C). Loading the library here
  * keeps the JNI boundary in one place; features never touch System.loadLibrary.
  *
- * M1: transport + Oboe + decode lane + soxr rate-match + DSP bus
- * (trim → RG → EQ → reverb → spatial → limiter → dither).
+ * M1/M3: transport + Oboe + decode lanes (gapless + N stems) + soxr + DSP bus
+ * (trim → RG → stretch → EQ → reverb → spatial → limiter → dither).
  */
 object NativeEngine {
 
@@ -136,6 +136,73 @@ object NativeEngine {
         nativeRebuildStream(sampleRateOverrideHz, resumePlaying, resumePositionMs)
     }
 
+    /**
+     * Open N stem lanes in sample-sync (§8.4). Takes ownership of each fd.
+     * [logicalUri] is the host identity used for prepared-URI matching.
+     */
+    fun prepareStems(
+        fds: IntArray,
+        uris: Array<String>,
+        durationsMs: LongArray,
+        startPositionMs: Long,
+        logicalUri: String,
+    ) {
+        nativePrepareStems(fds, uris, durationsMs, startPositionMs, logicalUri)
+    }
+
+    /**
+     * Pre-open stem lanes for a same-song variant swap. Does not stop the current graph.
+     * Takes ownership of each fd.
+     */
+    fun prepareIncomingStems(
+        fds: IntArray,
+        uris: Array<String>,
+        durationsMs: LongArray,
+        startPositionMs: Long,
+        logicalUri: String,
+    ) {
+        nativePrepareIncomingStems(fds, uris, durationsMs, startPositionMs, logicalUri)
+    }
+
+    /** Equal-power swap into the pre-opened next/incoming graph at the current source-time. */
+    fun beginVariantSwap(crossfadeMs: Long) = nativeBeginVariantSwap(crossfadeMs)
+
+    /** Per-lane linear gains (0 = mute). Applied at the next buffer. */
+    fun setStemGains(linearGains: FloatArray) = nativeSetStemGains(linearGains)
+
+    fun stemCount(): Int = nativeStemCount()
+    fun incomingStemCount(): Int = nativeIncomingStemCount()
+
+    fun setPracticeOverlay(
+        channelIso: Int,
+        metronomeOn: Boolean,
+        bpm: Float,
+        timeSigNum: Int,
+        timeSigDen: Int,
+        downbeatOffsetMs: Long,
+        metronomeGain: Float,
+        countInBeats: Int,
+    ) = nativeSetPracticeOverlay(
+        channelIso,
+        metronomeOn,
+        bpm,
+        timeSigNum,
+        timeSigDen,
+        downbeatOffsetMs,
+        metronomeGain,
+        countInBeats,
+    )
+
+    fun countInActive(): Boolean = nativeCountInActive()
+
+    /**
+     * §8.7 A-B loop in source-time ms. Wrap is sample-accurate with a 5 ms
+     * internal equal-power crossfade. [endMs] <= [startMs] clears.
+     */
+    fun setLoop(startMs: Long, endMs: Long) = nativeSetLoop(startMs, endMs)
+    fun clearLoop() = nativeClearLoop()
+    fun loopWrapCount(): Long = nativeLoopWrapCount()
+
     private external fun nativeGetVersion(): String
     private external fun nativePrepare(uri: String, durationMs: Long, startPositionMs: Long)
     private external fun nativePrepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long)
@@ -194,6 +261,38 @@ object NativeEngine {
         resumePlaying: Boolean,
         resumePositionMs: Long,
     )
+    private external fun nativePrepareStems(
+        fds: IntArray,
+        uris: Array<String>,
+        durationsMs: LongArray,
+        startPositionMs: Long,
+        logicalUri: String,
+    )
+    private external fun nativePrepareIncomingStems(
+        fds: IntArray,
+        uris: Array<String>,
+        durationsMs: LongArray,
+        startPositionMs: Long,
+        logicalUri: String,
+    )
+    private external fun nativeBeginVariantSwap(crossfadeMs: Long)
+    private external fun nativeSetStemGains(linearGains: FloatArray)
+    private external fun nativeStemCount(): Int
+    private external fun nativeIncomingStemCount(): Int
+    private external fun nativeSetPracticeOverlay(
+        channelIso: Int,
+        metronomeOn: Boolean,
+        bpm: Float,
+        timeSigNum: Int,
+        timeSigDen: Int,
+        downbeatOffsetMs: Long,
+        metronomeGain: Float,
+        countInBeats: Int,
+    )
+    private external fun nativeCountInActive(): Boolean
+    private external fun nativeSetLoop(startMs: Long, endMs: Long)
+    private external fun nativeClearLoop()
+    private external fun nativeLoopWrapCount(): Long
 }
 
 /** Mirrors native [DspParams] for JNI. */

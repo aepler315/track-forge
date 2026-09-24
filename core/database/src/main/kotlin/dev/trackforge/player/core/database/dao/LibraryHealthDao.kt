@@ -23,6 +23,9 @@ interface LibraryHealthDao {
     @Query("SELECT * FROM library_health_issues")
     suspend fun getAll(): List<LibraryHealthIssue>
 
+    @Query("SELECT * FROM library_health_issues WHERE id = :id")
+    suspend fun getById(id: Long): LibraryHealthIssue?
+
     @Query("UPDATE library_health_issues SET ignored = 1 WHERE id = :id")
     suspend fun ignore(id: Long)
 }

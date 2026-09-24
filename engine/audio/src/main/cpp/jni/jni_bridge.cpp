@@ -1,5 +1,7 @@
 #include <jni.h>
 
+#include <cstdint>
+#include <string>
 #include <vector>
 
 #include "trackforge_engine.h"
@@ -272,6 +274,209 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeRebuildStream(
         static_cast<int>(sampleRateOverrideHz),
         resumePlaying == JNI_TRUE,
         static_cast<int64_t>(resumePositionMs));
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareStems(
+    JNIEnv* env,
+    jobject /* this */,
+    jintArray fds,
+    jobjectArray uris,
+    jlongArray durationsMs,
+    jlong startPositionMs,
+    jstring logicalUri) {
+    if (fds == nullptr) return;
+    const jsize n = env->GetArrayLength(fds);
+    if (n <= 0) return;
+
+    jint* fd_elems = env->GetIntArrayElements(fds, nullptr);
+    jlong* dur_elems = durationsMs != nullptr ? env->GetLongArrayElements(durationsMs, nullptr) : nullptr;
+    const jsize dur_n = durationsMs != nullptr ? env->GetArrayLength(durationsMs) : 0;
+    const jsize uri_n = uris != nullptr ? env->GetArrayLength(uris) : 0;
+
+    std::vector<int> fd_vec(static_cast<size_t>(n));
+    std::vector<int64_t> dur_vec(static_cast<size_t>(n), 0);
+    std::vector<std::string> uri_store(static_cast<size_t>(n));
+    std::vector<const char*> uri_ptrs(static_cast<size_t>(n), "");
+
+    for (jsize i = 0; i < n; ++i) {
+        fd_vec[static_cast<size_t>(i)] = fd_elems != nullptr ? static_cast<int>(fd_elems[i]) : -1;
+        if (dur_elems != nullptr && i < dur_n) {
+            dur_vec[static_cast<size_t>(i)] = static_cast<int64_t>(dur_elems[i]);
+        }
+        if (uris != nullptr && i < uri_n) {
+            auto jstr = static_cast<jstring>(env->GetObjectArrayElement(uris, i));
+            if (jstr != nullptr) {
+                const char* chars = env->GetStringUTFChars(jstr, nullptr);
+                uri_store[static_cast<size_t>(i)] = chars ? chars : "";
+                env->ReleaseStringUTFChars(jstr, chars);
+                env->DeleteLocalRef(jstr);
+            }
+        }
+        uri_ptrs[static_cast<size_t>(i)] = uri_store[static_cast<size_t>(i)].c_str();
+    }
+
+    const char* logical = nullptr;
+    if (logicalUri != nullptr) {
+        logical = env->GetStringUTFChars(logicalUri, nullptr);
+    }
+
+    trackforge::Engine::Instance().PrepareStems(
+        fd_vec.data(),
+        uri_ptrs.data(),
+        dur_vec.data(),
+        static_cast<int>(n),
+        static_cast<int64_t>(startPositionMs),
+        logical);
+
+    if (logical != nullptr) {
+        env->ReleaseStringUTFChars(logicalUri, logical);
+    }
+    if (fd_elems != nullptr) {
+        env->ReleaseIntArrayElements(fds, fd_elems, JNI_ABORT);
+    }
+    if (dur_elems != nullptr) {
+        env->ReleaseLongArrayElements(durationsMs, dur_elems, JNI_ABORT);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeSetStemGains(
+    JNIEnv* env, jobject /* this */, jfloatArray gains) {
+    if (gains == nullptr) {
+        trackforge::Engine::Instance().SetStemGains(nullptr, 0);
+        return;
+    }
+    const jsize n = env->GetArrayLength(gains);
+    jfloat* raw = env->GetFloatArrayElements(gains, nullptr);
+    trackforge::Engine::Instance().SetStemGains(raw, static_cast<int>(n));
+    if (raw != nullptr) {
+        env->ReleaseFloatArrayElements(gains, raw, JNI_ABORT);
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeStemCount(JNIEnv*, jobject) {
+    return static_cast<jint>(trackforge::Engine::Instance().StemCount());
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareIncomingStems(
+    JNIEnv* env,
+    jobject /* this */,
+    jintArray fds,
+    jobjectArray uris,
+    jlongArray durationsMs,
+    jlong startPositionMs,
+    jstring logicalUri) {
+    if (fds == nullptr) return;
+    const jsize n = env->GetArrayLength(fds);
+    if (n <= 0) return;
+
+    jint* fd_elems = env->GetIntArrayElements(fds, nullptr);
+    jlong* dur_elems = durationsMs != nullptr ? env->GetLongArrayElements(durationsMs, nullptr) : nullptr;
+    const jsize dur_n = durationsMs != nullptr ? env->GetArrayLength(durationsMs) : 0;
+    const jsize uri_n = uris != nullptr ? env->GetArrayLength(uris) : 0;
+
+    std::vector<int> fd_vec(static_cast<size_t>(n));
+    std::vector<int64_t> dur_vec(static_cast<size_t>(n), 0);
+    std::vector<std::string> uri_store(static_cast<size_t>(n));
+    std::vector<const char*> uri_ptrs(static_cast<size_t>(n), "");
+
+    for (jsize i = 0; i < n; ++i) {
+        fd_vec[static_cast<size_t>(i)] = fd_elems != nullptr ? static_cast<int>(fd_elems[i]) : -1;
+        if (dur_elems != nullptr && i < dur_n) {
+            dur_vec[static_cast<size_t>(i)] = static_cast<int64_t>(dur_elems[i]);
+        }
+        if (uris != nullptr && i < uri_n) {
+            auto jstr = static_cast<jstring>(env->GetObjectArrayElement(uris, i));
+            if (jstr != nullptr) {
+                const char* chars = env->GetStringUTFChars(jstr, nullptr);
+                uri_store[static_cast<size_t>(i)] = chars ? chars : "";
+                env->ReleaseStringUTFChars(jstr, chars);
+                env->DeleteLocalRef(jstr);
+            }
+        }
+        uri_ptrs[static_cast<size_t>(i)] = uri_store[static_cast<size_t>(i)].c_str();
+    }
+
+    const char* logical = nullptr;
+    if (logicalUri != nullptr) {
+        logical = env->GetStringUTFChars(logicalUri, nullptr);
+    }
+
+    trackforge::Engine::Instance().PrepareIncomingStems(
+        fd_vec.data(),
+        uri_ptrs.data(),
+        dur_vec.data(),
+        static_cast<int>(n),
+        static_cast<int64_t>(startPositionMs),
+        logical);
+
+    if (logical != nullptr) {
+        env->ReleaseStringUTFChars(logicalUri, logical);
+    }
+    if (fd_elems != nullptr) {
+        env->ReleaseIntArrayElements(fds, fd_elems, JNI_ABORT);
+    }
+    if (dur_elems != nullptr) {
+        env->ReleaseLongArrayElements(durationsMs, dur_elems, JNI_ABORT);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeBeginVariantSwap(
+    JNIEnv*, jobject, jlong crossfadeMs) {
+    trackforge::Engine::Instance().BeginVariantSwap(static_cast<int64_t>(crossfadeMs));
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeIncomingStemCount(JNIEnv*, jobject) {
+    return static_cast<jint>(trackforge::Engine::Instance().IncomingStemCount());
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeSetPracticeOverlay(
+    JNIEnv*,
+    jobject,
+    jint channelIso,
+    jboolean metroOn,
+    jfloat bpm,
+    jint num,
+    jint den,
+    jlong offsetMs,
+    jfloat gain,
+    jint countInBeats) {
+    trackforge::DspSetPracticeOverlay(
+        static_cast<int>(channelIso),
+        metroOn == JNI_TRUE,
+        bpm,
+        static_cast<int>(num),
+        static_cast<int>(den),
+        static_cast<int64_t>(offsetMs),
+        gain,
+        static_cast<int>(countInBeats));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeCountInActive(JNIEnv*, jobject) {
+    return trackforge::DspCountInActive() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeSetLoop(
+    JNIEnv*, jobject, jlong startMs, jlong endMs) {
+    trackforge::Engine::Instance().SetLoop(static_cast<int64_t>(startMs), static_cast<int64_t>(endMs));
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeClearLoop(JNIEnv*, jobject) {
+    trackforge::Engine::Instance().ClearLoop();
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeLoopWrapCount(JNIEnv*, jobject) {
+    return static_cast<jlong>(trackforge::Engine::Instance().LoopWrapCount());
 }
 
 }  // extern "C"

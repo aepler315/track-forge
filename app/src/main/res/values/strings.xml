@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_bar">TrackForge 4×1</string>
+    <string name="widget_bar_desc">Title, artist, and transport</string>
+    <string name="widget_art">TrackForge 4×2</string>
+    <string name="widget_art_desc">Art plus transport</string>
+    <string name="widget_queue">TrackForge 4×4</string>
+    <string name="widget_queue_desc">Art, transport, and upcoming queue</string>
+    <string name="widget_play">Play</string>
+    <string name="widget_pause">Pause</string>
+    <string name="widget_prev">Previous</string>
+    <string name="widget_next">Next</string>
+    <string name="widget_nothing">Nothing playing</string>
+    <string name="shortcut_shuffle">Shuffle All</string>
+    <string name="shortcut_resume">Resume</string>
+    <string name="shortcut_search">Search</string>
+    <string name="shortcut_last_playlist">Last playlist</string>
+</resources>

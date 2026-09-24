@@ -40,6 +40,10 @@ class QueueViewModel @Inject constructor(
         viewModelScope.launch { queueRepository.remove(queueItemId) }
     }
 
+    fun move(fromPosition: Int, toPosition: Int) {
+        viewModelScope.launch { queueRepository.move(fromPosition, toPosition) }
+    }
+
     fun clear() {
         viewModelScope.launch { queueRepository.clear() }
     }

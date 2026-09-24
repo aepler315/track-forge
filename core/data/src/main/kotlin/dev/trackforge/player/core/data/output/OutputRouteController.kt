@@ -3,6 +3,9 @@ package dev.trackforge.player.core.data.output
 import dev.trackforge.player.core.data.QueueRepository
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.playback.AudioEngine
+import dev.trackforge.player.core.settings.DeviceRules
+import dev.trackforge.player.core.settings.SettingsKeys
+import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
@@ -23,6 +26,7 @@ class OutputRouteController @Inject constructor(
     private val dspBuilder: PlaybackDspBuilder,
     private val audioEngine: AudioEngine,
     private val queueRepository: QueueRepository,
+    private val settings: SettingsRepository,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     private var started = false
@@ -49,7 +53,13 @@ class OutputRouteController @Inject constructor(
     }
 
     private suspend fun onRouteChanged(deviceKey: String) {
-        val profile = profiles.resolve(deviceKey)
+        val rules = DeviceRules.parse(settings.observeValue(SettingsKeys.PER_DEVICE_RULES).first())
+        val bound = DeviceRules.ruleFor(rules, deviceKey).profileKey
+        val profile = if (bound.isNullOrBlank()) {
+            profiles.resolve(deviceKey)
+        } else {
+            profiles.resolve(bound)
+        }
         Timber.i(
             "Applying output profile key=%s name=%s limiter=%s sr=%s bal=%.2f width=%.2f mono=%s",
             profile.deviceKey,

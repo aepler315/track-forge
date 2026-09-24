@@ -1,8 +1,15 @@
 package dev.trackforge.player.core.data
 
+import dev.trackforge.player.core.common.SongRating
+import dev.trackforge.player.core.data.browse.SongDelete
+import dev.trackforge.player.core.data.folders.MusicRoots
+import dev.trackforge.player.core.data.playback.MissingVariant
+import dev.trackforge.player.core.data.scan.FileTreeSource
 import dev.trackforge.player.core.database.dao.FolderDao
 import dev.trackforge.player.core.database.dao.RootDao
+import dev.trackforge.player.core.database.DefaultStemProfiles
 import dev.trackforge.player.core.database.dao.SavedMixDao
+import dev.trackforge.player.core.database.dao.StemProfileDao
 import dev.trackforge.player.core.database.dao.StemRegistryDao
 import dev.trackforge.player.core.database.dao.SongDao
 import dev.trackforge.player.core.database.dao.StemDao
@@ -13,10 +20,12 @@ import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.SavedMix
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.model.Stem
+import dev.trackforge.player.core.model.StemProfile
 import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.StemSet
 import dev.trackforge.player.core.model.Variant
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.onStart
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -30,9 +39,12 @@ class DefaultLibraryRepository @Inject constructor(
     private val stemDao: StemDao,
     private val stemRegistryDao: StemRegistryDao,
     private val savedMixDao: SavedMixDao,
+    private val stemProfileDao: StemProfileDao,
+    private val fileTreeSource: FileTreeSource,
 ) : LibraryRepository {
     override fun observeRoots(): Flow<List<Root>> = rootDao.observeAll()
     override fun observeFoldersInRoot(rootId: Long): Flow<List<Folder>> = folderDao.observeByRoot(rootId)
+    override fun observeAllFolders(): Flow<List<Folder>> = folderDao.observeAll()
     override fun observeAllSongs(): Flow<List<Song>> = songDao.observeAll()
     override fun observeSongsInFolder(folderId: Long): Flow<List<Song>> = songDao.observeByFolder(folderId)
     override fun observeVariants(songId: Long): Flow<List<Variant>> = variantDao.observeBySong(songId)
@@ -42,7 +54,72 @@ class DefaultLibraryRepository @Inject constructor(
 
     override fun observeSavedMix(songId: Long): Flow<SavedMix?> = savedMixDao.observe(songId)
 
+    override fun observeStemProfiles(): Flow<List<StemProfile>> =
+        stemProfileDao.observeAll().onStart { ensureStemProfiles() }
+
     override suspend fun saveMix(mix: SavedMix) = savedMixDao.upsert(mix)
 
+    override suspend fun deleteMix(songId: Long) = savedMixDao.delete(songId)
+
+    override suspend fun upsertStemProfile(profile: StemProfile): Long = stemProfileDao.upsert(profile)
+
+    override suspend fun deleteStemProfile(id: Long) = stemProfileDao.delete(id)
+
     override suspend fun addRoot(root: Root): Long = rootDao.upsert(root)
+
+    override suspend fun deleteRoot(rootId: Long) {
+        val remaining = MusicRoots.remove(rootDao.getAll(), rootId)
+        purgeSongRows(songDao.getByRoot(rootId).map { it.id })
+        folderDao.deleteByRoot(rootId)
+        rootDao.deleteById(rootId)
+        remaining.forEach { rootDao.upsert(it) }
+    }
+
+    override suspend fun deleteSongFile(songId: Long): Boolean {
+        val song = songDao.getById(songId) ?: return false
+        if (!SongDelete.canDeleteFile(song)) return false
+        if (!fileTreeSource.delete(song.docUri)) return false
+        purgeSongRows(listOf(songId))
+        return true
+    }
+
+    private suspend fun purgeSongRows(songIds: List<Long>) {
+        if (songIds.isEmpty()) return
+        for (id in songIds) {
+            variantDao.deleteBySong(id)
+            val set = stemSetDao.getBySong(id)
+            if (set != null) {
+                stemDao.deleteByStemSet(set.id)
+                stemSetDao.deleteBySong(id)
+            }
+            savedMixDao.delete(id)
+        }
+        songDao.deleteByIds(songIds)
+    }
+
+    override suspend fun updateFolder(folder: Folder) {
+        folderDao.upsert(folder)
+    }
+
+    override suspend fun stemsForSong(songId: Long): List<Stem> {
+        val set = stemSetDao.getBySong(songId) ?: return emptyList()
+        return stemDao.getByStemSet(set.id)
+    }
+
+    override suspend fun instrumentalUri(songId: Long): String? =
+        MissingVariant.presentInstrumentalUri(variantDao.getBySong(songId))
+
+    override suspend fun savedMixForSong(songId: Long): SavedMix? = savedMixDao.get(songId)
+
+    override suspend fun setFavorite(songId: Long, favorite: Boolean) =
+        songDao.setFavorite(songId, favorite)
+
+    override suspend fun setRating(songId: Long, rating: Int) =
+        songDao.setRating(songId, SongRating.clamp(rating))
+
+    private suspend fun ensureStemProfiles() {
+        if (stemProfileDao.getAll().isEmpty()) {
+            DefaultStemProfiles.seed().forEach { stemProfileDao.upsert(it) }
+        }
+    }
 }

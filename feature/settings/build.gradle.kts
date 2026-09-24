@@ -25,6 +25,7 @@ dependencies {
     implementation(project(":core:ui"))
     implementation(project(":core:common"))
     implementation(project(":engine:audio"))
+    implementation(project(":feature:folders"))
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)

@@ -1,5 +1,7 @@
 package dev.trackforge.player.core.data.playback
 
+import dev.trackforge.player.core.common.Metronome
+import dev.trackforge.player.engine.audio.DspConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -30,12 +32,48 @@ class SimulatedAudioEngine @Inject constructor(
     private var tickJob: Job? = null
     private var pendingNextUri: String? = null
     private var pendingNextDurationMs: Long = 0L
+    private var pendingNextStartMs: Long = 0L
+    private var pendingIncomingStems: List<String> = emptyList()
+    private var pendingIncomingDurationMs: Long = 0L
+    private var pendingIncomingStartMs: Long = 0L
+    private var pendingIncomingLogicalUri: String? = null
     private var armedCrossfadeMs: Long = -1L
+
+    /** Last stem URIs prepared via [prepareStems] — test inspection only. */
+    var lastStemUris: List<String> = emptyList()
+        private set
+
+    /** Last linear gains pushed via [setStemGains] — test inspection only. */
+    var lastStemGains: FloatArray = floatArrayOf()
+        private set
+
+    var lastChannelIso: Int = 0
+        private set
+    var lastMetronomeOn: Boolean = false
+        private set
+    var lastBpm: Float = 120f
+        private set
+    var lastDsp: DspConfig? = null
+        private set
+    private var pendingCountInBeats: Int = 0
+    private var loopStartMs: Long = 0L
+    private var loopEndMs: Long = 0L
+    private var loopOn: Boolean = false
+    var lastLoopStartMs: Long = -1L
+        private set
+    var lastLoopEndMs: Long = -1L
+        private set
 
     override suspend fun prepare(uri: String, durationMs: Long, startPositionMs: Long) {
         stopTicker()
         pendingNextUri = null
+        pendingIncomingStems = emptyList()
+        pendingIncomingLogicalUri = null
         armedCrossfadeMs = -1L
+        lastStemUris = emptyList()
+        loopOn = false
+        lastLoopStartMs = -1L
+        lastLoopEndMs = -1L
         val clamped = startPositionMs.coerceIn(0L, max(0L, durationMs))
         _state.value = EnginePlaybackState(
             isPlaying = false,
@@ -52,6 +90,9 @@ class SimulatedAudioEngine @Inject constructor(
     override suspend fun prepareNext(uri: String, durationMs: Long, startPositionMs: Long) {
         pendingNextUri = uri
         pendingNextDurationMs = max(0L, durationMs)
+        pendingNextStartMs = startPositionMs.coerceAtLeast(0L)
+        pendingIncomingStems = emptyList()
+        pendingIncomingLogicalUri = null
         _state.update {
             it.copy(hasNextPrepared = true, nextUri = uri, transitionComplete = false)
         }
@@ -69,6 +110,9 @@ class SimulatedAudioEngine @Inject constructor(
 
     override fun cancelNext() {
         pendingNextUri = null
+        pendingNextStartMs = 0L
+        pendingIncomingStems = emptyList()
+        pendingIncomingLogicalUri = null
         armedCrossfadeMs = -1L
         _state.update {
             it.copy(hasNextPrepared = false, nextUri = null)
@@ -86,7 +130,58 @@ class SimulatedAudioEngine @Inject constructor(
             _state.update { it.copy(positionMs = 0L, ended = false) }
         }
         _state.update { it.copy(isPlaying = true, ended = false) }
+        val countIn = pendingCountInBeats
+        pendingCountInBeats = 0
+        if (countIn > 0) {
+            val waitMs = (Metronome.grid(lastBpm).beatMs * countIn).toLong()
+            scope.launch {
+                delay(waitMs)
+                if (_state.value.isPlaying) startTicker()
+            }
+            return
+        }
         startTicker()
+    }
+
+    override fun setLoop(startMs: Long, endMs: Long) {
+        if (endMs <= startMs) {
+            clearLoop()
+            return
+        }
+        loopStartMs = startMs.coerceAtLeast(0L)
+        loopEndMs = endMs
+        loopOn = true
+        lastLoopStartMs = loopStartMs
+        lastLoopEndMs = loopEndMs
+    }
+
+    override fun clearLoop() {
+        loopOn = false
+        loopStartMs = 0L
+        loopEndMs = 0L
+        lastLoopStartMs = -1L
+        lastLoopEndMs = -1L
+        _state.update { it.copy(loopWrapCount = 0L) }
+    }
+
+    override fun setPracticeOverlay(
+        channelIso: Int,
+        metronomeOn: Boolean,
+        bpm: Float,
+        timeSigNum: Int,
+        timeSigDen: Int,
+        downbeatOffsetMs: Long,
+        metronomeGain: Float,
+        countInBeats: Int,
+    ) {
+        lastChannelIso = channelIso
+        lastMetronomeOn = metronomeOn
+        lastBpm = if (bpm > 1f) bpm else 120f
+        pendingCountInBeats = countInBeats.coerceAtLeast(0)
+    }
+
+    override fun configureDsp(config: DspConfig) {
+        lastDsp = config
     }
 
     override fun pause() {
@@ -107,7 +202,89 @@ class SimulatedAudioEngine @Inject constructor(
 
     override fun release() {
         stopTicker()
+        lastStemUris = emptyList()
+        lastStemGains = floatArrayOf()
         _state.value = EnginePlaybackState()
+    }
+
+    override suspend fun prepareStems(
+        lanes: List<StemLaneSpec>,
+        durationMs: Long,
+        startPositionMs: Long,
+        logicalUri: String,
+    ) {
+        lastStemUris = lanes.map { it.uri }
+        lastStemGains = FloatArray(lanes.size) { 1f }
+        pendingIncomingStems = emptyList()
+        pendingIncomingLogicalUri = null
+        prepare(logicalUri, durationMs, startPositionMs)
+        lastStemUris = lanes.map { it.uri }
+    }
+
+    override suspend fun prepareIncomingStems(
+        lanes: List<StemLaneSpec>,
+        durationMs: Long,
+        startPositionMs: Long,
+        logicalUri: String,
+    ): Boolean {
+        if (lanes.isEmpty()) return false
+        pendingIncomingStems = lanes.map { it.uri }
+        pendingIncomingDurationMs = max(0L, durationMs)
+        pendingIncomingStartMs = startPositionMs.coerceAtLeast(0L)
+        pendingIncomingLogicalUri = logicalUri
+        pendingNextUri = null
+        _state.update { it.copy(hasNextPrepared = true, nextUri = logicalUri) }
+        return true
+    }
+
+    @Suppress("UNUSED_PARAMETER")
+    override fun beginVariantSwap(crossfadeMs: Long) {
+        val incomingLogical = pendingIncomingLogicalUri
+        if (incomingLogical != null && pendingIncomingStems.isNotEmpty()) {
+            lastStemUris = pendingIncomingStems
+            if (lastStemGains.size != pendingIncomingStems.size) {
+                lastStemGains = FloatArray(pendingIncomingStems.size) { 1f }
+            }
+            val pos = pendingIncomingStartMs.coerceIn(0L, max(0L, pendingIncomingDurationMs))
+            pendingIncomingStems = emptyList()
+            pendingIncomingLogicalUri = null
+            pendingNextUri = null
+            armedCrossfadeMs = -1L
+            _state.update {
+                it.copy(
+                    preparedUri = incomingLogical,
+                    durationMs = pendingIncomingDurationMs,
+                    positionMs = pos,
+                    hasNextPrepared = false,
+                    nextUri = null,
+                    transitionComplete = false,
+                    ended = false,
+                )
+            }
+            return
+        }
+        val uri = pendingNextUri ?: return
+        val dur = pendingNextDurationMs
+        val pos = pendingNextStartMs.coerceIn(0L, max(0L, dur))
+        pendingNextUri = null
+        armedCrossfadeMs = -1L
+        lastStemUris = emptyList()
+        lastStemGains = floatArrayOf()
+        _state.update {
+            it.copy(
+                preparedUri = uri,
+                durationMs = dur,
+                positionMs = pos,
+                hasNextPrepared = false,
+                nextUri = null,
+                transitionComplete = false,
+                ended = false,
+            )
+        }
+    }
+
+    override fun setStemGains(linearGains: FloatArray) {
+        lastStemGains = linearGains.copyOf()
     }
 
     private fun startTicker() {
@@ -120,6 +297,18 @@ class SimulatedAudioEngine @Inject constructor(
                 val snapshot = _state.value
                 if (!snapshot.isPlaying) break
                 val next = min(snapshot.positionMs + TICK_MS, snapshot.durationMs)
+                if (loopOn && loopEndMs > loopStartMs && next >= loopEndMs) {
+                    // §8.7 wrap: 5 ms xfade is sub-tick here; count the wrap and jump to A.
+                    _state.update {
+                        it.copy(
+                            positionMs = loopStartMs,
+                            loopWrapCount = it.loopWrapCount + 1,
+                            ended = false,
+                            isPlaying = true,
+                        )
+                    }
+                    continue
+                }
                 val atEnd = snapshot.durationMs > 0 && next >= snapshot.durationMs
                 if (atEnd && pendingNextUri != null && armedCrossfadeMs == 0L) {
                     promoteNext()

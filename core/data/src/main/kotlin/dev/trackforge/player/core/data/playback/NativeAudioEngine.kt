@@ -16,6 +16,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import kotlin.math.pow
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -158,11 +159,165 @@ class NativeAudioEngine @Inject constructor(
         _state.value = EnginePlaybackState()
     }
 
-    override fun configureDsp(config: DspConfig) {
+    override fun setPracticeOverlay(
+        channelIso: Int,
+        metronomeOn: Boolean,
+        bpm: Float,
+        timeSigNum: Int,
+        timeSigDen: Int,
+        downbeatOffsetMs: Long,
+        metronomeGain: Float,
+        countInBeats: Int,
+    ) {
         try {
-            NativeEngine.configureDsp(config)
+            NativeEngine.setPracticeOverlay(
+                channelIso = channelIso,
+                metronomeOn = metronomeOn,
+                bpm = bpm,
+                timeSigNum = timeSigNum,
+                timeSigDen = timeSigDen,
+                downbeatOffsetMs = downbeatOffsetMs,
+                metronomeGain = metronomeGain,
+                countInBeats = countInBeats,
+            )
+        } catch (t: Throwable) {
+            Timber.e(t, "NativeEngine.setPracticeOverlay failed")
+        }
+    }
+
+    override fun setLoop(startMs: Long, endMs: Long) {
+        try {
+            NativeEngine.setLoop(startMs, endMs)
+        } catch (t: Throwable) {
+            Timber.e(t, "NativeEngine.setLoop failed")
+        }
+        syncFromNative(isPlaying = _state.value.isPlaying)
+    }
+
+    override fun clearLoop() {
+        try {
+            NativeEngine.clearLoop()
+        } catch (t: Throwable) {
+            Timber.e(t, "NativeEngine.clearLoop failed")
+        }
+        syncFromNative(isPlaying = _state.value.isPlaying)
+    }
+
+    private var lastDsp: DspConfig = DspConfig()
+    private var duckGainDb: Float = 0f
+
+    override fun configureDsp(config: DspConfig) {
+        lastDsp = config
+        applyDsp()
+    }
+
+    override fun setDuckGainDb(db: Float) {
+        duckGainDb = db
+        applyDsp()
+    }
+
+    private fun applyDsp() {
+        val lin = 10f.pow(duckGainDb / 20f).coerceIn(0f, 1f)
+        try {
+            NativeEngine.configureDsp(lastDsp.copy(masterVolume = lastDsp.masterVolume * lin))
         } catch (t: Throwable) {
             Timber.e(t, "NativeEngine.configureDsp failed")
+        }
+    }
+
+    override suspend fun prepareStems(
+        lanes: List<StemLaneSpec>,
+        durationMs: Long,
+        startPositionMs: Long,
+        logicalUri: String,
+    ) {
+        if (lanes.isEmpty()) {
+            prepare(logicalUri, durationMs, startPositionMs)
+            return
+        }
+        stopPoll()
+        withContext(Dispatchers.IO) {
+            try {
+                NativeEngine.release()
+                val fds = IntArray(lanes.size) { -1 }
+                val uris = Array(lanes.size) { i -> lanes[i].uri }
+                val durs = LongArray(lanes.size) { i -> lanes[i].durationMs }
+                lanes.forEachIndexed { i, lane ->
+                    try {
+                        val pfd = context.contentResolver.openFileDescriptor(openableUri(lane.uri), "r")
+                        if (pfd != null) {
+                            fds[i] = pfd.detachFd()
+                        } else {
+                            Timber.w("prepareStems: openFileDescriptor null for %s", lane.uri)
+                        }
+                    } catch (t: Throwable) {
+                        Timber.e(t, "prepareStems: failed to open %s", lane.uri)
+                    }
+                }
+                NativeEngine.prepareStems(fds, uris, durs, startPositionMs, logicalUri)
+            } catch (t: Throwable) {
+                Timber.e(t, "Native prepareStems failed — falling back to first lane URI")
+                try {
+                    val first = lanes.first()
+                    openPrimary(first.uri, durationMs, startPositionMs)
+                } catch (t2: Throwable) {
+                    Timber.e(t2, "Stem fallback prepare also failed")
+                }
+            }
+        }
+        syncFromNative(isPlaying = false)
+    }
+
+    override suspend fun prepareIncomingStems(
+        lanes: List<StemLaneSpec>,
+        durationMs: Long,
+        startPositionMs: Long,
+        logicalUri: String,
+    ): Boolean {
+        if (lanes.isEmpty()) return false
+        val opened = withContext(Dispatchers.IO) {
+            try {
+                val fds = IntArray(lanes.size) { -1 }
+                val uris = Array(lanes.size) { i -> lanes[i].uri }
+                val durs = LongArray(lanes.size) { i -> lanes[i].durationMs }
+                lanes.forEachIndexed { i, lane ->
+                    try {
+                        val pfd = context.contentResolver.openFileDescriptor(openableUri(lane.uri), "r")
+                        if (pfd != null) {
+                            fds[i] = pfd.detachFd()
+                        } else {
+                            Timber.w("prepareIncomingStems: openFileDescriptor null for %s", lane.uri)
+                        }
+                    } catch (t: Throwable) {
+                        Timber.e(t, "prepareIncomingStems: failed to open %s", lane.uri)
+                    }
+                }
+                NativeEngine.prepareIncomingStems(fds, uris, durs, startPositionMs, logicalUri)
+                NativeEngine.incomingStemCount() > 0
+            } catch (t: Throwable) {
+                Timber.e(t, "Native prepareIncomingStems failed")
+                false
+            }
+        }
+        syncFromNative(isPlaying = _state.value.isPlaying)
+        return opened
+    }
+
+    override fun beginVariantSwap(crossfadeMs: Long) {
+        try {
+            NativeEngine.beginVariantSwap(crossfadeMs)
+        } catch (t: Throwable) {
+            Timber.e(t, "beginVariantSwap failed")
+        }
+        startPoll()
+        syncFromNative(isPlaying = null)
+    }
+
+    override fun setStemGains(linearGains: FloatArray) {
+        try {
+            NativeEngine.setStemGains(linearGains)
+        } catch (t: Throwable) {
+            Timber.e(t, "NativeEngine.setStemGains failed")
         }
     }
 
@@ -221,6 +376,7 @@ class NativeAudioEngine @Inject constructor(
                 hasNextPrepared = hasNext,
                 nextUri = next,
                 transitionComplete = transition,
+                loopWrapCount = NativeEngine.loopWrapCount(),
             )
         } catch (t: Throwable) {
             Timber.e(t, "syncFromNative failed")

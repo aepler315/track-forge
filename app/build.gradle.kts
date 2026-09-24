@@ -88,6 +88,8 @@ dependencies {
     implementation(project(":feature:queue"))
     implementation(project(":feature:nowplaying"))
     implementation(project(":feature:settings"))
+    implementation(project(":feature:playlists"))
+    implementation(project(":feature:browse"))
 
     // Compose
     implementation(platform(libs.compose.bom))
@@ -107,6 +109,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.service)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.media)
+    implementation(libs.androidx.biometric)
+    implementation(libs.androidx.fragment.ktx)
 
     // Media3 — MediaLibraryService drives notification/lock-screen (§I). NOT used for decode (§2).
     implementation(libs.media3.session)

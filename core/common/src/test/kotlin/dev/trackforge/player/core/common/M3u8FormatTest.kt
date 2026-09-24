@@ -59,4 +59,26 @@ class M3u8FormatTest {
 
         assertThat(roundTripped).containsExactlyElementsIn(original).inOrder()
     }
+
+    @Test
+    fun `parse strips a UTF-8 BOM`() {
+        val content = "\uFEFF#EXTM3U\nTrack.flac\n"
+        assertThat(M3u8Format.parse(content).map { it.relPath }).containsExactly("Track.flac")
+    }
+
+    @Test
+    fun `playlist name strips m3u8 and m3u extensions`() {
+        assertThat(M3u8Format.playlistNameFromFileName("Road Trip.m3u8")).isEqualTo("Road Trip")
+        assertThat(M3u8Format.playlistNameFromFileName("mix.M3U")).isEqualTo("mix")
+        assertThat(M3u8Format.playlistNameFromFileName("folder/nested.m3u8")).isEqualTo("nested")
+        assertThat(M3u8Format.playlistNameFromFileName("   .m3u8")).isEqualTo("Playlist")
+    }
+
+    @Test
+    fun `export file name is a single safe path segment`() {
+        assertThat(M3u8Format.exportFileName("Road Trip")).isEqualTo("Road Trip.m3u8")
+        assertThat(M3u8Format.exportFileName("a/b:c")).isEqualTo("a_b_c.m3u8")
+        assertThat(M3u8Format.exportFileName("already.m3u8")).isEqualTo("already.m3u8")
+        assertThat(M3u8Format.exportFileName("  ")).isEqualTo("Playlist.m3u8")
+    }
 }

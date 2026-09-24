@@ -101,4 +101,12 @@ class QueueRepositoryRoomIntegrationTest {
         assertThat(state.currentQueueItemId).isEqualTo(42L)
         assertThat(state.positionMs).isEqualTo(15_000L)
     }
+
+    @Test
+    fun `playback state persists context type and id`() = runBlocking {
+        repository.setContext("album", "4\u0001City of Evil")
+        val state = repository.observePlaybackState().first()
+        assertThat(state.contextType).isEqualTo("album")
+        assertThat(state.contextId).isEqualTo("4\u0001City of Evil")
+    }
 }

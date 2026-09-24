@@ -31,6 +31,9 @@ class AudioRouteMonitor @Inject constructor(
     private val _deviceKey = MutableStateFlow(resolveActiveKey())
     val deviceKey: StateFlow<String> = _deviceKey.asStateFlow()
 
+    private val _seenBluetooth = MutableStateFlow<List<SeenBluetooth>>(emptyList())
+    val seenBluetooth: StateFlow<List<SeenBluetooth>> = _seenBluetooth.asStateFlow()
+
     private val callback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
             publish()
@@ -64,7 +67,23 @@ class AudioRouteMonitor @Inject constructor(
                 Timber.i("Audio route → %s", key)
                 _deviceKey.value = key
             }
+            rememberBluetooth()
         }
+    }
+
+    private fun rememberBluetooth() {
+        val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val found = devices.filter { it.isSink && isBluetooth(it) }.map { info ->
+            SeenBluetooth(key = btKey(info), displayName = info.productName?.toString()?.ifBlank { null } ?: "Bluetooth")
+        }
+        if (found.isEmpty()) return
+        val merged = (_seenBluetooth.value + found).distinctBy { it.key }
+        if (merged != _seenBluetooth.value) _seenBluetooth.value = merged
+    }
+
+    private fun isBluetooth(info: AudioDeviceInfo): Boolean {
+        if (info.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) return true
+        return Build.VERSION.SDK_INT >= 31 && info.type == AudioDeviceInfo.TYPE_BLE_HEADSET
     }
 
     private fun resolveActiveKey(): String {
@@ -105,3 +124,5 @@ class AudioRouteMonitor @Inject constructor(
         }
     }
 }
+
+data class SeenBluetooth(val key: String, val displayName: String)

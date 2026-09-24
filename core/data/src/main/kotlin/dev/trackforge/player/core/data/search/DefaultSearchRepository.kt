@@ -18,12 +18,14 @@ class DefaultSearchRepository @Inject constructor(
     private val folderDao: FolderDao,
 ) : SearchRepository {
 
-    override suspend fun searchSongs(query: String): List<Song> {
+    override suspend fun searchSongs(query: String, privateRevealed: Boolean): List<Song> {
         val folded = fold(query)
         val tokens = folded.split(Regex("""\s+""")).map { it.filter(Char::isLetterOrDigit) }.filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return emptyList()
 
-        val excludedFolderIds = excludedFolderIds(folderDao.getAll(), FolderFlag.EXCL_SEARCH)
+        val folders = folderDao.getAll()
+        val excludedFolderIds = excludedFolderIds(folders, FolderFlag.EXCL_SEARCH) +
+            if (privateRevealed) emptySet() else excludedFolderIds(folders, FolderFlag.PRIVATE)
 
         // OR-of-prefix-tokens: AND semantics would drop items matching only some query words,
         // but §7's golden test expects those to rank *below* strong matches, not vanish.

@@ -28,7 +28,22 @@ DspBus& DspBus::Instance() {
 }
 
 void DspBus::Configure(const DspParams& params) {
+    // Practice overlay is owned by SetPracticeOverlay — don't let a DSP snapshot wipe it.
+    const int iso = params_.channelIso;
+    const bool metroOn = params_.metroOn;
+    const float metroBpm = params_.metroBpm;
+    const int metroNum = params_.metroNum;
+    const int metroDen = params_.metroDen;
+    const int64_t metroOffsetMs = params_.metroOffsetMs;
+    const float metroGain = params_.metroGain;
     params_ = params;
+    params_.channelIso = iso;
+    params_.metroOn = metroOn;
+    params_.metroBpm = metroBpm;
+    params_.metroNum = metroNum;
+    params_.metroDen = metroDen;
+    params_.metroOffsetMs = metroOffsetMs;
+    params_.metroGain = metroGain;
     if (params_.sampleRate <= 0) params_.sampleRate = 48000;
     if (params_.eqBandCount < 0) params_.eqBandCount = 0;
     if (params_.eqBandCount > DspParams::kMaxEqBands) {
@@ -72,6 +87,34 @@ int DspBus::SourceFramesFor(int outFrames) {
     return stretch_.SourceFramesFor(outFrames);
 }
 
+void DspBus::SetPracticeOverlay(int channelIso, bool metroOn, float bpm, int num, int den,
+                                int64_t offsetMs, float gain, int countInBeats) {
+    params_.channelIso = channelIso < 0 ? 0 : (channelIso > 2 ? 2 : channelIso);
+    params_.metroOn = metroOn;
+    params_.metroBpm = bpm > 1.f ? bpm : 120.f;
+    params_.metroNum = num > 0 ? num : 4;
+    params_.metroDen = den > 0 ? den : 4;
+    params_.metroOffsetMs = offsetMs < 0 ? 0 : offsetMs;
+    params_.metroGain = gain < 0.f ? 0.f : (gain > 1.f ? 1.f : gain);
+    params_.countInBeats = countInBeats < 0 ? 0 : countInBeats;
+    if (countInBeats > 0) {
+        count_in_beats_left_ = countInBeats;
+        count_in_playhead_ms_ = 0;
+        last_count_in_beat_ = -1;
+    } else {
+        count_in_beats_left_ = 0;
+    }
+    unity_ = IsUnity();
+}
+
+void DspBus::SetSourceTimeMs(int64_t sourceMs) {
+    source_time_ms_ = sourceMs < 0 ? 0 : sourceMs;
+}
+
+bool DspBus::CountInActive() const {
+    return count_in_beats_left_ > 0;
+}
+
 bool DspBus::IsUnity() const {
     if (std::fabs(params_.trimDb) > 1e-6f) return false;
     if (std::fabs(params_.rgGainDb) > 1e-6f) return false;
@@ -93,6 +136,8 @@ bool DspBus::IsUnity() const {
     if (params_.mono) return false;
     if (std::fabs(params_.balance) > 1e-6f) return false;
     if (std::fabs(params_.width - 1.f) > 1e-6f) return false;
+    if (params_.channelIso != 0) return false;
+    if (params_.metroOn || count_in_beats_left_ > 0) return false;
     // Limiter and dither: treat as non-unity when enabled so null tests can disable them.
     if (params_.limiterOn) return false;
     if (params_.ditherOn && params_.outputBitDepth == 16) return false;
@@ -225,9 +270,10 @@ void DspBus::ProcessPostStretch(float* io, int frames, int channels) {
         reverb_.Process(io, frames, channels);
     }
 
-    // Spatial from output profile.
+    // Spatial from output profile + channel isolation (§11).
     if (channels >= 2 && (params_.mono || std::fabs(params_.balance) > 1e-6f ||
-                          std::fabs(params_.width - 1.f) > 1e-6f)) {
+                          std::fabs(params_.width - 1.f) > 1e-6f ||
+                          params_.channelIso != 0)) {
         const float bal = params_.balance < -1.f ? -1.f : (params_.balance > 1.f ? 1.f : params_.balance);
         const float pan = (bal + 1.f) * 0.7853981633974483f;
         const float panL = std::cos(pan);
@@ -245,8 +291,20 @@ void DspBus::ProcessPostStretch(float* io, int frames, int channels) {
                 L = m + s;
                 R = m - s;
             }
+            if (params_.channelIso == 1) R = 0.f;
+            if (params_.channelIso == 2) L = 0.f;
             io[i * channels + 0] = L * panL;
             io[i * channels + 1] = R * panR;
+        }
+    }
+
+    const bool countIn = count_in_beats_left_ > 0;
+    if (params_.metroOn || countIn) {
+        const int64_t t0 = countIn ? count_in_playhead_ms_ : source_time_ms_;
+        MixMetronome(io, frames, channels, t0, countIn);
+        if (countIn) {
+            const int sr = params_.sampleRate > 0 ? params_.sampleRate : 48000;
+            count_in_playhead_ms_ += (static_cast<int64_t>(frames) * 1000) / sr;
         }
     }
 
@@ -256,6 +314,38 @@ void DspBus::ProcessPostStretch(float* io, int frames, int channels) {
 
     if (params_.ditherOn && params_.outputBitDepth == 16) {
         ProcessDither(io, frames, channels);
+    }
+}
+
+void DspBus::MixMetronome(float* io, int frames, int channels, int64_t sourceStartMs, bool countIn) {
+    if (frames <= 0 || channels <= 0) return;
+    const int sr = params_.sampleRate > 0 ? params_.sampleRate : 48000;
+    const float bpm = params_.metroBpm > 1.f ? params_.metroBpm : 120.f;
+    const float beatMs = 60000.f / bpm;
+    const int num = params_.metroNum > 0 ? params_.metroNum : 4;
+    const float gain = params_.metroGain;
+    const float clickMs = 8.f;
+    const float twoPi = 6.28318530718f;
+    for (int i = 0; i < frames; ++i) {
+        const float tMs = static_cast<float>(sourceStartMs) + (1000.f * static_cast<float>(i) / static_cast<float>(sr));
+        const float shifted = tMs - static_cast<float>(params_.metroOffsetMs);
+        if (shifted < 0.f) continue;
+        const int beat = static_cast<int>(shifted / beatMs);
+        const float phaseMs = shifted - static_cast<float>(beat) * beatMs;
+        if (countIn && beat != last_count_in_beat_ && beat >= 0) {
+            if (last_count_in_beat_ >= 0 && count_in_beats_left_ > 0) {
+                --count_in_beats_left_;
+            }
+            last_count_in_beat_ = beat;
+        }
+        if (phaseMs < 0.f || phaseMs > clickMs) continue;
+        const bool accent = (beat % num) == 0;
+        const float hz = accent ? 2000.f : 1000.f;
+        const float amp = gain * (accent ? 1.f : 0.55f) * (1.f - phaseMs / clickMs);
+        const float s = amp * std::sin(twoPi * hz * (phaseMs * 0.001f));
+        for (int c = 0; c < channels; ++c) {
+            io[i * channels + c] += s;
+        }
     }
 }
 
@@ -372,6 +462,19 @@ void DspSetSampleRate(int sampleRate) {
 
 bool DspIsUnity() {
     return DspBus::Instance().IsUnity();
+}
+
+void DspSetPracticeOverlay(int channelIso, bool metroOn, float bpm, int num, int den,
+                           int64_t offsetMs, float gain, int countInBeats) {
+    DspBus::Instance().SetPracticeOverlay(channelIso, metroOn, bpm, num, den, offsetMs, gain, countInBeats);
+}
+
+void DspSetSourceTimeMs(int64_t sourceMs) {
+    DspBus::Instance().SetSourceTimeMs(sourceMs);
+}
+
+bool DspCountInActive() {
+    return DspBus::Instance().CountInActive();
 }
 
 }  // namespace trackforge

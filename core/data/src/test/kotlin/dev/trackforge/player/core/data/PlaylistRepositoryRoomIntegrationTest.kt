@@ -74,6 +74,14 @@ class PlaylistRepositoryRoomIntegrationTest {
     }
 
     @Test
+    fun `blank playlist names fall back to Playlist`() = runBlocking {
+        val id = repository.createPlaylist("   ")
+        assertThat(repository.observePlaylists().first().single().name).isEqualTo("Playlist")
+        repository.renamePlaylist(id, "")
+        assertThat(repository.observePlaylists().first().single().name).isEqualTo("Playlist")
+    }
+
+    @Test
     fun `deleting a playlist deletes its items too`() = runBlocking {
         val songId = insertSong("solo", "Solo.flac")
         val playlistId = repository.createPlaylist("Temp")

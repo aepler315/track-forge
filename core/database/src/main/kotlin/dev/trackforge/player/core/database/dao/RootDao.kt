@@ -15,6 +15,9 @@ interface RootDao {
     @Query("SELECT * FROM roots WHERE enabled = 1 ORDER BY sortOrder")
     suspend fun getAllEnabled(): List<Root>
 
+    @Query("SELECT * FROM roots ORDER BY sortOrder")
+    suspend fun getAll(): List<Root>
+
     @Query("SELECT * FROM roots WHERE id = :id")
     suspend fun getById(id: Long): Root?
 
@@ -23,4 +26,7 @@ interface RootDao {
 
     @Delete
     suspend fun delete(root: Root)
+
+    @Query("DELETE FROM roots WHERE id = :id")
+    suspend fun deleteById(id: Long)
 }

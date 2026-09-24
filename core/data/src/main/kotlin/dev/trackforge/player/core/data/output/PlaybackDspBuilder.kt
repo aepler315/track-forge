@@ -79,7 +79,7 @@ class PlaybackDspBuilder @Inject constructor(
         }
 
         return DspConfig(
-            trimDb = 0f,
+            trimDb = practice?.trimDb?.coerceIn(-15f, 15f) ?: 0f,
             rgGainDb = rg.gainDb,
             rgPeak = rg.peak?.takeIf { it > 0f } ?: 1f,
             rgPreampDb = basePreamp + profileOffset,

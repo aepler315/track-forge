@@ -44,7 +44,10 @@ data class Song(
     val cueSourceSongId: Long? = null,
     val cueStartMs: Long? = null,
     val cueEndMs: Long? = null,
-    /** Cached art resolution source/URI per the §15 precedence chain; null until the art pipeline resolves one. */
+    /**
+     * §15 art: null = not resolved; `none` = resolved empty; `embedded:<uri>` / folder URI /
+     * `user:<uri>` per the ArtSource precedence encoding.
+     */
     val artSource: String? = null,
     /** 0-10 half-stars. */
     val rating: Int = 0,

@@ -64,4 +64,52 @@ class SafFileTreeSource @Inject constructor(
             context.contentResolver.openInputStream(Uri.parse(docUri))?.use { it.readBytes() }
         }.getOrNull()
     }
+
+    override suspend fun writeBytes(docUri: String, bytes: ByteArray): Boolean {
+        return runCatching {
+            context.contentResolver.openOutputStream(Uri.parse(docUri))?.use { it.write(bytes) } != null
+        }.getOrDefault(false)
+    }
+
+    override suspend fun delete(docUri: String): Boolean {
+        return runCatching {
+            DocumentsContract.deleteDocument(context.contentResolver, Uri.parse(docUri))
+        }.getOrDefault(false)
+    }
+
+    override suspend fun readSibling(docUri: String, name: String): ByteArray? {
+        val parent = parentDocumentUri(docUri) ?: return null
+        val listed = listChildren(parent.toString()).firstOrNull {
+            !it.isDirectory && it.name.equals(name, ignoreCase = true)
+        } ?: return null
+        return readBytes(listed.docUri)
+    }
+
+    override suspend fun writeSibling(docUri: String, name: String, bytes: ByteArray): Boolean {
+        return runCatching {
+            val parent = parentDocumentUri(docUri) ?: return false
+            val existing = listChildren(parent.toString()).firstOrNull {
+                !it.isDirectory && it.name.equals(name, ignoreCase = true)
+            }
+            val target = existing?.docUri?.let { Uri.parse(it) }
+                ?: DocumentsContract.createDocument(
+                    context.contentResolver,
+                    parent,
+                    "text/plain",
+                    name,
+                )
+                ?: return false
+            context.contentResolver.openOutputStream(target, "wt")?.use { it.write(bytes) } != null
+        }.getOrDefault(false)
+    }
+
+    /** Parent folder of a tree-document URI, or null when the id has no `/` segment. */
+    private fun parentDocumentUri(docUri: String): Uri? {
+        val uri = Uri.parse(docUri)
+        if (!DocumentsContract.isDocumentUri(context, uri)) return null
+        val docId = DocumentsContract.getDocumentId(uri)
+        val parentId = docId.substringBeforeLast('/', missingDelimiterValue = "")
+        if (parentId.isEmpty() || parentId == docId) return null
+        return DocumentsContract.buildDocumentUriUsingTree(uri, parentId)
+    }
 }

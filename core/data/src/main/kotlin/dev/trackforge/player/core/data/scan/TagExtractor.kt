@@ -18,6 +18,10 @@ data class ExtractedTags(
     val sampleRate: Int?,
     val bitrate: Int?,
     val channels: Int?,
+    /** §15: true when the file has an embedded picture (APIC / METADATA_BLOCK_PICTURE / covr). */
+    val hasEmbeddedArt: Boolean = false,
+    /** Embedded unsynced lyrics (USLT / LYRICS). Null when the tag is absent. */
+    val lyrics: String? = null,
 )
 
 interface TagExtractor {

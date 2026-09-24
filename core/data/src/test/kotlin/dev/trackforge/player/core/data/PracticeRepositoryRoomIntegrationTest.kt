@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
 import dev.trackforge.player.core.database.AppDatabase
+import dev.trackforge.player.core.model.PracticeState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -64,6 +65,22 @@ class PracticeRepositoryRoomIntegrationTest {
     }
 
     @Test
+    fun `loop and marker names can be renamed and blank is rejected`() = runBlocking {
+        val loopId = repository.addLoop(songId = 1, name = "Intro", startMs = 0, endMs = 1_000)
+        val markerId = repository.addMarker(songId = 1, label = "Cue", positionMs = 500)
+
+        repository.setLoopName(1, loopId, "  Solo   lick  ")
+        repository.setMarkerLabel(1, markerId, " Chorus ")
+        assertThat(repository.observeLoops(1).first().single().name).isEqualTo("Solo lick")
+        assertThat(repository.observeMarkers(1).first().single().label).isEqualTo("Chorus")
+
+        repository.setLoopName(1, loopId, "   ")
+        repository.setMarkerLabel(1, markerId, "")
+        assertThat(repository.observeLoops(1).first().single().name).isEqualTo("Solo lick")
+        assertThat(repository.observeMarkers(1).first().single().label).isEqualTo("Chorus")
+    }
+
+    @Test
     fun `markers are ordered by position and reindexed on removal`() = runBlocking {
         repository.addMarker(songId = 1, label = "Verse 2", positionMs = 20_000)
         repository.addMarker(songId = 1, label = "Chorus", positionMs = 40_000)
@@ -90,5 +107,62 @@ class PracticeRepositoryRoomIntegrationTest {
         val state = repository.observeState(42).first()
         assertThat(state.speedPct).isEqualTo(75)
         assertThat(state.lastPositionMs).isEqualTo(12_345)
+    }
+
+    @Test
+    fun `clear song drops loops markers and overlay`() = runBlocking {
+        val loopId = repository.addLoop(songId = 1, name = "Lick", startMs = 0, endMs = 1_000)
+        repository.addMarker(songId = 1, label = "Cue", positionMs = 500)
+        repository.setSpeed(songId = 1, speedPct = 80)
+        repository.setNotes(songId = 1, notes = "solo")
+        repository.setActiveLoop(songId = 1, loopId = loopId)
+
+        repository.clearSong(1)
+
+        assertThat(repository.observeLoops(1).first()).isEmpty()
+        assertThat(repository.observeMarkers(1).first()).isEmpty()
+        val state = repository.observeState(1).first()
+        assertThat(state.speedPct).isEqualTo(100)
+        assertThat(state.notes).isEmpty()
+        assertThat(state.activeLoopId).isNull()
+    }
+
+    @Test
+    fun `loop play count and color persist`() = runBlocking {
+        val id = repository.addLoop(
+            songId = 1,
+            name = "Lick",
+            startMs = 1_000,
+            endMs = 2_000,
+            playCount = 4,
+            colorArgb = 0xFFE53935.toInt(),
+        )
+        val saved = repository.observeLoops(1).first().single()
+        assertThat(saved.id).isEqualTo(id)
+        assertThat(saved.playCount).isEqualTo(4)
+        assertThat(saved.colorArgb).isEqualTo(0xFFE53935.toInt())
+
+        repository.setLoopPlayCount(1, id, 0)
+        repository.setLoopColor(1, id, 0xFF43A047.toInt())
+        val updated = repository.observeLoops(1).first().single()
+        assertThat(updated.playCount).isEqualTo(0)
+        assertThat(updated.colorArgb).isEqualTo(0xFF43A047.toInt())
+    }
+
+    @Test
+    fun `practice overlay fields persist bpm trim notes and isolation`() = runBlocking {
+        repository.setBpm(songId = 7, bpm = 96f, downbeatOffsetMs = 120)
+        repository.setTrimDb(songId = 7, trimDb = -3.5f)
+        repository.setNotes(songId = 7, notes = "bridge is in 7/8")
+        repository.setChannelIso(songId = 7, channelIso = PracticeState.ISO_RIGHT)
+        repository.setMetronomeOn(songId = 7, on = true)
+
+        val state = repository.observeState(7).first()
+        assertThat(state.bpm).isEqualTo(96f)
+        assertThat(state.downbeatOffsetMs).isEqualTo(120L)
+        assertThat(state.trimDb).isEqualTo(-3.5f)
+        assertThat(state.notes).isEqualTo("bridge is in 7/8")
+        assertThat(state.channelIso).isEqualTo(PracticeState.ISO_RIGHT)
+        assertThat(state.metronomeOn).isTrue()
     }
 }

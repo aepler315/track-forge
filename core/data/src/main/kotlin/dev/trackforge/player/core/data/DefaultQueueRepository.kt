@@ -85,6 +85,10 @@ class DefaultQueueRepository @Inject constructor(
         updateState { it.copy(currentQueueItemId = queueItemId, positionMs = positionMs) }
     }
 
+    override suspend fun setContext(contextType: String?, contextId: String?) {
+        updateState { it.copy(contextType = contextType, contextId = contextId) }
+    }
+
     /**
      * Full read-modify-rewrite rather than in-place SQL shifts: the explicit queue is small
      * (tens of items), so simplicity and correctness win over avoiding a full rewrite per

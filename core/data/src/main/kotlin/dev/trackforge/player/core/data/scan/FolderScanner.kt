@@ -1,6 +1,9 @@
 package dev.trackforge.player.core.data.scan
 
+import dev.trackforge.player.core.common.ArtResolver
+import dev.trackforge.player.core.common.ArtSource
 import dev.trackforge.player.core.common.CueSheetParser
+import dev.trackforge.player.core.common.FolderImage
 import dev.trackforge.player.core.common.StemPackDetector
 import dev.trackforge.player.core.common.VariantMatching
 import dev.trackforge.player.core.database.DefaultStemRegistry
@@ -25,6 +28,9 @@ import dev.trackforge.player.core.model.TagMaskField
 import dev.trackforge.player.core.model.Variant
 import dev.trackforge.player.core.model.VariantStatus
 import dev.trackforge.player.core.model.VariantType
+import dev.trackforge.player.core.data.folders.VariantMapping
+import dev.trackforge.player.core.data.waveform.WaveformPregenerator
+import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.flow.first
 import timber.log.Timber
@@ -92,6 +98,7 @@ private data class ScanSettings(
     val minimumDurationSeconds: Int,
     val preferCueSplit: Boolean,
     val hideCueSource: Boolean,
+    val variantMapping: String,
 )
 
 /**
@@ -113,6 +120,7 @@ class FolderScanner @Inject constructor(
     private val stemRegistryDao: StemRegistryDao,
     private val settingsRepository: SettingsRepository,
     private val libraryHealthDao: LibraryHealthDao,
+    private val waveformPregenerator: WaveformPregenerator = WaveformPregenerator { },
 ) {
 
     suspend fun scanAll() {
@@ -152,6 +160,11 @@ class FolderScanner @Inject constructor(
         }
         roots.filter { it.type == RootType.INSTRUMENTAL }.forEach { scanInstrumentalRoot(it, settings) }
         roots.filter { it.type == RootType.STEMS }.forEach { scanStemsRoot(it, registry, settings) }
+
+        val playable = roots.filter { it.type == RootType.MAIN }
+            .flatMap { songDao.getByRoot(it.id) }
+            .filter { !it.missing && !it.isCueSource }
+        waveformPregenerator.pregenerate(playable)
     }
 
     private suspend fun loadScanSettings() = ScanSettings(
@@ -164,6 +177,7 @@ class FolderScanner @Inject constructor(
         minimumDurationSeconds = settingsRepository.minimumDurationSeconds.first(),
         preferCueSplit = settingsRepository.preferCueSplit.first(),
         hideCueSource = settingsRepository.hideCueSource.first(),
+        variantMapping = settingsRepository.observeValue(SettingsKeys.VARIANT_MAPPING).first(),
     )
 
     private suspend fun scanMainRoot(
@@ -198,6 +212,11 @@ class FolderScanner @Inject constructor(
             )
         }
 
+        val imagesByFolder = nodes
+            .filter { !it.isDirectory && ArtResolver.isImageFile(it.relPath.substringAfterLast('/')) }
+            .filterNot { file -> excludedDirs.any { dir -> file.relPath.startsWith("$dir/") } }
+            .groupBy { it.relPath.substringBeforeLast('/', missingDelimiterValue = "") }
+
         val audioFiles = nodes
             .filter { !it.isDirectory && isAudioFile(it.relPath) }
             .filterNot { file -> excludedDirs.any { dir -> file.relPath.startsWith("$dir/") } }
@@ -215,9 +234,8 @@ class FolderScanner @Inject constructor(
             val folder = getOrCreateFolder(root.id, folderRelPath, folderCache)
             val tags = tagExtractor.extract(node.docUri)
 
-            if (settings.minimumDurationFilterEnabled) {
-                val durationMs = tags?.durationMs ?: 0
-                if (durationMs < settings.minimumDurationSeconds * 1000L) continue
+            if (tags != null && settings.minimumDurationFilterEnabled) {
+                if (tags.durationMs < settings.minimumDurationSeconds * 1000L) continue
             }
 
             val fileName = node.relPath.substringAfterLast('/')
@@ -271,6 +289,15 @@ class FolderScanner @Inject constructor(
             val fileNameStem = fileName.substringBeforeLast('.')
             val folderSegments = folderRelPath.split('/').filter { it.isNotEmpty() }
             val mask = effectiveDisabledTagFields(folder, folderCache)
+            val folderImages = imagesByFolder[folderRelPath].orEmpty().map {
+                FolderImage(fileName = it.relPath.substringAfterLast('/'), docUri = it.docUri)
+            }
+            val artSource = ArtResolver.resolve(
+                audioDocUri = node.docUri,
+                hasEmbeddedArt = tags?.hasEmbeddedArt == true,
+                folderImages = folderImages,
+                userAssigned = ArtSource.userAssigned(existing?.artSource),
+            )
 
             val song = Song(
                 id = existing?.id ?: 0,
@@ -305,12 +332,29 @@ class FolderScanner @Inject constructor(
                 rating = existing?.rating ?: 0,
                 favorite = existing?.favorite ?: false,
                 addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+                artSource = artSource,
                 fileMtime = node.mtime,
                 fileSize = node.size,
                 missing = false,
             )
-            songDao.upsert(song)
+            val songId = songDao.upsert(song)
             persistedDocUris += node.docUri
+            if (tags == null) {
+                // §5 decode failures: the file is still a library song (filename-derived tags)
+                // so Locate/browse keep working; Health flags it until a later scan can decode.
+                libraryHealthDao.insertIfAbsent(
+                    LibraryHealthIssue(
+                        type = HealthIssueType.DECODE_FAILURE,
+                        docUri = node.docUri,
+                        relPath = node.relPath,
+                        rootId = root.id,
+                        songId = songId,
+                        createdAt = System.currentTimeMillis(),
+                    ),
+                )
+            } else {
+                libraryHealthDao.deleteByTypeAndDocUri(HealthIssueType.DECODE_FAILURE, node.docUri)
+            }
         }
 
         if (settings.preferCueSplit) {
@@ -357,8 +401,18 @@ class FolderScanner @Inject constructor(
                 )
                 continue
             }
-            libraryHealthDao.deleteByTypeAndDocUri(HealthIssueType.BROKEN_CUE, cueNode.docUri)
-            if (sheet.tracks.isEmpty()) continue
+            if (sheet.tracks.isEmpty()) {
+                libraryHealthDao.insertIfAbsent(
+                    LibraryHealthIssue(
+                        type = HealthIssueType.BROKEN_CUE,
+                        docUri = cueNode.docUri,
+                        relPath = cueNode.relPath,
+                        rootId = root.id,
+                        createdAt = System.currentTimeMillis(),
+                    ),
+                )
+                continue
+            }
 
             val dir = cueNode.relPath.substringBeforeLast('/', missingDelimiterValue = "")
             val referencedName = sheet.fileName
@@ -389,7 +443,20 @@ class FolderScanner @Inject constructor(
                 continue
             }
 
-            val sourceSong = songDao.findByDocUri(sourceNode.docUri) ?: continue
+            val sourceSong = songDao.findByDocUri(sourceNode.docUri)
+            if (sourceSong == null) {
+                libraryHealthDao.insertIfAbsent(
+                    LibraryHealthIssue(
+                        type = HealthIssueType.BROKEN_CUE,
+                        docUri = cueNode.docUri,
+                        relPath = cueNode.relPath,
+                        rootId = root.id,
+                        createdAt = System.currentTimeMillis(),
+                    ),
+                )
+                continue
+            }
+            libraryHealthDao.deleteByTypeAndDocUri(HealthIssueType.BROKEN_CUE, cueNode.docUri)
             val sourceDuration = sourceSong.durationMs
             val tracksWithEnds = sheet.tracks.mapIndexed { index, track ->
                 val end = track.endMs ?: sourceDuration.takeIf { it > 0 }
@@ -429,6 +496,7 @@ class FolderScanner @Inject constructor(
                     cueSourceSongId = sourceSong.id,
                     cueStartMs = track.startMs,
                     cueEndMs = track.endMs,
+                    artSource = sourceSong.artSource,
                     rating = existing?.rating ?: 0,
                     favorite = existing?.favorite ?: false,
                     addedAt = existing?.addedAt ?: System.currentTimeMillis(),
@@ -450,6 +518,24 @@ class FolderScanner @Inject constructor(
         }
     }
 
+    /** §6: global pair matches any main; per-root mapping only matches the pinned MAIN tree. */
+    private suspend fun resolveMainSong(
+        normKey: String,
+        variantRoot: Root,
+        existingSongId: Long?,
+        settings: ScanSettings,
+    ): Song? {
+        val perRoot = VariantMapping.isPerRoot(settings.variantMapping)
+        if (perRoot) {
+            val mapped = variantRoot.mappedMainRootId ?: return null
+            songDao.findByNormKeyInRoot(normKey, mapped)?.let { return it }
+            val existing = existingSongId?.let { songDao.getById(it) } ?: return null
+            val folder = folderDao.getById(existing.folderId) ?: return null
+            return existing.takeIf { folder.rootId == mapped }
+        }
+        return songDao.findByNormKey(normKey) ?: existingSongId?.let { songDao.getById(it) }
+    }
+
     private suspend fun scanInstrumentalRoot(root: Root, settings: ScanSettings) {
         val audioFiles = fileTreeSource.walk(root.treeUri).filter { !it.isDirectory && isAudioFile(it.relPath) }
 
@@ -459,7 +545,12 @@ class FolderScanner @Inject constructor(
                 settings.instrumentalSuffixes,
                 stripLeadingTrackNumber = settings.lenientLeadingTrackNumbers,
             )
-            val mainSong = songDao.findByNormKey(normKey)
+            val mainSong = resolveMainSong(
+                normKey = normKey,
+                variantRoot = root,
+                existingSongId = variantDao.findByDocUri(node.docUri)?.songId,
+                settings = settings,
+            )
             if (mainSong == null) {
                 // §5/§6: orphans go to Library Health, never into the library.
                 libraryHealthDao.insertIfAbsent(
@@ -510,8 +601,17 @@ class FolderScanner @Inject constructor(
             }
             if (stemFiles.isEmpty()) continue
 
-            val mainSong = songDao.findByNormKey(normKey)
+            val mainSong = resolveMainSong(
+                normKey = normKey,
+                variantRoot = root,
+                existingSongId = stemSetDao.findByDirDocUri(dirNode.docUri)?.songId,
+                settings = settings,
+            )
             if (mainSong == null) {
+                // Unmatched-stem flags only apply inside a matched set (§5).
+                for (file in stemFiles) {
+                    libraryHealthDao.deleteByTypeAndDocUri(HealthIssueType.UNMATCHED_STEM_FILE, file.docUri)
+                }
                 libraryHealthDao.insertIfAbsent(
                     LibraryHealthIssue(
                         type = HealthIssueType.ORPHAN_STEM_SET,
@@ -535,15 +635,45 @@ class FolderScanner @Inject constructor(
                 ),
             )
 
-            val stems = stemFiles.mapIndexed { index, file ->
+            val candidates = stemFiles.map { file ->
                 val fileStem = file.relPath.substringAfterLast('/').substringBeforeLast('.')
                 // Preferred: drums.flac → "drums"; legacy: "… (Bass)" → "Bass".
                 val rawName = VariantMatching.resolveStemRawName(fileStem)
+                val canonical = resolveCanonicalStemName(rawName, registry)
+                Triple(file, rawName, canonical)
+            }
+            // §5 unmatched stem files: name collisions inside a matched set. First file by
+            // walk order wins the stem slot; later files that resolve to the same identity
+            // (canonical, else raw, case-insensitive) are Health-flagged and not mixed.
+            val winners = mutableListOf<Triple<TreeNode, String, String?>>()
+            for (group in candidates.groupBy { (_, raw, canonical) ->
+                (canonical ?: raw).lowercase()
+            }.values) {
+                winners += group.first()
+                for (loser in group.drop(1)) {
+                    val file = loser.first
+                    libraryHealthDao.insertIfAbsent(
+                        LibraryHealthIssue(
+                            type = HealthIssueType.UNMATCHED_STEM_FILE,
+                            docUri = file.docUri,
+                            relPath = file.relPath,
+                            rootId = root.id,
+                            songId = mainSong.id,
+                            createdAt = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+            }
+            for ((file, _, _) in winners) {
+                libraryHealthDao.deleteByTypeAndDocUri(HealthIssueType.UNMATCHED_STEM_FILE, file.docUri)
+            }
+
+            val stems = winners.mapIndexed { index, (file, rawName, canonical) ->
                 val tags = tagExtractor.extract(file.docUri)
                 Stem(
                     stemSetId = stemSetId,
                     rawName = rawName,
-                    canonicalName = resolveCanonicalStemName(rawName, registry),
+                    canonicalName = canonical,
                     docUri = file.docUri,
                     durationMs = tags?.durationMs,
                     fileOrder = index,

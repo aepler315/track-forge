@@ -19,6 +19,10 @@ int DspSourceFramesFor(int outFrames);
 void DspConfigure(const DspParams& params);
 void DspSetSampleRate(int sampleRate);
 bool DspIsUnity();
+void DspSetPracticeOverlay(int channelIso, bool metroOn, float bpm, int num, int den,
+                           int64_t offsetMs, float gain, int countInBeats);
+void DspSetSourceTimeMs(int64_t sourceMs);
+bool DspCountInActive();
 
 /**
  * Singleton native transport. Threading model (§8.3):
@@ -82,6 +86,53 @@ public:
      * [sample_rate_override_hz] ≤0 keeps match-source / current desired rate.
      */
     void RebuildStream(int sample_rate_override_hz, bool resume_playing, int64_t resume_position_ms);
+
+    /**
+     * Open N stem lanes in sample-sync (§8.1 / §8.4). Replaces the primary decode
+     * lane. Takes ownership of each fd (closed on Release). Duration is
+     * max(provided, decoded). [logical_uri] is the host identity (e.g. "stems:<id>").
+     * Extra lanes beyond the engine cap are closed and ignored.
+     */
+    void PrepareStems(
+        const int* fds,
+        const char* const* uris,
+        const int64_t* durations_ms,
+        int count,
+        int64_t start_position_ms,
+        const char* logical_uri);
+
+    /**
+     * Pre-open stem lanes for a variant swap without disturbing the current graph.
+     * Takes ownership of each fd. Extra lanes beyond the cap are closed.
+     */
+    void PrepareIncomingStems(
+        const int* fds,
+        const char* const* uris,
+        const int64_t* durations_ms,
+        int count,
+        int64_t start_position_ms,
+        const char* logical_uri);
+
+    /**
+     * Equal-power swap into the pre-opened next file or incoming stems at the
+     * current source-time. Does not raise TransitionComplete (queue stays put).
+     * [crossfade_ms] 0 = instant promote.
+     */
+    void BeginVariantSwap(int64_t crossfade_ms);
+
+    /** Per-lane linear gains (0 = mute). Missing entries stay at 1; extras ignored. */
+    void SetStemGains(const float* linear_gains, int count);
+
+    int StemCount() const;
+    int IncomingStemCount() const;
+
+    /**
+     * §8.7 A-B loop in source-time milliseconds. Wrap is sample-accurate with a
+     * 5 ms internal equal-power crossfade. Pass end_ms <= start_ms to clear.
+     */
+    void SetLoop(int64_t start_ms, int64_t end_ms);
+    void ClearLoop();
+    int64_t LoopWrapCount() const;
 
 private:
     Engine() = default;

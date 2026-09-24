@@ -40,14 +40,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import dev.trackforge.player.core.data.privacy.PrivacyAuth
+import dev.trackforge.player.core.data.privacy.PrivacyState
+import dev.trackforge.player.core.data.privacy.RevealToggleResult
 import dev.trackforge.player.core.settings.SettingControlType
 import dev.trackforge.player.core.settings.SettingDefinition
+import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsSection
+import dev.trackforge.player.feature.folders.FolderRulesScreen
+import dev.trackforge.player.feature.folders.MusicRootsScreen
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -82,9 +89,58 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
             ReverbEditorScreen(onBack = viewModel::closeEditor)
             return
         }
+        "variants.stemProfiles" -> {
+            StemProfilesScreen(onBack = viewModel::closeEditor)
+            return
+        }
+        "practice.speedTrainerDefaults" -> {
+            SpeedTrainerDefaultsScreen(onBack = viewModel::closeEditor)
+            return
+        }
+        "playback.sleepTimerDefaults" -> {
+            SleepTimerDefaultsScreen(onBack = viewModel::closeEditor)
+            return
+        }
+        "library.health" -> {
+            LibraryHealthScreen(onBack = viewModel::closeEditor)
+            return
+        }
+        "library.musicRoots" -> {
+            MusicRootsScreen(onBack = viewModel::closeEditor)
+            return
+        }
+        "library.variantMapping" -> {
+            VariantMappingScreen(onBack = viewModel::closeEditor)
+            return
+        }
+        "library.folderRules" -> {
+            FolderRulesScreen(onBack = viewModel::closeEditor, title = "Folder Rules")
+            return
+        }
+        "library.tagMask" -> {
+            FolderRulesScreen(onBack = viewModel::closeEditor, title = "Tag mask")
+            return
+        }
+        "ui.libraryTabs" -> {
+            LibraryTabsScreen(onBack = viewModel::closeEditor)
+            return
+        }
+        "ui.widgetOptions" -> {
+            WidgetOptionsScreen(onBack = viewModel::closeEditor)
+            return
+        }
+        "privacy.privateFoldersInfo" -> {
+            PrivateFoldersScreen(onBack = viewModel::closeEditor)
+            return
+        }
+        "devices.perDeviceRules" -> {
+            DeviceRulesScreen(onBack = viewModel::closeEditor)
+            return
+        }
     }
 
     if (openSection != null) {
+        val privacy by viewModel.privacyState.collectAsState()
         SectionScreen(
             section = openSection,
             rows = uiState.sectionRows,
@@ -94,6 +150,9 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
             onAction = viewModel::onAction,
             onOpenEditor = viewModel::openEditor,
             onClearActionMessage = viewModel::clearActionMessage,
+            privacy = privacy.takeIf { openSection == SettingsSection.PRIVACY },
+            onToggleReveal = viewModel::toggleReveal,
+            onConfirmReveal = viewModel::confirmReveal,
         )
         return
     }
@@ -167,6 +226,9 @@ private fun SectionScreen(
     onAction: (String) -> Unit,
     onOpenEditor: (String) -> Unit,
     onClearActionMessage: () -> Unit,
+    privacy: PrivacyState? = null,
+    onToggleReveal: () -> RevealToggleResult = { RevealToggleResult.Hidden },
+    onConfirmReveal: () -> Unit = {},
 ) {
     Scaffold(
         topBar = {
@@ -181,6 +243,42 @@ private fun SectionScreen(
         },
     ) { padding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (privacy != null) {
+                item {
+                    val context = LocalContext.current
+                    ListItem(
+                        headlineContent = { Text("Reveal private folders") },
+                        supportingContent = {
+                            Text(
+                                if (privacy.revealed) {
+                                    "Visible this session · hides on app close" +
+                                        if (privacy.autoHideOnScreenOff) " or screen off" else ""
+                                } else {
+                                    "Hidden until you reveal this session"
+                                },
+                            )
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = privacy.revealed,
+                                onCheckedChange = {
+                                    when (onToggleReveal()) {
+                                        RevealToggleResult.NeedsBiometric -> {
+                                            val activity = PrivacyAuth.findActivity(context)
+                                            if (activity != null) {
+                                                PrivacyAuth.authenticate(activity, onSuccess = onConfirmReveal)
+                                            } else {
+                                                onConfirmReveal()
+                                            }
+                                        }
+                                        RevealToggleResult.Revealed, RevealToggleResult.Hidden -> Unit
+                                    }
+                                },
+                            )
+                        },
+                    )
+                }
+            }
             if (actionMessage != null) {
                 item {
                     Text(
@@ -283,6 +381,7 @@ private fun SettingControl(
                 supporting = supporting,
                 enabled = enabled,
                 onSetValue = onSetValue,
+                onOpenEditor = onOpenEditor.takeIf { definition.key == SettingsKeys.VARIANT_MAPPING },
             )
         }
 
@@ -406,6 +505,7 @@ private fun DropdownSettingRow(
     supporting: String?,
     enabled: Boolean,
     onSetValue: (String, String) -> Unit,
+    onOpenEditor: ((String) -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val label = definition.options.firstOrNull { it.value == value }?.label ?: value
@@ -436,6 +536,14 @@ private fun DropdownSettingRow(
                         },
                     )
                 }
+            }
+        }
+        if (onOpenEditor != null) {
+            TextButton(
+                onClick = { if (enabled) onOpenEditor(definition.key) },
+                enabled = enabled,
+            ) {
+                Text("Mapping table")
             }
         }
     }
@@ -510,4 +618,16 @@ private val WIRED_EDITORS = setOf(
     "eq.presets",
     "eq.bandEditor",
     "reverb.params",
+    "variants.stemProfiles",
+    "practice.speedTrainerDefaults",
+    "playback.sleepTimerDefaults",
+    "library.health",
+    "library.musicRoots",
+    "library.variantMapping",
+    "library.folderRules",
+    "library.tagMask",
+    "ui.libraryTabs",
+    "ui.widgetOptions",
+    "privacy.privateFoldersInfo",
+    "devices.perDeviceRules",
 )

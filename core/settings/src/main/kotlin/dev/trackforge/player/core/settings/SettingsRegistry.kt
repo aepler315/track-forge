@@ -40,7 +40,7 @@ object SettingsRegistry {
                 keywords = listOf("stems", "variant"),
             )
             dropdown(
-                key = "library.variantMapping",
+                key = SettingsKeys.VARIANT_MAPPING,
                 title = "Variant mapping",
                 default = "global",
                 options = listOf(
@@ -52,7 +52,12 @@ object SettingsRegistry {
             action("library.quickRescan", "Quick rescan", keywords = listOf("scan", "rescan"))
             action("library.fullRescan", "Full rescan", keywords = listOf("scan", "full", "tags"))
             toggle("library.scanOnLaunch", "Scan on launch", default = true, keywords = listOf("startup", "scan"))
-            toggle("library.watchForChanges", "Watch for changes", default = true, keywords = listOf("inotify", "watch", "mediastore"))
+            toggle(
+                key = SettingsKeys.WATCH_FOR_CHANGES,
+                title = "Watch for changes",
+                default = true,
+                keywords = listOf("inotify", "watch", "mediastore"),
+            )
             toggle(
                 key = SettingsKeys.RESPECT_NOMEDIA,
                 title = "Respect .nomedia",
@@ -140,7 +145,7 @@ object SettingsRegistry {
                 keywords = listOf("startup", "mode", "instrumental", "stems"),
             )
             dropdown(
-                key = "variants.missingBehavior",
+                key = SettingsKeys.MISSING_VARIANT_BEHAVIOR,
                 title = "Missing variant behavior",
                 default = "fallback_main",
                 options = listOf(opt("fallback_main", "Fall back to Main"), opt("skip", "Auto-skip song")),
@@ -676,7 +681,7 @@ object SettingsRegistry {
 
         // --- 19.13 Privacy ------------------------------------------------------
         section(SettingsSection.PRIVACY) {
-            info(
+            editor(
                 key = "privacy.privateFoldersInfo",
                 title = "Private folders",
                 summary = "View-only here; edit via Folder Rules",

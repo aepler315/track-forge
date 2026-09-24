@@ -9,5 +9,9 @@ import dev.trackforge.player.core.model.Song
  * the load-bearing discipline and are implemented now.
  */
 interface SearchRepository {
-    suspend fun searchSongs(query: String): List<Song>
+    /**
+     * @param privateRevealed when false (default), unrevealed PRIVATE folders are dropped at
+     *   query time the same way EXCL_SEARCH is. Auto always extra-filters PRIVATE on top.
+     */
+    suspend fun searchSongs(query: String, privateRevealed: Boolean = false): List<Song>
 }

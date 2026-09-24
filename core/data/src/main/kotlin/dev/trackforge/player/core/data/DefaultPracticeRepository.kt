@@ -1,5 +1,6 @@
 package dev.trackforge.player.core.data
 
+import dev.trackforge.player.core.common.PracticeName
 import dev.trackforge.player.core.database.dao.PracticeLoopDao
 import dev.trackforge.player.core.database.dao.PracticeMarkerDao
 import dev.trackforge.player.core.database.dao.PracticeStateDao
@@ -25,7 +26,15 @@ class DefaultPracticeRepository @Inject constructor(
     override fun observeState(songId: Long): Flow<PracticeState> =
         stateDao.observeBySong(songId).map { it ?: PracticeState(songId = songId) }
 
-    override suspend fun addLoop(songId: Long, name: String, startMs: Long, endMs: Long, speedPct: Int): Long {
+    override suspend fun addLoop(
+        songId: Long,
+        name: String,
+        startMs: Long,
+        endMs: Long,
+        speedPct: Int,
+        playCount: Int,
+        colorArgb: Int,
+    ): Long {
         val current = loopDao.getBySong(songId)
         val loop = PracticeLoop(
             songId = songId,
@@ -33,6 +42,8 @@ class DefaultPracticeRepository @Inject constructor(
             startMs = startMs,
             endMs = endMs,
             speedPct = speedPct,
+            playCount = playCount.coerceAtLeast(0),
+            colorArgb = colorArgb,
             position = current.size,
         )
         loopDao.upsertAll(current + loop)
@@ -45,6 +56,26 @@ class DefaultPracticeRepository @Inject constructor(
         loopDao.upsertAll(listOf(existing.copy(name = name, startMs = startMs, endMs = endMs, speedPct = speedPct)))
     }
 
+    override suspend fun setLoopPlayCount(songId: Long, loopId: Long, playCount: Int) {
+        val current = loopDao.getBySong(songId)
+        val existing = current.firstOrNull { it.id == loopId } ?: return
+        loopDao.upsertAll(listOf(existing.copy(playCount = playCount.coerceAtLeast(0))))
+    }
+
+    override suspend fun setLoopColor(songId: Long, loopId: Long, colorArgb: Int) {
+        val current = loopDao.getBySong(songId)
+        val existing = current.firstOrNull { it.id == loopId } ?: return
+        loopDao.upsertAll(listOf(existing.copy(colorArgb = colorArgb)))
+    }
+
+    override suspend fun setLoopName(songId: Long, loopId: Long, name: String) {
+        val current = loopDao.getBySong(songId)
+        val existing = current.firstOrNull { it.id == loopId } ?: return
+        val next = PracticeName.normalize(name, existing.name)
+        if (next == existing.name) return
+        loopDao.upsertAll(listOf(existing.copy(name = next)))
+    }
+
     override suspend fun removeLoop(songId: Long, loopId: Long) {
         val remaining = loopDao.getBySong(songId).filterNot { it.id == loopId }
         loopDao.deleteBySong(songId)
@@ -55,11 +86,31 @@ class DefaultPracticeRepository @Inject constructor(
         }
     }
 
-    override suspend fun addMarker(songId: Long, label: String, positionMs: Long): Long {
+    override suspend fun addMarker(songId: Long, label: String, positionMs: Long, colorArgb: Int): Long {
         val current = markerDao.getBySong(songId)
-        val marker = PracticeMarker(songId = songId, label = label, positionMs = positionMs, position = current.size)
+        val marker = PracticeMarker(
+            songId = songId,
+            label = label,
+            positionMs = positionMs,
+            colorArgb = colorArgb,
+            position = current.size,
+        )
         markerDao.upsertAll(current + marker)
         return markerDao.getBySong(songId).last().id
+    }
+
+    override suspend fun setMarkerColor(songId: Long, markerId: Long, colorArgb: Int) {
+        val current = markerDao.getBySong(songId)
+        val existing = current.firstOrNull { it.id == markerId } ?: return
+        markerDao.upsertAll(listOf(existing.copy(colorArgb = colorArgb)))
+    }
+
+    override suspend fun setMarkerLabel(songId: Long, markerId: Long, label: String) {
+        val current = markerDao.getBySong(songId)
+        val existing = current.firstOrNull { it.id == markerId } ?: return
+        val next = PracticeName.normalize(label, existing.label)
+        if (next == existing.label) return
+        markerDao.upsertAll(listOf(existing.copy(label = next)))
     }
 
     override suspend fun removeMarker(songId: Long, markerId: Long) {
@@ -96,5 +147,54 @@ class DefaultPracticeRepository @Inject constructor(
     override suspend fun setLastPosition(songId: Long, positionMs: Long) {
         val state = stateDao.getBySong(songId) ?: PracticeState(songId = songId)
         stateDao.upsert(state.copy(lastPositionMs = positionMs))
+    }
+
+    override suspend fun setBpm(songId: Long, bpm: Float, downbeatOffsetMs: Long) {
+        mutate(songId) {
+            it.copy(
+                bpm = bpm.coerceIn(30f, 300f),
+                downbeatOffsetMs = downbeatOffsetMs.coerceAtLeast(0L),
+            )
+        }
+    }
+
+    override suspend fun setTimeSignature(songId: Long, numerator: Int, denominator: Int) {
+        mutate(songId) {
+            it.copy(
+                timeSigNum = numerator.coerceIn(1, 16),
+                timeSigDen = denominator.coerceIn(1, 16),
+            )
+        }
+    }
+
+    override suspend fun setTrimDb(songId: Long, trimDb: Float) {
+        mutate(songId) { it.copy(trimDb = trimDb.coerceIn(-15f, 15f)) }
+    }
+
+    override suspend fun setNotes(songId: Long, notes: String) {
+        mutate(songId) { it.copy(notes = notes) }
+    }
+
+    override suspend fun setChannelIso(songId: Long, channelIso: Int) {
+        mutate(songId) { it.copy(channelIso = channelIso.coerceIn(0, 2)) }
+    }
+
+    override suspend fun setMetronomeOn(songId: Long, on: Boolean) {
+        mutate(songId) { it.copy(metronomeOn = on) }
+    }
+
+    override suspend fun upsertState(state: PracticeState) {
+        stateDao.upsert(state)
+    }
+
+    override suspend fun clearSong(songId: Long) {
+        loopDao.deleteBySong(songId)
+        markerDao.deleteBySong(songId)
+        stateDao.deleteBySong(songId)
+    }
+
+    private suspend fun mutate(songId: Long, transform: (PracticeState) -> PracticeState) {
+        val state = stateDao.getBySong(songId) ?: PracticeState(songId = songId)
+        stateDao.upsert(transform(state))
     }
 }

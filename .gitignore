@@ -33,3 +33,7 @@ gradle-*.txt
 /engine/audio/src/main/cpp/third_party/soxr/.build/
 /.cache/
 
+# Local AI-agent tooling state (session notes, worktree copies)
+/.claude/
+/.junie/
+

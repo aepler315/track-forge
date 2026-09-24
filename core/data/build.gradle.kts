@@ -32,6 +32,8 @@ dependencies {
     // Native Oboe/decode surface (NativeAudioEngine → NativeEngine JNI).
     implementation(project(":engine:audio"))
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.biometric)
+    implementation(libs.androidx.fragment.ktx)
     implementation(libs.work.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)

@@ -6,6 +6,7 @@ import androidx.room.TypeConverters
 import dev.trackforge.player.core.database.dao.DailyStatsDao
 import dev.trackforge.player.core.database.dao.FolderDao
 import dev.trackforge.player.core.database.dao.LibraryHealthDao
+import dev.trackforge.player.core.database.dao.LyricsDao
 import dev.trackforge.player.core.database.dao.PlayEventDao
 import dev.trackforge.player.core.database.dao.PlaybackStateDao
 import dev.trackforge.player.core.database.dao.PlaylistDao
@@ -20,12 +21,15 @@ import dev.trackforge.player.core.database.dao.SearchDao
 import dev.trackforge.player.core.database.dao.SettingsDao
 import dev.trackforge.player.core.database.dao.SongDao
 import dev.trackforge.player.core.database.dao.StemDao
+import dev.trackforge.player.core.database.dao.StemProfileDao
 import dev.trackforge.player.core.database.dao.StemRegistryDao
 import dev.trackforge.player.core.database.dao.StemSetDao
+import dev.trackforge.player.core.database.dao.TagBackupDao
 import dev.trackforge.player.core.database.dao.VariantDao
 import dev.trackforge.player.core.model.DailyStat
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.LibraryHealthIssue
+import dev.trackforge.player.core.model.Lyrics
 import dev.trackforge.player.core.model.PlayEvent
 import dev.trackforge.player.core.model.PlaybackState
 import dev.trackforge.player.core.model.Playlist
@@ -39,8 +43,10 @@ import dev.trackforge.player.core.model.SavedMix
 import dev.trackforge.player.core.model.SettingEntry
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.model.Stem
+import dev.trackforge.player.core.model.StemProfile
 import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.StemSet
+import dev.trackforge.player.core.model.TagBackup
 import dev.trackforge.player.core.model.Variant
 
 @Database(
@@ -65,8 +71,11 @@ import dev.trackforge.player.core.model.Variant
         PracticeMarker::class,
         PracticeState::class,
         SavedMix::class,
+        StemProfile::class,
+        TagBackup::class,
+        Lyrics::class,
     ],
-    version = 3,
+    version = 9,
     // No exported schema history yet — first-cut M1 schema, not shipped. Turn on once migrations matter.
     exportSchema = false,
 )
@@ -92,4 +101,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun practiceMarkerDao(): PracticeMarkerDao
     abstract fun practiceStateDao(): PracticeStateDao
     abstract fun savedMixDao(): SavedMixDao
+    abstract fun stemProfileDao(): StemProfileDao
+    abstract fun tagBackupDao(): TagBackupDao
+    abstract fun lyricsDao(): LyricsDao
 }

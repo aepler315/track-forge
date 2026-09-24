@@ -26,6 +26,12 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE normKey = :normKey LIMIT 1")
     suspend fun findByNormKey(normKey: String): Song?
 
+    @Query(
+        "SELECT songs.* FROM songs JOIN folders ON songs.folderId = folders.id " +
+            "WHERE songs.normKey = :normKey AND folders.rootId = :rootId LIMIT 1",
+    )
+    suspend fun findByNormKeyInRoot(normKey: String, rootId: Long): Song?
+
     @Query("SELECT * FROM songs WHERE docUri = :docUri LIMIT 1")
     suspend fun findByDocUri(docUri: String): Song?
 
@@ -34,6 +40,10 @@ interface SongDao {
 
     @Query("SELECT * FROM songs WHERE missing = 1 ORDER BY fileName")
     fun observeMissing(): Flow<List<Song>>
+
+    /** §5/§15: resolved-empty art. Null artSource is "not scanned yet" and is not this bucket. */
+    @Query("SELECT * FROM songs WHERE missing = 0 AND isCueSource = 0 AND artSource = 'none' ORDER BY fileName")
+    fun observeNoArt(): Flow<List<Song>>
 
     @Query("SELECT * FROM songs WHERE missing = 0")
     suspend fun getAllActive(): List<Song>
@@ -49,4 +59,10 @@ interface SongDao {
 
     @Query("DELETE FROM songs WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>)
+
+    @Query("UPDATE songs SET favorite = :favorite WHERE id = :id")
+    suspend fun setFavorite(id: Long, favorite: Boolean)
+
+    @Query("UPDATE songs SET rating = :rating WHERE id = :id")
+    suspend fun setRating(id: Long, rating: Int)
 }

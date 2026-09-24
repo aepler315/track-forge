@@ -17,6 +17,9 @@ interface StemSetDao {
     @Query("SELECT * FROM stem_sets")
     suspend fun getAll(): List<StemSet>
 
+    @Query("SELECT * FROM stem_sets WHERE dirDocUri = :dirDocUri LIMIT 1")
+    suspend fun findByDirDocUri(dirDocUri: String): StemSet?
+
     @Upsert
     suspend fun upsert(stemSet: StemSet): Long
 

@@ -12,6 +12,7 @@ import dagger.hilt.components.SingletonComponent
 import dev.trackforge.player.core.database.dao.DailyStatsDao
 import dev.trackforge.player.core.database.dao.FolderDao
 import dev.trackforge.player.core.database.dao.LibraryHealthDao
+import dev.trackforge.player.core.database.dao.LyricsDao
 import dev.trackforge.player.core.database.dao.PlayEventDao
 import dev.trackforge.player.core.database.dao.PlaybackStateDao
 import dev.trackforge.player.core.database.dao.PlaylistDao
@@ -26,8 +27,10 @@ import dev.trackforge.player.core.database.dao.SearchDao
 import dev.trackforge.player.core.database.dao.SettingsDao
 import dev.trackforge.player.core.database.dao.SongDao
 import dev.trackforge.player.core.database.dao.StemDao
+import dev.trackforge.player.core.database.dao.StemProfileDao
 import dev.trackforge.player.core.database.dao.StemRegistryDao
 import dev.trackforge.player.core.database.dao.StemSetDao
+import dev.trackforge.player.core.database.dao.TagBackupDao
 import dev.trackforge.player.core.database.dao.VariantDao
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,7 +57,9 @@ object DatabaseModule {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    databaseProvider.get().stemRegistryDao().upsertAll(DefaultStemRegistry.seed())
+                    val database = databaseProvider.get()
+                    database.stemRegistryDao().upsertAll(DefaultStemRegistry.seed())
+                    DefaultStemProfiles.seed().forEach { database.stemProfileDao().upsert(it) }
                 }
             }
         })
@@ -119,4 +124,13 @@ object DatabaseModule {
 
     @Provides
     fun provideSavedMixDao(database: AppDatabase): SavedMixDao = database.savedMixDao()
+
+    @Provides
+    fun provideStemProfileDao(database: AppDatabase): StemProfileDao = database.stemProfileDao()
+
+    @Provides
+    fun provideTagBackupDao(database: AppDatabase): TagBackupDao = database.tagBackupDao()
+
+    @Provides
+    fun provideLyricsDao(database: AppDatabase): LyricsDao = database.lyricsDao()
 }

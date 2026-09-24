@@ -29,6 +29,12 @@ class SettingsRegistryTest {
             .isEqualTo("4")
         assertThat(SettingsRegistry.require(SettingsKeys.INSTRUMENTAL_SUFFIXES).type)
             .isEqualTo(SettingControlType.LIST_EDITOR)
+        assertThat(SettingsRegistry.require(SettingsKeys.WATCH_FOR_CHANGES).defaultValue).isEqualTo("true")
+        assertThat(SettingsRegistry.require(SettingsKeys.VARIANT_MAPPING).defaultValue).isEqualTo("global")
+        assertThat(SettingsRegistry.require(SettingsKeys.VARIANT_MAPPING).type)
+            .isEqualTo(SettingControlType.DROPDOWN)
+        assertThat(SettingsRegistry.require(SettingsKeys.MISSING_VARIANT_BEHAVIOR).defaultValue)
+            .isEqualTo("fallback_main")
     }
 
     @Test

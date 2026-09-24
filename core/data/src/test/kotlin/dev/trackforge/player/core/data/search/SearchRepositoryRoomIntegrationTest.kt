@@ -25,7 +25,7 @@ import org.robolectric.RobolectricTestRunner
 class SearchRepositoryRoomIntegrationTest {
 
     private lateinit var db: AppDatabase
-    private lateinit var repository: DefaultSearchRepository
+    private lateinit var repository: SearchRepository
     private var folderId = 0L
 
     @Before
@@ -138,6 +138,19 @@ class SearchRepositoryRoomIntegrationTest {
         val results = repository.searchSongs("The Black")
 
         assertThat(results.map { it.title }).containsExactly("The Black")
+    }
+
+    @Test
+    fun `unrevealed PRIVATE folders are filtered at query time`() = runBlocking<Unit> {
+        val privateFolder = db.folderDao().upsert(
+            Folder(rootId = 1, relPath = "Vault", flags = FolderFlag.PRIVATE.bit),
+        )
+        insertSong("The Black Book", inFolder = privateFolder)
+        insertSong("The Black", inFolder = folderId)
+
+        assertThat(repository.searchSongs("The Black").map { it.title }).containsExactly("The Black")
+        assertThat(repository.searchSongs("The Black", privateRevealed = true).map { it.title })
+            .containsExactly("The Black", "The Black Book")
     }
 
     @Test

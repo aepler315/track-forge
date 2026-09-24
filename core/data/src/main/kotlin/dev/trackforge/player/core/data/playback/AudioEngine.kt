@@ -55,7 +55,79 @@ interface AudioEngine {
 
     /** Push DSP bus parameters (RG / EQ / limiter / dither / spatial). No-op for simulated engines. */
     fun configureDsp(config: DspConfig) {}
+
+    /** Extra output gain for audio-focus ducking (0 = unity, negative dB). */
+    fun setDuckGainDb(db: Float) {}
+
+    /**
+     * Open N stem lanes in sample-sync (§8.4). Replaces the current primary prepare.
+     * [logicalUri] is the host identity reported as [EnginePlaybackState.preparedUri].
+     */
+    suspend fun prepareStems(
+        lanes: List<StemLaneSpec>,
+        durationMs: Long,
+        startPositionMs: Long,
+        logicalUri: String,
+    ) {
+        val first = lanes.firstOrNull() ?: return
+        prepare(first.uri, durationMs, startPositionMs)
+    }
+
+    /**
+     * Pre-open stem lanes for a variant swap without stopping the current graph (§8.4).
+     * Returns false when nothing was opened; callers then hard-prepare.
+     */
+    suspend fun prepareIncomingStems(
+        lanes: List<StemLaneSpec>,
+        durationMs: Long,
+        startPositionMs: Long,
+        logicalUri: String,
+    ): Boolean {
+        prepareStems(lanes, durationMs, startPositionMs, logicalUri)
+        return lanes.isNotEmpty()
+    }
+
+    /**
+     * Equal-power swap from the current graph into the pre-opened next/incoming lanes
+     * at the current source-time position. Queue identity is unchanged.
+     * [crossfadeMs] 0 = instant promote.
+     */
+    fun beginVariantSwap(crossfadeMs: Long) {}
+
+    /** Per-lane linear gains (0 = mute). No-op for engines without stem lanes. */
+    fun setStemGains(linearGains: FloatArray) {}
+
+    /**
+     * Practice overlay (§8.7 / §11): channel isolation, metronome, optional count-in
+     * beats that gate decode until they elapse.
+     */
+    /**
+     * §8.7 A-B loop in source-time (engine-absolute) milliseconds.
+     * Native wrap is sample-accurate with a 5 ms internal equal-power crossfade.
+     * [endMs] <= [startMs] clears. [loopWrapCount] on [EnginePlaybackState] increments
+     * each wrap so the host can count trainer passes / finite play-count.
+     */
+    fun setLoop(startMs: Long, endMs: Long) {}
+    fun clearLoop() {}
+
+    fun setPracticeOverlay(
+        channelIso: Int,
+        metronomeOn: Boolean,
+        bpm: Float,
+        timeSigNum: Int,
+        timeSigDen: Int,
+        downbeatOffsetMs: Long,
+        metronomeGain: Float,
+        countInBeats: Int,
+    ) {
+    }
 }
+
+/** One stem file to open as a decode lane. */
+data class StemLaneSpec(
+    val uri: String,
+    val durationMs: Long,
+)
 
 data class EnginePlaybackState(
     val isPlaying: Boolean = false,
@@ -72,4 +144,6 @@ data class EnginePlaybackState(
      * Host should adopt the queue item without a full re-prepare, then clear the latch.
      */
     val transitionComplete: Boolean = false,
+    /** Increments each time the engine wraps an active A-B loop (§8.7). */
+    val loopWrapCount: Long = 0L,
 )

@@ -18,8 +18,14 @@ interface FolderDao {
     suspend fun findByRelPath(rootId: Long, relPath: String): Folder?
 
     @Query("SELECT * FROM folders")
+    fun observeAll(): Flow<List<Folder>>
+
+    @Query("SELECT * FROM folders")
     suspend fun getAll(): List<Folder>
 
     @Upsert
     suspend fun upsert(folder: Folder): Long
+
+    @Query("DELETE FROM folders WHERE rootId = :rootId")
+    suspend fun deleteByRoot(rootId: Long)
 }

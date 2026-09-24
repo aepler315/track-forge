@@ -16,4 +16,7 @@ interface PracticeStateDao {
 
     @Upsert
     suspend fun upsert(state: PracticeState)
+
+    @Query("DELETE FROM practice_state WHERE songId = :songId")
+    suspend fun deleteBySong(songId: Long)
 }

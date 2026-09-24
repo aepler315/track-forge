@@ -32,6 +32,9 @@ data class PlaybackState(
     val shuffleMode: ShuffleMode = ShuffleMode.OFF,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val variantMode: VariantMode = VariantMode.MAIN,
+    /** §9 playback context (album/artist/folder/playlist/search/all-songs). */
+    val contextType: String? = null,
+    val contextId: String? = null,
 ) {
     companion object {
         const val SINGLETON_ID = 0

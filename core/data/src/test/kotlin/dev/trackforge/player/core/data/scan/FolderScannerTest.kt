@@ -15,6 +15,8 @@ import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.model.Stem
 import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.TagMaskField
+import dev.trackforge.player.core.data.waveform.DefaultWaveformPregenerator
+import dev.trackforge.player.core.data.waveform.WaveformRepository
 import dev.trackforge.player.core.model.VariantType
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -99,10 +101,12 @@ class FolderScannerTest {
             }
         }
         val variantDao = mockk<VariantDao> {
+            coEvery { findByDocUri(any()) } returns null
             coEvery { upsert(any()) } returns Unit
         }
         val stemSetDao = mockk<StemSetDao> {
             coEvery { getBySong(any()) } returns null
+            coEvery { findByDirDocUri(any()) } returns null
             coEvery { upsert(any()) } returns 7L
         }
         val stemDao = mockk<StemDao> {
@@ -293,8 +297,69 @@ class FolderScannerTest {
         scanner.scanAll()
 
         val song = requireNotNull(capturedSong)
-        // Neither the file's tags (there are none — NullTagExtractor) nor the Album folder's own
+        // Neither the file's tags (NullTagExtractor returns empty tags) nor the Album folder's own
         // mask (empty) disable ARTIST; only the Artist ancestor's mask does.
         assertThat(song.artist).isEqualTo("Artist")
+    }
+
+    @Test
+    fun `scanAll pregenerates waveforms when the setting is on`() = runTest {
+        val playable = Song(
+            id = 9,
+            folderId = 1,
+            normKey = "artist/album/song",
+            fileName = "Song.flac",
+            docUri = "main/Artist/Song.flac",
+            title = "Song",
+            artist = "Artist",
+            albumArtist = null,
+            album = "Album",
+            durationMs = 1_000,
+        )
+        val rootDao = mockk<RootDao> {
+            coEvery { getAllEnabled() } returns listOf(mainRoot)
+        }
+        val folderDao = mockk<FolderDao> {
+            coEvery { getAll() } returns emptyList()
+            coEvery { findByRelPath(any(), any()) } returns null
+            coEvery { upsert(any()) } returns 1L
+        }
+        val songDao = mockk<SongDao> {
+            coEvery { findByDocUri(any()) } returns null
+            coEvery { findByNormKey(any()) } returns null
+            coEvery { getByRoot(any()) } returns listOf(playable)
+            coEvery { upsert(any()) } returns 9L
+            coEvery { markMissing(any()) } returns Unit
+        }
+        val stemRegistryDao = mockk<StemRegistryDao> {
+            coEvery { observeAll() } returns flowOf(emptyList())
+            coEvery { upsertAll(any()) } returns Unit
+        }
+        val settings = fakeSettingsRepository(
+            extras = mapOf("practice.waveformGeneration" to DefaultWaveformPregenerator.MODE_PREGENERATE),
+        )
+        val repo = mockk<WaveformRepository>(relaxed = true)
+        val scanner = FolderScanner(
+            fileTreeSource = FakeFileTreeSource(
+                mapOf(
+                    "main" to listOf(dir("main/Artist", "Artist")),
+                    "main/Artist" to listOf(file("main/Artist/Song.flac", "Song.flac")),
+                ),
+            ),
+            tagExtractor = NullTagExtractor(),
+            rootDao = rootDao,
+            folderDao = folderDao,
+            songDao = songDao,
+            variantDao = mockk(relaxed = true),
+            stemSetDao = mockk(relaxed = true),
+            stemDao = mockk(relaxed = true),
+            stemRegistryDao = stemRegistryDao,
+            settingsRepository = settings,
+            libraryHealthDao = mockk(relaxed = true),
+            waveformPregenerator = DefaultWaveformPregenerator(repo, settings),
+        )
+
+        scanner.scanAll()
+        coVerify { repo.loadPeaks(playable, false) }
     }
 }
