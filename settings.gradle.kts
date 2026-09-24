@@ -32,7 +32,6 @@ include(":core:common")
 include(":core:model")
 include(":core:database")
 include(":core:data")
-include(":core:ui")
 include(":core:settings")
 
 include(":engine:audio")

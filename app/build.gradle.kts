@@ -75,7 +75,6 @@ dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:data"))
     implementation(project(":core:database"))
-    implementation(project(":core:ui"))
     implementation(project(":core:settings"))
 
     // Engine — consumes libtrackforge_engine.so + transitive native deps via prefab.
