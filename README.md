@@ -1,0 +1,52 @@
+# TrackForge
+
+A power-user Android music player: gapless/crossfade playback, variant & stem
+mixing, practice loops, a full native DSP bus (trim, ReplayGain, pitch-locked
+time-stretch, EQ, plate reverb, limiter, dither), Android Auto, home-screen
+widgets, and a private-folder vault.
+
+Status: **M1 milestone** (`0.1.0-m1`), pre-release. The single source of truth
+for product/engineering decisions is [`trackforge-design-plan.md`](trackforge-design-plan.md);
+Kotlin/C++ code comments cite its `§` sections throughout.
+
+## Modules
+
+| Module | Purpose |
+| --- | --- |
+| `:app` | Application, `MediaLibraryService` (notification/lock-screen/AVRCP/Auto), widgets, shortcuts |
+| `:core:model` | Immutable domain entities |
+| `:core:database` | Room (schema JSONs exported to `core/database/schemas/`) |
+| `:core:data` | Repositories: library, queue, playlists, search, stats, privacy, lyrics, tags, waveform |
+| `:core:common` | Pure logic: parsers (CUE/LRC/M3U8), play windows, variant matching, DSP math — the unit-test workhorse |
+| `:core:settings` | Settings registry + typed keys |
+| `:engine:audio` | C++ Oboe engine (`libtrackforge_engine.so`) + JNI surface, published to `:app` via prefab |
+| `:feature:*` | Compose screens + ViewModels per tab |
+
+## Building
+
+Prerequisites (see `gradle/libs.versions.toml` for pinned versions):
+
+- JDK 17 (Gradle daemon JVM pinned via `gradle/gradle-daemon-jvm.properties`)
+- Android SDK 35 + **NDK r28.2.13676358** + CMake ≥ 3.22.1
+- `local.properties` with `sdk.dir=...`
+
+Run builds from a **Windows shell** (`gradlew.bat`); the WSL-side wrapper has no
+JDK available:
+
+```
+gradlew.bat :app:assembleDebug          # full build incl. native engine
+gradlew.bat test                        # all JVM unit tests
+gradlew.bat :core:common:testDebugUnitTest
+```
+
+Known environment quirk: with an IDE open, Gradle may fail to delete
+`build/generated/res/resValues/debug` (Windows file locks). Close the IDE or
+stop its daemons (`gradlew.bat --stop`) before running tests.
+
+## Third-party / licensing
+
+FFmpeg 7.1.1, soxr 0.1.3, and signalsmith-stretch are vendored under
+`engine/audio/src/main/cpp/third_party/`. Each LGPL library builds as **its own
+shared library** (`libffmpeg.so`, `libsoxr.so`) — never statically linked into
+`libtrackforge_engine.so` — with prebuilt binaries + license files tracked in
+VCS and full sources reproducible via the build scripts in the same folders.
