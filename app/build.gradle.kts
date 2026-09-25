@@ -61,6 +61,10 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // JUnit 5 jars (pulled into androidTest transitively by mockk) each
+            // bundle these; the merge would otherwise fail on 6 duplicates.
+            excludes += "/META-INF/LICENSE.md"
+            excludes += "/META-INF/LICENSE-notice.md"
         }
         // Native libs come from :engine:audio prefab; do not reverse-unzip.
         jniLibs {
@@ -139,4 +143,17 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
 
+    // Instrumented tests — re-added alongside the first real androidTest sources
+    // (app/src/androidTest/.../MainActivitySmokeTest.kt). These deps were removed
+    // in 90a5d3c because the tree had no instrumented sources; the smoke test is
+    // that first source.
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.compose.ui.test)
+    androidTestImplementation(libs.compose.ui.test.manifest)
+    androidTestImplementation(libs.test.core.ktx)
+    androidTestImplementation(libs.test.runner)
+    androidTestImplementation(libs.test.rules)
+    androidTestImplementation(libs.test.espresso.core)
+    androidTestImplementation(libs.truth)
+    androidTestImplementation(libs.mockk)
 }
