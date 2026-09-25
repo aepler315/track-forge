@@ -6,11 +6,9 @@ import dev.trackforge.player.core.common.PlayWindow
 import dev.trackforge.player.core.common.PlayWindowResolver
 import dev.trackforge.player.core.common.SilenceMeasure
 import dev.trackforge.player.core.common.SpeedTrainer
-import dev.trackforge.player.core.common.StemMix
 import dev.trackforge.player.core.common.TapTempo
 import dev.trackforge.player.core.common.TransitionPolicy
 import dev.trackforge.player.core.data.LibraryRepository
-import dev.trackforge.player.core.data.PracticeMemory
 import dev.trackforge.player.core.data.PracticeRepository
 import dev.trackforge.player.core.data.QueueEntry
 import dev.trackforge.player.core.data.QueueRepository
@@ -27,11 +25,9 @@ import dev.trackforge.player.core.model.ShuffleMode
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.model.Stem
 import dev.trackforge.player.core.model.StemMixRule
-import dev.trackforge.player.core.model.StemProfile
 import dev.trackforge.player.core.model.VariantMode
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
-import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -93,30 +89,22 @@ class PlaybackController @Inject constructor(
     /** Stem lanes currently prepared, in engine order. Cleared on song change. */
     private var activeStems: List<Stem> = emptyList()
     private var mixSongId: Long? = null
-    private var profileRules: Map<String, StemMixRule> = emptyMap()
-    private var savedRules: Map<String, StemMixRule> = emptyMap()
-    private var savedMasterDb: Float = 0f
-    private var sessionTweaks: Map<String, StemMixRule> = emptyMap()
-    private var sessionMasterDb: Float = 0f
-    private var sessionMasterSet: Boolean = false
-    private var cachedProfiles: List<StemProfile> = emptyList()
-    private var activeProfileId: Long? = null
-    private var enterStemsState: String = "saved_else_flat"
-    private val _stemMix = MutableStateFlow(StemMixSnapshot())
-    val stemMix: StateFlow<StemMixSnapshot> = _stemMix.asStateFlow()
+    /** §10 mixer state (profile + saved + tweaks) and its published snapshot. */
+    private val stems = StemMixCoordinator(libraryRepository, settings)
+    val stemMix: StateFlow<StemMixSnapshot> = stems.mixState
 
-    private var trainer = SpeedTrainer.State()
-    private var trainerSongId: Long? = null
+    /** §8.7/§11 speed-trainer run state and its published snapshot. */
+    private val trainerRunner = SpeedTrainerCoordinator(settings, scope)
+    val speedTrainer: StateFlow<SpeedTrainerSnapshot> = trainerRunner.snapshot
     private var activeLoop: PracticeLoop? = null
     private var wrappingLoop = false
     private var loopPlaysCompleted = 0
     private var loopExhausted = false
     private var lastLoopWrapCount = 0L
     private var currentLoops: List<PracticeLoop> = emptyList()
-    private val _effectivePractice = MutableStateFlow<PracticeState?>(null)
-    val effectivePractice: StateFlow<PracticeState?> = _effectivePractice.asStateFlow()
-    private val _speedTrainer = MutableStateFlow(SpeedTrainerSnapshot())
-    val speedTrainer: StateFlow<SpeedTrainerSnapshot> = _speedTrainer.asStateFlow()
+    /** §11 practice-memory state (effective per-song) and long-track resume. */
+    private val practiceStore = PracticeCoordinator(practiceRepository, settings)
+    val effectivePractice: StateFlow<PracticeState?> = practiceStore.effective
     /** Latest engine transport failure (§3.4) — latched until the next successful prepare. */
     val engineError: StateFlow<EnginePlaybackError?> =
         audioEngine.state.map { it.error }.stateIn(scope, SharingStarted.Eagerly, null)
@@ -161,13 +149,6 @@ class PlaybackController @Inject constructor(
 
     init {
         scope.launch {
-            settings.observeValue(SettingsKeys.SPEED_TRAINER_DEFAULTS).collect { raw ->
-                val defaults = SpeedTrainer.parseConfig(raw)
-                _speedTrainer.value = _speedTrainer.value.copy(defaults = defaults)
-            }
-        }
-
-        scope.launch {
             session.map { it.currentSong?.id }.distinctUntilChanged()
                 .flatMapLatest { id ->
                     if (id == null) flowOf(emptyList()) else practiceRepository.observeLoops(id)
@@ -185,9 +166,7 @@ class PlaybackController @Inject constructor(
                 libraryRepository.observeStemProfiles(),
             ) { id, enter, profiles -> Triple(id, enter, profiles) }
                 .collect { (id, enter, profiles) ->
-                    cachedProfiles = profiles
-                    activeProfileId = id.toLongOrNull()
-                    enterStemsState = enter.ifBlank { "saved_else_flat" }
+                    stems.onProfileSettingsChanged(id.toLongOrNull(), enter, profiles)
                     val songId = mixSongId
                     if (songId != null) {
                         loadMixLayers(songId, keepTweaks = true)
@@ -271,7 +250,7 @@ class PlaybackController @Inject constructor(
                     if (!isPlaying || durationMs <= 0) return@collect
                     if (handleNativeLoopWraps()) return@collect
                     if (maybeWrapActiveLoop(positionMs)) return@collect
-                    if (trainer.running || activeLoop != null) return@collect
+                    if (trainerRunner.running || activeLoop != null) return@collect
                     maybePrefetchAndArm(positionMs, durationMs)
                 }
         }
@@ -586,9 +565,8 @@ class PlaybackController @Inject constructor(
 
     fun clearPractice(songId: Long) {
         scope.launch {
-            practiceRepository.clearSong(songId)
+            practiceStore.resetSong(songId)
             libraryRepository.deleteMix(songId)
-            _effectivePractice.value = PracticeMemory.defaults(songId, formantDefault())
             currentLoops = emptyList()
             activeLoop = null
             loopPlaysCompleted = 0
@@ -618,8 +596,7 @@ class PlaybackController @Inject constructor(
             val save = settings.observeValue(SettingsKeys.TAP_TEMPO_SAVES_BPM).first()
                 .toBooleanStrictOrNull() ?: true
             val next = practice.copy(bpm = result.bpm, downbeatOffsetMs = result.downbeatOffsetMs)
-            _effectivePractice.value = next
-            if (save && memoryOn()) persistEffective(next)
+            practiceStore.adoptTransient(next, persist = save)
             applyPracticeOverlay(session.value.currentSong, countIn = false)
         }
     }
@@ -634,10 +611,8 @@ class PlaybackController @Inject constructor(
             val cfg = (config ?: SpeedTrainer.parseConfig(
                 settings.observeValue(SettingsKeys.SPEED_TRAINER_DEFAULTS).first(),
             )).clamp()
-            trainer = SpeedTrainer.start(cfg)
-            trainerSongId = song.id
-            publishTrainer()
-            mutatePractice(song.id) { it.copy(speedPct = trainer.currentPct) }
+            trainerRunner.start(SpeedTrainer.start(cfg), song.id)
+            mutatePractice(song.id) { it.copy(speedPct = trainerRunner.currentPct) }
             reapplyDspIfCurrent(song.id)
             wrappingLoop = true
             seekTo(activeLoop?.startMs ?: 0L)
@@ -649,9 +624,7 @@ class PlaybackController @Inject constructor(
     }
 
     fun stopSpeedTrainer() {
-        trainer = SpeedTrainer.stop(trainer)
-        trainerSongId = null
-        publishTrainer()
+        trainerRunner.stop()
     }
 
     fun saveSpeedTrainerDefaults(config: SpeedTrainer.Config) {
@@ -808,30 +781,23 @@ class PlaybackController @Inject constructor(
      * discarded on song change unless saved.
      */
     fun updateStemMix(stemName: String, rule: StemMixRule) {
-        sessionTweaks = sessionTweaks + (stemName to rule)
+        stems.updateTweak(stemName, rule)
         pushStemGains()
     }
 
     fun setStemMasterDb(masterDb: Float) {
-        sessionMasterDb = masterDb
-        sessionMasterSet = true
+        stems.setSessionMasterDb(masterDb)
         pushStemGains()
     }
 
     fun resetStemMix() {
-        sessionTweaks = activeStems.associate { stem ->
-            (stem.canonicalName ?: stem.rawName) to StemMixRule()
-        }
-        sessionMasterDb = 0f
-        sessionMasterSet = true
+        stems.resetMix(activeStems)
         pushStemGains()
     }
 
     fun setActiveStemProfile(id: Long?) {
         scope.launch {
-            sessionTweaks = emptyMap()
-            sessionMasterSet = false
-            sessionMasterDb = 0f
+            stems.resetSessionTweaks()
             settings.setValue(SettingsKeys.ACTIVE_STEM_PROFILE_ID, id?.toString().orEmpty())
         }
     }
@@ -957,7 +923,7 @@ class PlaybackController @Inject constructor(
         if (wraps <= lastLoopWrapCount) return false
         val delta = (wraps - lastLoopWrapCount).toInt().coerceAtLeast(0)
         lastLoopWrapCount = wraps
-        if (activeLoop == null && !trainer.running) return true
+        if (activeLoop == null && !trainerRunner.running) return true
         repeat(delta) {
             onLoopPassCompleted(seek = false)
             if (loopExhausted) return@repeat
@@ -968,7 +934,7 @@ class PlaybackController @Inject constructor(
     private fun onLoopPassCompleted(seek: Boolean) {
         val loop = activeLoop
         loopPlaysCompleted += 1
-        if (trainer.running) applyTrainerPass()
+        if (trainerRunner.running) applyTrainerPass()
         val wrap = loop == null || LoopPlay.shouldWrap(loop.playCount, loopPlaysCompleted)
         if (wrap) {
             if (seek) {
@@ -999,12 +965,12 @@ class PlaybackController @Inject constructor(
     }
 
     private suspend fun handlePracticeEnd(): Boolean {
-        if (!trainer.running && activeLoop == null) return false
+        if (!trainerRunner.running && activeLoop == null) return false
         val loop = activeLoop
         if (loop != null) {
             if (loopExhausted) return false
             loopPlaysCompleted += 1
-            if (trainer.running) applyTrainerPass()
+            if (trainerRunner.running) applyTrainerPass()
             if (!LoopPlay.shouldWrap(loop.playCount, loopPlaysCompleted)) {
                 loopExhausted = true
                 loopPlaysCompleted = 0
@@ -1012,45 +978,36 @@ class PlaybackController @Inject constructor(
                 mutatePractice(loop.songId) { it.copy(activeLoopId = null) }
                 return false
             }
-        } else if (trainer.running) {
+        } else if (trainerRunner.running) {
             applyTrainerPass()
         }
         wrappingLoop = true
         seekTo(loop?.startMs ?: 0L)
         wrappingLoop = false
-        if (playWhenReady.value && (trainer.running || activeLoop != null)) {
+        if (playWhenReady.value && (trainerRunner.running || activeLoop != null)) {
             audioEngine.play()
         }
         return true
     }
 
     private fun applyTrainerPass() {
-        val previous = trainer
-        trainer = SpeedTrainer.onPass(trainer)
-        publishTrainer()
+        val previous = trainerRunner.state
+        val next = trainerRunner.pass()
         val songId = session.value.currentSong?.id ?: return
-        if (trainer.currentPct != previous.currentPct) {
+        if (next.currentPct != previous.currentPct) {
             scope.launch {
-                mutatePractice(songId) { it.copy(speedPct = trainer.currentPct) }
+                mutatePractice(songId) { it.copy(speedPct = next.currentPct) }
                 reapplyDspIfCurrent(songId)
             }
         }
-        if (previous.running && !trainer.running) {
+        if (previous.running && !next.running) {
             playWhenReady.value = false
             audioEngine.pause()
         }
     }
 
-    private fun publishTrainer() {
-        _speedTrainer.value = _speedTrainer.value.copy(run = trainer)
-    }
-
     private fun stopTrainerIfSongChanged(songId: Long) {
-        if (trainer.running && trainerSongId != null && trainerSongId != songId) {
-            trainer = SpeedTrainer.stop(trainer)
-            trainerSongId = null
-            publishTrainer()
-        }
+        trainerRunner.stopIfSongChanged(songId)
     }
 
     private suspend fun maybePrefetchAndArm(positionMs: Long, durationMs: Long) {
@@ -1298,75 +1255,17 @@ class PlaybackController @Inject constructor(
     }
 
     private fun pushStemGains() {
-        val applySaved = enterStemsState != "always_flat"
-        val resolved = StemMix.compose(
-            profile = profileRules.toLanes(),
-            saved = savedRules.toLanes(),
-            applySaved = applySaved,
-            tweaks = sessionTweaks.toLanes(),
-        )
-        val master = StemMix.composeMaster(
-            savedMasterDb = savedMasterDb,
-            applySaved = applySaved,
-            sessionMasterDb = sessionMasterDb,
-            sessionMasterSet = sessionMasterSet,
-        )
-        val profileApplied = activeProfileId != null && profileRules.isNotEmpty()
-        _stemMix.value = StemMixSnapshot(
-            rules = resolved.mapValues { (_, lane) ->
-                StemMixRule(gainDb = lane.gainDb, mute = lane.mute, solo = lane.solo)
-            },
-            masterDb = master,
-            activeProfileId = activeProfileId,
-            profiles = cachedProfiles,
-            altered = StemMix.isAltered(resolved, master, profileApplied),
-        )
-        if (activeStems.isEmpty()) return
-        val lanes = activeStems.map { stem ->
-            val name = stem.canonicalName ?: stem.rawName
-            resolved[name] ?: StemMix.Lane()
-        }
-        audioEngine.setStemGains(StemMix.linearGains(lanes, master))
+        stems.pushGains(audioEngine, activeStems)
     }
 
     private fun clearStemSession() {
         activeStems = emptyList()
-        sessionTweaks = emptyMap()
-        sessionMasterDb = 0f
-        sessionMasterSet = false
-        savedRules = emptyMap()
-        savedMasterDb = 0f
-        profileRules = emptyMap()
         mixSongId = null
-        pushStemGains()
+        stems.clearSession()
     }
 
-    private suspend fun loadMixLayers(songId: Long, keepTweaks: Boolean) {
-        if (!keepTweaks) {
-            sessionTweaks = emptyMap()
-            sessionMasterSet = false
-            sessionMasterDb = 0f
-        }
-        cachedProfiles = libraryRepository.observeStemProfiles().first()
-        activeProfileId = settings.observeValue(SettingsKeys.ACTIVE_STEM_PROFILE_ID).first().toLongOrNull()
-        enterStemsState = settings.observeValue(SettingsKeys.ENTER_STEMS_STATE).first()
-            .ifBlank { "saved_else_flat" }
-        val applySaved = enterStemsState != "always_flat"
-        val saved = if (applySaved) libraryRepository.savedMixForSong(songId) else null
-        savedRules = saved?.let { parseMixJson(it.mix) } ?: emptyMap()
-        savedMasterDb = saved?.masterDb ?: 0f
-        val profile = activeProfileId?.let { id -> cachedProfiles.firstOrNull { it.id == id } }
-        profileRules = profile?.decodedRules() ?: emptyMap()
-    }
-
-    private fun parseMixJson(raw: String): Map<String, StemMixRule> = try {
-        Json.decodeFromString(raw)
-    } catch (_: Exception) {
-        emptyMap()
-    }
-
-    private fun Map<String, StemMixRule>.toLanes(): Map<String, StemMix.Lane> =
-        mapValues { (_, rule) -> StemMix.Lane(gainDb = rule.gainDb, mute = rule.mute, solo = rule.solo) }
+    private suspend fun loadMixLayers(songId: Long, keepTweaks: Boolean) =
+        stems.loadLayers(songId, keepTweaks)
 
     private suspend fun resolvePlayWindow(
         song: Song, 
@@ -1456,61 +1355,31 @@ class PlaybackController @Inject constructor(
         } catch (_: Throwable) {
             null
         }
-        val practice = _effectivePractice.value?.takeIf { it.songId == song.id }
+        val practice = practiceStore.effective.value?.takeIf { it.songId == song.id }
             ?: currentPractice(song.id)
         audioEngine.configureDsp(dspBuilder.build(song, profile, practice))
     }
 
-    private suspend fun memoryOn(): Boolean =
-        PracticeMemory.isOn(settings.observeValue(SettingsKeys.PRACTICE_MEMORY).first())
+    private suspend fun memoryOn(): Boolean = practiceStore.memoryOn()
 
-    private suspend fun formantDefault(): Boolean =
-        settings.observeValue(SettingsKeys.FORMANT_PRESERVE).first().toBooleanStrictOrNull() ?: true
+    private suspend fun formantDefault(): Boolean = practiceStore.formantDefault()
 
-    private suspend fun currentPractice(songId: Long): PracticeState {
-        val sessionState = _effectivePractice.value?.takeIf { it.songId == songId }
-        if (sessionState != null) return sessionState
-        val stored = try {
-            practiceRepository.observeState(songId).first()
-        } catch (_: Throwable) {
-            PracticeMemory.defaults(songId, formantDefault())
-        }
-        return PracticeMemory.effective(stored, memoryOn(), formantDefault())
-    }
+    private suspend fun currentPractice(songId: Long): PracticeState = practiceStore.current(songId)
 
     private suspend fun loadPracticeSession(songId: Long) {
-        val stored = try {
-            practiceRepository.observeState(songId).first()
-        } catch (_: Throwable) {
-            PracticeMemory.defaults(songId, formantDefault())
-        }
-        _effectivePractice.value = PracticeMemory.effective(stored, memoryOn(), formantDefault())
-        currentLoops = try {
-            practiceRepository.observeLoops(songId).first()
-        } catch (_: Throwable) {
-            emptyList()
-        }
+        currentLoops = practiceStore.loadSession(songId)
         refreshActiveLoop()
     }
 
     private suspend fun mutatePractice(songId: Long, transform: (PracticeState) -> PracticeState) {
-        val next = transform(currentPractice(songId))
-        _effectivePractice.value = next
+        val next = transform(practiceStore.current(songId))
+        practiceStore.publish(next)
         refreshActiveLoop()
-        if (memoryOn()) persistEffective(next)
-    }
-
-    private suspend fun persistEffective(state: PracticeState) {
-        val lastPos = try {
-            practiceRepository.observeState(state.songId).first().lastPositionMs
-        } catch (_: Throwable) {
-            state.lastPositionMs
-        }
-        practiceRepository.upsertState(state.copy(lastPositionMs = lastPos))
+        if (practiceStore.memoryOn()) practiceStore.persist(next)
     }
 
     private fun refreshActiveLoop() {
-        val id = _effectivePractice.value?.activeLoopId
+        val id = practiceStore.effective.value?.activeLoopId
         val next = currentLoops.firstOrNull { it.id == id }
         val boundsChanged = activeLoop?.id != next?.id ||
             activeLoop?.startMs != next?.startMs ||
@@ -1590,12 +1459,12 @@ class PlaybackController @Inject constructor(
             val pos = if (reason == ListenEndReason.NATURAL) 0L else sessionNow.positionMs
             scope.launch { persistLongTrack(song, pos) }
         }
-        val practice = song?.let { s -> _effectivePractice.value?.takeIf { it.songId == s.id } }
+        val practice = song?.let { s -> practiceStore.effective.value?.takeIf { it.songId == s.id } }
         listenRecorder.finish(
             reason = reason,
             positionMs = sessionNow.positionMs,
             variantMode = sessionNow.playbackState.variantMode,
-            stemsAltered = _stemMix.value.altered,
+            stemsAltered = stems.mixState.value.altered,
             tempoAtPlay = (practice?.speedPct ?: 100) / 100f,
             pitchAtPlay = (practice?.pitchSemitones ?: 0) + (practice?.pitchCents ?: 0) / 100f,
             outputDeviceKey = routeMonitor.deviceKey.value,
@@ -1621,36 +1490,11 @@ class PlaybackController @Inject constructor(
 
     private suspend fun resolveStartMs(song: Song, displayStartMs: Long): Long {
         if (displayStartMs > 0L) return displayStartMs
-        val enabled = settings.observeValue(SettingsKeys.LONG_TRACK_MEMORY).first() != "false"
-        val minutes = settings.observeValue(SettingsKeys.LONG_TRACK_THRESHOLD_MIN).first()
-            .toIntOrNull() ?: LongTrackMemory.DEFAULT_THRESHOLD_MIN
-        val last = try {
-            practiceRepository.observeState(song.id).first().lastPositionMs
-        } catch (_: Throwable) {
-            0L
-        }
-        return LongTrackMemory.resumePositionMs(
-            durationMs = song.durationMs,
-            lastPositionMs = last,
-            thresholdMs = minutes * 60_000L,
-            enabled = enabled,
-        ) ?: 0L
+        return practiceStore.longTrackResumeMs(song)
     }
 
     private suspend fun persistLongTrack(song: Song, positionMs: Long) {
-        val enabled = settings.observeValue(SettingsKeys.LONG_TRACK_MEMORY).first() != "false"
-        val minutes = settings.observeValue(SettingsKeys.LONG_TRACK_THRESHOLD_MIN).first()
-            .toIntOrNull() ?: LongTrackMemory.DEFAULT_THRESHOLD_MIN
-        val stored = LongTrackMemory.storePositionMs(
-            durationMs = song.durationMs,
-            positionMs = positionMs,
-            thresholdMs = minutes * 60_000L,
-            enabled = enabled,
-        ) ?: return
-        try {
-            practiceRepository.setLastPosition(song.id, stored)
-        } catch (_: Throwable) {
-        }
+        practiceStore.storeLongTrackPosition(song, positionMs)
     }
 
     private suspend fun shuffleIds(
@@ -1701,18 +1545,3 @@ data class PlaybackSession(
 ) {
     val currentSong: Song? get() = currentEntry?.song
 }
-
-/** Resolved stem mixer (§10): profile + saved mix + session tweaks. */
-data class StemMixSnapshot(
-    val rules: Map<String, StemMixRule> = emptyMap(),
-    val masterDb: Float = 0f,
-    val activeProfileId: Long? = null,
-    val profiles: List<StemProfile> = emptyList(),
-    val altered: Boolean = false,
-)
-
-/** Live speed-trainer run plus the settings defaults (§8.7 / §11). */
-data class SpeedTrainerSnapshot(
-    val run: SpeedTrainer.State = SpeedTrainer.State(),
-    val defaults: SpeedTrainer.Config = SpeedTrainer.Config(),
-)
