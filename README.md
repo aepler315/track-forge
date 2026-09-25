@@ -43,6 +43,13 @@ Known environment quirk: with an IDE open, Gradle may fail to delete
 `build/generated/res/resValues/debug` (Windows file locks). Close the IDE or
 stop its daemons (`gradlew.bat --stop`) before running tests.
 
+## Line endings
+
+`.gitattributes` pins first-party sources to LF in the index and on checkout,
+so `core.autocrlf` is not needed on either side. `gradlew.bat` stays CRLF
+(Windows batch), and vendored binaries (`*.so`, `gradle-wrapper.jar`) are
+excluded from normalization.
+
 ## Database migrations
 
 Schema JSONs are exported to `core/database/schemas/dev.trackforge.player.core.database.AppDatabase/`

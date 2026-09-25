@@ -1,0 +1,30 @@
+# Line-ending policy (audit item 5): first-party sources are LF everywhere in
+# the index and on checkout; only gradlew.bat keeps CRLF (Windows batch).
+# Vendored third-party trees are already LF and binaries are excluded, so
+# normalization is deterministic regardless of core.autocrlf on either side.
+* text=auto
+
+# First-party text types — pinned LF.
+*.kt text eol=lf
+*.kts text eol=lf
+*.java text eol=lf
+*.h text eol=lf
+*.cpp text eol=lf
+*.xml text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.properties text eol=lf
+*.toml text eol=lf
+*.pro text eol=lf
+*.json text eol=lf
+*.sh text eol=lf
+*.1 text eol=lf
+gradlew text eol=lf
+.gitignore text eol=lf
+
+# Windows batch scripts must keep CRLF.
+*.bat text eol=crlf
+
+# Binaries — never normalize, never text-diff.
+*.so binary
+*.jar binary
