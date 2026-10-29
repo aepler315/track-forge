@@ -15,6 +15,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    testOptions {
+        unitTests.all { it.useJUnitPlatform() }
+    }
 }
 
 // Room schema history: every version bump writes core/database/schemas/<version>.json for
@@ -33,6 +36,7 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.room.testing)
     testImplementation(libs.truth)
     testImplementation(libs.kotlinx.coroutines.test)

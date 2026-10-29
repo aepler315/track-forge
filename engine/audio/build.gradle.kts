@@ -15,6 +15,7 @@ android {
 
     defaultConfig {
         minSdk = 26
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
@@ -28,10 +29,8 @@ android {
         }
     }
 
-    // NDK: plan pins r27.1.12297006; installed SDK has r28.2.13676358, so we use the
-    // installed r-version per the plan's contingency ("If a different r-version is
-    // installed, set ndkVersion to that"). Switching back to r27 later is a one-line
-    // change after `sdkmanager --install "ndk;27.1.12297006"`.
+    // r28 defaults to 16 KB ELF alignment, including libc++_shared. Keep this pin;
+    // imported prefab/prebuilt libraries must independently meet the same requirement.
     ndkVersion = "28.2.13676358"
 
     buildFeatures {
@@ -87,7 +86,7 @@ android {
 }
 
 dependencies {
-    // Oboe: AAudio low-latency output (Apache-2.0, statically linked into libtrackforge_engine).
+    // Oboe: AAudio low-latency output (Apache-2.0, shared prefab library).
     implementation(libs.oboe)
 
     implementation(libs.kotlinx.coroutines.core)
@@ -97,6 +96,10 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.timber)
+
+    androidTestImplementation(libs.test.runner)
+    androidTestImplementation(libs.test.core.ktx)
+    androidTestImplementation(libs.truth)
 
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.truth)

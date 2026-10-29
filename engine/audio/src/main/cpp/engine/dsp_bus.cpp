@@ -19,7 +19,8 @@ float DspBus::DbToLin(float db) {
 
 DspBus::DspBus() {
     // Defaults: limiter on (§8.8) — not a null-test unity chain until Configure turns it off.
-    Configure(DspParams{});
+    stretchWork_.resize(4096);
+    ApplyConfig(DspParams{});
 }
 
 DspBus& DspBus::Instance() {
@@ -27,7 +28,28 @@ DspBus& DspBus::Instance() {
     return bus;
 }
 
-void DspBus::Configure(const DspParams& params) {
+void DspBus::Configure(const DspParams& params) { pending_.Publish(params); }
+
+void DspBus::ApplyPending() {
+    if (discontinuity_.exchange(false, std::memory_order_acq_rel)) {
+        stretch_.Reset();
+        std::fill(limDelay_.begin(), limDelay_.end(), 0.f);
+        limWrite_ = 0; limEnv_ = 0; limGain_ = 1;
+        reverb_.ClearState();
+        for (int i=0; i<DspParams::kMaxEqBands; ++i) { eqL_[i].reset(); eqR_[i].reset(); }
+    }
+    DspParams next;
+    if (pending_.Consume(next)) {
+        // Actual stream rate and fixed lookahead capacity are owned off callback.
+        next.sampleRate = params_.sampleRate;
+        next.limiterLookaheadMs = params_.limiterLookaheadMs;
+        ApplyConfig(next);
+    }
+    Overlay nextOverlay{};
+    if (overlay_.Consume(nextOverlay)) ApplyOverlay(nextOverlay.iso, nextOverlay.on, nextOverlay.bpm, nextOverlay.num, nextOverlay.den, nextOverlay.offset, nextOverlay.gain, nextOverlay.beats);
+}
+
+void DspBus::ApplyConfig(const DspParams& params) {
     // Practice overlay is owned by SetPracticeOverlay — don't let a DSP snapshot wipe it.
     const int iso = params_.channelIso;
     const bool metroOn = params_.metroOn;
@@ -65,7 +87,8 @@ void DspBus::Configure(const DspParams& params) {
     reverb_.Configure(params_.reverb, params_.sampleRate);
     RebuildLimiterDelay();
 
-    unity_ = IsUnity();
+    unity_ = CalculateUnity();
+    publishedUnity_.store(unity_, std::memory_order_release);
     if (unity_) {
         smoothGain_ = 1.f;
         limGain_ = 1.f;
@@ -84,11 +107,16 @@ void DspBus::SetSampleRate(int sampleRate) {
 }
 
 int DspBus::SourceFramesFor(int outFrames) {
+    ApplyPending();
     return stretch_.SourceFramesFor(outFrames);
 }
 
 void DspBus::SetPracticeOverlay(int channelIso, bool metroOn, float bpm, int num, int den,
                                 int64_t offsetMs, float gain, int countInBeats) {
+    overlay_.Publish({channelIso, metroOn, bpm, num, den, offsetMs, gain, countInBeats});
+}
+
+void DspBus::ApplyOverlay(int channelIso, bool metroOn, float bpm, int num, int den, int64_t offsetMs, float gain, int countInBeats) {
     params_.channelIso = channelIso < 0 ? 0 : (channelIso > 2 ? 2 : channelIso);
     params_.metroOn = metroOn;
     params_.metroBpm = bpm > 1.f ? bpm : 120.f;
@@ -104,7 +132,9 @@ void DspBus::SetPracticeOverlay(int channelIso, bool metroOn, float bpm, int num
     } else {
         count_in_beats_left_ = 0;
     }
-    unity_ = IsUnity();
+    unity_ = CalculateUnity();
+    publishedUnity_.store(unity_, std::memory_order_release);
+    publishedCountIn_.store(count_in_beats_left_ > 0, std::memory_order_release);
 }
 
 void DspBus::SetSourceTimeMs(int64_t sourceMs) {
@@ -112,10 +142,12 @@ void DspBus::SetSourceTimeMs(int64_t sourceMs) {
 }
 
 bool DspBus::CountInActive() const {
-    return count_in_beats_left_ > 0;
+    return publishedCountIn_.load(std::memory_order_acquire);
 }
 
-bool DspBus::IsUnity() const {
+bool DspBus::IsUnity() const { return publishedUnity_.load(std::memory_order_acquire); }
+
+bool DspBus::CalculateUnity() const {
     if (std::fabs(params_.trimDb) > 1e-6f) return false;
     if (std::fabs(params_.rgGainDb) > 1e-6f) return false;
     if (std::fabs(params_.rgPreampDb) > 1e-6f) return false;
@@ -191,6 +223,7 @@ void DspBus::RebuildLimiterDelay() {
 
 void DspBus::Process(const float* in, int inFrames, float* out, int outFrames, int channels) {
     if (outFrames <= 0 || channels <= 0) return;
+    publishedCountIn_.store(count_in_beats_left_ > 0, std::memory_order_release);
 
     if (unity_ && inFrames == outFrames) {
         const size_t samples = static_cast<size_t>(outFrames) * static_cast<size_t>(channels);
@@ -204,7 +237,8 @@ void DspBus::Process(const float* in, int inFrames, float* out, int outFrames, i
     const int srcFrames = inFrames > 0 ? inFrames : outFrames;
     const size_t srcSamples = static_cast<size_t>(srcFrames) * static_cast<size_t>(channels);
     if (stretchWork_.size() < srcSamples) {
-        stretchWork_.assign(srcSamples * 2u, 0.f);
+        std::memset(out, 0, static_cast<size_t>(outFrames) * channels * sizeof(float));
+        return;
     }
     if (in != nullptr && srcFrames > 0) {
         std::memcpy(stretchWork_.data(), in, srcSamples * sizeof(float));

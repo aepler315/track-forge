@@ -3,6 +3,7 @@
 #include "dsp_biquad.h"
 #include "dsp_reverb.h"
 #include "dsp_stretch.h"
+#include "realtime_handoff.h"
 
 #include <atomic>
 #include <cstdint>
@@ -78,6 +79,7 @@ public:
 
     /** Host thread: sample-rate change only (e.g. Oboe stream open). */
     void SetSampleRate(int sampleRate);
+    void RequestDiscontinuity() { discontinuity_.store(true, std::memory_order_release); }
 
     /** Host thread: practice overlay (isolation + metronome + count-in). */
     void SetPracticeOverlay(int channelIso, bool metroOn, float bpm, int num, int den,
@@ -111,11 +113,18 @@ public:
 
     bool StretchActive() const { return stretch_.IsActive(); }
 
-    DspParams CurrentParams() const { return params_; }
-
-private:
     DspBus();
 
+private:
+    struct Overlay { int iso; bool on; float bpm; int num, den; int64_t offset; float gain; int beats; };
+    std::atomic<bool> discontinuity_{false};
+    LatestValue<DspParams> pending_;
+    LatestValue<Overlay> overlay_;
+    std::atomic<bool> publishedUnity_{false}, publishedCountIn_{false};
+    void ApplyPending();
+    void ApplyConfig(const DspParams& params);
+    void ApplyOverlay(int channelIso, bool metroOn, float bpm, int num, int den, int64_t offsetMs, float gain, int countInBeats);
+    bool CalculateUnity() const;
     void RebuildEq();
     void RebuildLimiterDelay();
     void ProcessPostStretch(float* io, int frames, int channels);

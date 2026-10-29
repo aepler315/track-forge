@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
+import androidx.core.content.IntentCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
@@ -15,6 +16,7 @@ import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
@@ -30,6 +32,7 @@ import dev.trackforge.player.core.data.auto.AutoSnapshot
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.privacy.PrivacyController
+import dev.trackforge.player.core.data.playback.PlaybackPresentation
 import dev.trackforge.player.core.data.search.SearchRepository
 import dev.trackforge.player.core.settings.AndroidAutoTabs
 import dev.trackforge.player.core.settings.HeadsetAction
@@ -50,8 +53,8 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
- * Media3 library session (§2 / §17 / §18.7): notification, lock screen, AVRCP, Android Auto browse.
- * Does not decode audio — [TrackForgePlayer] forwards to [PlaybackController].
+ * Media3 library session (Â§2 / Â§17 / Â§18.7): notification, lock screen, AVRCP, Android Auto browse.
+ * Does not decode audio â€” [TrackForgePlayer] forwards to [PlaybackController].
  */
 @AndroidEntryPoint
 @UnstableApi
@@ -70,6 +73,7 @@ class PlaybackService : MediaLibraryService() {
     @Inject lateinit var searchRepository: SearchRepository
 
     @Inject lateinit var privacyController: PrivacyController
+    @Inject lateinit var playbackPresentation: PlaybackPresentation
 
     private var mediaSession: MediaLibrarySession? = null
     private var layoutJob: Job? = null
@@ -92,6 +96,7 @@ class PlaybackService : MediaLibraryService() {
             settings,
             privacyController,
             libraryRepository,
+            playbackPresentation,
         ) { ids ->
             applicationScope.launch { playAutoMedia(ids) }
         }
@@ -109,7 +114,7 @@ class PlaybackService : MediaLibraryService() {
             combine(
                 settings.observeValue(SettingsKeys.NOTIFICATION_SLOT_1),
                 settings.observeValue(SettingsKeys.NOTIFICATION_SLOT_2),
-                playbackController.session.map { it.currentSong?.favorite }.distinctUntilChanged(),
+                playbackPresentation.remote.map { it.session.currentSong?.favorite }.distinctUntilChanged(),
             ) { slot1, slot2, favorite ->
                 Triple(slot1, slot2, favorite == true)
             }.collect { (slot1, slot2, favorite) ->
@@ -167,11 +172,36 @@ class PlaybackService : MediaLibraryService() {
         if (songIds.isNotEmpty()) playbackController.playSongIds(songIds)
     }
 
-    private inner class LibraryCallback : MediaLibrarySession.Callback {
+    internal inner class LibraryCallback : MediaLibrarySession.Callback {
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+        ): ListenableFuture<List<MediaItem>> = future {
+            if (!autoEnabled()) return@future emptyList()
+            mediaItems.flatMap { request ->
+                val query = request.requestMetadata.searchQuery
+                val ids = if (query != null) {
+                    searchVisible(query).map { it.id }
+                } else {
+                    val playlistId = request.mediaId.removePrefix(AutoBrowse.PLAYLIST_PREFIX)
+                        .toLongOrNull().takeIf { request.mediaId.startsWith(AutoBrowse.PLAYLIST_PREFIX) }
+                    AutoBrowse.playIds(request.mediaId, snapshot(playlistId))
+                }
+                // The native player resolves these identities again before playing. Never
+                // accept a controller-supplied URI or disclose private storage locations.
+                ids.map { id -> MediaItem.Builder().setMediaId(AutoBrowse.SONG_PREFIX + id).build() }
+            }
+        }
+
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
+            // Media3 trusts our own UID, system controllers and callers holding
+            // media-control permission. Do not grant transport/library commands
+            // to arbitrary applications just because the service is discoverable.
+            if (!controller.isTrusted) return MediaSession.ConnectionResult.reject()
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 .add(SessionCommand(NotificationSlot.JUMP_BACK, Bundle.EMPTY))
                 .add(SessionCommand(NotificationSlot.FAVORITE, Bundle.EMPTY))
@@ -187,7 +217,8 @@ class PlaybackService : MediaLibraryService() {
             controllerInfo: MediaSession.ControllerInfo,
             intent: Intent,
         ): Boolean {
-            val event = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return false
+            val event = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                ?: return false
             if (event.keyCode != KeyEvent.KEYCODE_HEADSETHOOK) return false
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0) return true
             val now = SystemClock.elapsedRealtime()
@@ -209,7 +240,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 NotificationSlot.VARIANT_CYCLE -> playbackController.cycleVariant()
                 else -> return Futures.immediateFuture(
-                    SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED),
+                    SessionResult(SessionError.ERROR_NOT_SUPPORTED),
                 )
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -221,7 +252,7 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<MediaItem>> = future {
             if (!autoEnabled()) {
-                return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED, params)
+                return@future LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED, params)
             }
             LibraryResult.ofItem(rootItem(), params)
         }
@@ -235,7 +266,7 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = future {
             if (!autoEnabled()) {
-                return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED, params)
+                return@future LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED, params)
             }
             val playlistId = parentId.takeIf { it.startsWith(AutoBrowse.PLAYLIST_PREFIX) }
                 ?.removePrefix(AutoBrowse.PLAYLIST_PREFIX)?.toLongOrNull()
@@ -253,12 +284,12 @@ class PlaybackService : MediaLibraryService() {
             mediaId: String,
         ): ListenableFuture<LibraryResult<MediaItem>> = future {
             if (!autoEnabled()) {
-                return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED)
+                return@future LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED)
             }
             val playlistId = mediaId.takeIf { it.startsWith(AutoBrowse.PLAYLIST_PREFIX) }
                 ?.removePrefix(AutoBrowse.PLAYLIST_PREFIX)?.toLongOrNull()
             val node = AutoBrowse.item(mediaId, snapshot(playlistId), tabs())
-                ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                ?: return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
             LibraryResult.ofItem(node.toMediaItem(), null)
         }
 
@@ -269,7 +300,7 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<Void>> = future {
             if (!autoEnabled()) {
-                return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED, params)
+                return@future LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED, params)
             }
             val count = searchVisible(query).size
             session.notifySearchResultChanged(browser, query, count, params)
@@ -285,7 +316,7 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = future {
             if (!autoEnabled()) {
-                return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED, params)
+                return@future LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED, params)
             }
             val hits = searchVisible(query)
             val window = AutoBrowse.page(

@@ -171,7 +171,7 @@ class SettingsViewModel @Inject constructor(
                     actionMessage.value = "Stem silence scan failed: ${t.message}"
                 }
             }
-            "library.quickRescan", "library.fullRescan" -> {
+            "library.quickRescan" -> {
                 scanScheduler.scanNow()
                 actionMessage.value = "Library scan started."
             }
@@ -180,7 +180,7 @@ class SettingsViewModel @Inject constructor(
                 actionMessage.value = "Waveform cache cleared."
             }
             else -> {
-                // Other actions (backup, clear caches…) land with their feature owners.
+                actionMessage.value = "This action is not available in this version."
             }
         }
     }

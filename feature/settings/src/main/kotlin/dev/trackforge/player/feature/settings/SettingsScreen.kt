@@ -1,5 +1,7 @@
 package dev.trackforge.player.feature.settings
 
+import androidx.activity.compose.BackHandler
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -53,6 +55,8 @@ import dev.trackforge.player.core.settings.SettingControlType
 import dev.trackforge.player.core.settings.SettingDefinition
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsSection
+import dev.trackforge.player.core.settings.SettingsGroup
+import androidx.compose.runtime.saveable.rememberSaveable
 import dev.trackforge.player.feature.folders.FolderRulesScreen
 import dev.trackforge.player.feature.folders.MusicRootsScreen
 import kotlinx.serialization.builtins.ListSerializer
@@ -67,10 +71,19 @@ import kotlin.math.roundToInt
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
+fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel(), onBack: () -> Unit = {}) {
     val uiState by viewModel.uiState.collectAsState()
     val openSection = uiState.openSection
     val openEditorKey = uiState.openEditorKey
+    var openGroupName by rememberSaveable { mutableStateOf<String?>(null) }
+    val openGroup = SettingsGroup.entries.firstOrNull { it.name == openGroupName }
+    BackHandler(enabled = openEditorKey != null || openSection != null || openGroup != null) {
+        when {
+            openEditorKey != null -> viewModel.closeEditor()
+            openSection != null -> viewModel.closeSection()
+            else -> openGroupName = null
+        }
+    }
 
     when (openEditorKey) {
         "audio.outputProfiles" -> {
@@ -158,7 +171,13 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Settings") }) },
+        topBar = {
+            TopAppBar(title = { Text(openGroup?.title ?: "Settings") }, navigationIcon = {
+                IconButton(onClick = { if (openGroup != null) openGroupName = null else onBack() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+            })
+        },
     ) { padding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
             item {
@@ -200,8 +219,17 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
                         )
                     }
                 }
+            } else if (openGroup == null) {
+                items(SettingsGroup.entries, key = { it.name }) { group ->
+                    ListItem(
+                        headlineContent = { Text(group.title) },
+                        supportingContent = { Text(group.summary) },
+                        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
+                        modifier = Modifier.clickable { openGroupName = group.name },
+                    )
+                }
             } else {
-                items(uiState.sections, key = { it.route }) { section ->
+                items(openGroup.sections, key = { it.route }) { section ->
                     ListItem(
                         headlineContent = { Text(section.title) },
                         trailingContent = {
@@ -431,12 +459,18 @@ private fun SettingControl(
         }
 
         SettingControlType.ACTION -> {
+            val available = enabled && definition.key in AVAILABLE_ACTIONS
             ListItem(
                 headlineContent = { Text(definition.title) },
-                supportingContent = supporting?.let { { Text(it) } },
+                supportingContent = { Text(if (available) supporting.orEmpty() else "Not available in this version") },
                 trailingContent = {
-                    TextButton(onClick = { if (enabled) onAction(definition.key) }, enabled = enabled) {
-                        Text("Run")
+                    TextButton(onClick = { onAction(definition.key) }, enabled = available) {
+                        Text(when {
+                            !available -> "Unavailable"
+                            definition.key == "library.quickRescan" -> "Scan now"
+                            definition.key == "advanced.clearWaveformCache" -> "Clear cache"
+                            else -> "Scan stems"
+                        })
                     }
                 },
             )
@@ -454,7 +488,7 @@ private fun SettingControl(
                                 when {
                                     !enabled -> "Disabled"
                                     wired -> "Tap to edit"
-                                    else -> "Editor not wired yet"
+                                    else -> "Not available in this version"
                                 },
                             )
                         },
@@ -481,7 +515,7 @@ private fun SettingControl(
                     Text(
                         buildString {
                             supporting?.let { append(it); append(" · ") }
-                            append(if (enabled) "Folder picker not wired yet" else "Disabled")
+                            append("Not available in this version")
                         },
                     )
                 },
@@ -613,6 +647,10 @@ private fun encodeJsonStringList(items: List<String>): String =
     Json.encodeToString(ListSerializer(String.serializer()), items)
 
 /** Registry keys that have a dedicated Compose editor screen. */
+internal val AVAILABLE_ACTIONS = setOf(
+    "library.quickRescan", "library.stemSilenceScan", "advanced.clearWaveformCache",
+)
+
 private val WIRED_EDITORS = setOf(
     "audio.outputProfiles",
     "eq.presets",

@@ -1,6 +1,7 @@
 package dev.trackforge.player.feature.songs
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.data.LibraryRepository
@@ -17,6 +18,8 @@ import dev.trackforge.player.core.data.playback.PlaybackContext
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.data.search.SearchRepository
+import dev.trackforge.player.core.data.search.LibraryGroupSearch
+import dev.trackforge.player.core.data.search.LibrarySearchGroups
 import dev.trackforge.player.core.data.stats.StatsRepository
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.Playlist
@@ -44,6 +47,9 @@ data class SongsUiState(
     val query: String = "",
     val songs: List<Song> = emptyList(),
     val isSearching: Boolean = false,
+    val groups: LibrarySearchGroups = LibrarySearchGroups(),
+    val detailTitle: String? = null,
+    val isLoading: Boolean = false,
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -57,9 +63,14 @@ class SongsViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
     private val statsRepository: StatsRepository,
     private val practiceRepository: PracticeRepository,
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
 
-    private val query = MutableStateFlow("")
+    private val query = savedState.getStateFlow("query", "")
+    private val selectedArtist = savedState.getStateFlow<String?>("searchArtist", null)
+    private val selectedAlbumFolder = savedState.getStateFlow<Long?>("searchAlbumFolder", null)
+    private val selectedAlbumTitle = savedState.getStateFlow<String?>("searchAlbumTitle", null)
+    private val selection = combine(selectedArtist, selectedAlbumFolder, selectedAlbumTitle, ::Triple)
 
     /** Debounced so every keystroke doesn't re-run the §7 tiered/fuzzy scan against the full library. */
     private val searchResults = combine(
@@ -68,32 +79,67 @@ class SongsViewModel @Inject constructor(
     ) { q, revealed -> q to revealed }
         .flatMapLatest { (q, revealed) ->
             if (q.isBlank()) {
-                flowOf<List<Song>?>(null)
+                flowOf<Pair<String, List<Song>>?>(null)
             } else {
-                flow { emit(searchRepository.searchSongs(q, privateRevealed = revealed)) }
+                flow { emit(q to searchRepository.searchSongs(q, privateRevealed = revealed)) }
             }
         }
 
-    val uiState: StateFlow<SongsUiState> = combine(
+    private val libraryState = combine(
         query,
         libraryRepository.observeAllSongs(),
         libraryRepository.observeAllFolders(),
         searchResults,
         privacy.state,
     ) { query, allSongs, folders, searchResults, privacyState ->
-        val source = searchResults ?: allSongs
+        val eligible = LibraryGroupSearch.eligibleSongs(allSongs, folders, privacyState.revealed)
+        val eligibleIds = eligible.mapTo(HashSet()) { it.id }
+        val source = if (query.isBlank()) allSongs else searchResults?.takeIf { it.first == query }?.second.orEmpty()
         SongsUiState(
             query = query,
-            songs = PrivacyFilter.visibleSongs(source, folders, privacyState.revealed),
+            songs = if (query.isBlank()) PrivacyFilter.visibleSongs(source, folders, privacyState.revealed)
+                else source.filter { it.id in eligibleIds },
             isSearching = query.isNotBlank(),
-        )
+            groups = LibraryGroupSearch.search(query, eligible, folders),
+            isLoading = query.isNotBlank() && searchResults?.first != query,
+        ) to eligible
+    }
+
+    val uiState: StateFlow<SongsUiState> = combine(libraryState, selection) { (state, eligible), selected ->
+        val (artist, folderId, albumTitle) = selected
+        when {
+            folderId != null && albumTitle != null -> {
+                val songs = LibraryBrowse.orderedTracks(eligible.filter { it.folderId == folderId && LibraryBrowse.albumTitle(it) == albumTitle })
+                state.copy(detailTitle = if (songs.isEmpty()) "Unavailable music" else albumTitle, songs = songs, isLoading = false)
+            }
+            artist != null -> {
+                val ids = LibraryBrowse.artistPage(eligible, artist).allSongIds.toSet()
+                state.copy(detailTitle = if (ids.isEmpty()) "Unavailable music" else artist,
+                    songs = LibraryBrowse.orderedTracks(eligible.filter { it.id in ids }), isLoading = false)
+            }
+            else -> state
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SongsUiState())
 
     val playlists: StateFlow<List<Playlist>> = playlistRepository.observePlaylists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun onQueryChange(value: String) {
-        query.value = value
+        savedState["query"] = value
+        closeSearchDetail()
+    }
+
+    fun openArtistResult(name: String) { savedState["searchArtist"] = name }
+
+    fun openAlbumResult(key: AlbumKey) {
+        savedState["searchAlbumFolder"] = key.folderId
+        savedState["searchAlbumTitle"] = key.title
+    }
+
+    fun closeSearchDetail() {
+        savedState["searchArtist"] = null
+        savedState["searchAlbumFolder"] = null
+        savedState["searchAlbumTitle"] = null
     }
 
     /** Tap-to-play: front of queue + start transport (§18.1). */
@@ -124,6 +170,14 @@ class SongsViewModel @Inject constructor(
 
     fun addToPlaylist(playlistId: Long, song: Song) {
         viewModelScope.launch { playlistRepository.addSong(playlistId, song.id, song.fileName) }
+    }
+
+    fun createPlaylistAndAdd(name: String, song: Song) {
+        val trimmed = name.trim().takeIf { it.isNotEmpty() } ?: return
+        viewModelScope.launch {
+            val id = playlistRepository.createPlaylist(trimmed)
+            playlistRepository.addSong(id, song.id, song.fileName)
+        }
     }
 
     suspend fun variantAvailability(songId: Long): Pair<Boolean, Boolean> {

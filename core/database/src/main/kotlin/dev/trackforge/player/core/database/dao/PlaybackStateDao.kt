@@ -14,6 +14,12 @@ interface PlaybackStateDao {
     @Query("SELECT * FROM playback_state WHERE id = 0")
     fun observe(): Flow<PlaybackState?>
 
+    @Query("SELECT * FROM playback_state WHERE id = 0")
+    suspend fun get(): PlaybackState?
+
+    @Query("UPDATE playback_state SET positionMs = :positionMs WHERE id = 0 AND currentQueueItemId = :expectedItemId")
+    suspend fun updatePosition(expectedItemId: Long, positionMs: Long)
+
     @Upsert
     suspend fun upsert(state: PlaybackState)
 }

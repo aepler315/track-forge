@@ -13,6 +13,8 @@
 
     <application
         android:name=".TrackForgeApplication"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="TrackForge"
         android:allowBackup="true"
         android:supportsRtl="true"
@@ -36,13 +38,19 @@
             </intent-filter>
         </activity>
 
+        <!-- External Media3/Auto controllers need to discover this service. Session
+             connections are authorized in LibraryCallback.onConnect, not by a
+             manifest permission that would block legitimate media controllers. -->
         <service
             android:name=".playback.PlaybackService"
             android:exported="true"
+            tools:ignore="ExportedService"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
             </intent-filter>
         </service>
 

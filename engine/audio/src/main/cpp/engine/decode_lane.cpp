@@ -122,6 +122,7 @@ DecodeLane::~DecodeLane() {
 }
 
 bool DecodeLane::Open(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
+    NonRealtimeWork();
     Release();
     std::lock_guard<std::mutex> lock(open_mutex_);
     fd_ = fd;
@@ -131,6 +132,7 @@ bool DecodeLane::Open(int fd, const char* uri, int64_t duration_ms, int64_t star
     eos_.store(false, std::memory_order_release);
     consumed_frames_.store(0, std::memory_order_release);
     ring_->clear();
+    seek_generation_.store(0); seek_ack_.store(0);
 
     bool ok = false;
 #if defined(TF_HAVE_FFMPEG)
@@ -150,18 +152,10 @@ bool DecodeLane::Open(int fd, const char* uri, int64_t duration_ms, int64_t star
     }
 
     if (!ok) {
-        TF_LOGW("No decoder accepted fd for %s — lane will emit silence", uri_.c_str());
         decode_failed_.store(true, std::memory_order_release);
         backend_ = Backend::None;
-        open_.store(true, std::memory_order_release);
-        source_rate_.store(48000, std::memory_order_release);
-        sample_rate_.store(48000, std::memory_order_release);
-        channels_.store(kEngineChannels, std::memory_order_release);
-        ConfigureResamplerUnlocked();
-        if (start_position_ms > 0) {
-            const int64_t rate = sample_rate_.load(std::memory_order_relaxed);
-            consumed_frames_.store((start_position_ms * rate) / 1000, std::memory_order_release);
-        }
+        open_.store(false, std::memory_order_release);
+        if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
         return false;
     }
 
@@ -184,14 +178,26 @@ bool DecodeLane::Open(int fd, const char* uri, int64_t duration_ms, int64_t star
 }
 
 void DecodeLane::SetOutputRate(int engine_rate_hz) {
+    NonRealtimeWork();
     if (engine_rate_hz <= 0) return;
-    std::lock_guard<std::mutex> lock(open_mutex_);
-    if (sample_rate_.load(std::memory_order_relaxed) == engine_rate_hz) return;
+    if (sample_rate_.load(std::memory_order_acquire) == engine_rate_hz) return;
+    const bool restart = worker_run_.load(std::memory_order_acquire);
+    const int64_t position = PositionMs();
+    Stop();
+    std::unique_lock<std::mutex> lock(open_mutex_);
+    RealtimeGate::Write reset(consume_gate_);
     sample_rate_.store(engine_rate_hz, std::memory_order_release);
     ConfigureResamplerUnlocked();
     // Drop any ring audio at the old rate; worker will refill.
     if (ring_) ring_->clear();
     resampler_.Reset();
+    if (backend_ == Backend::Wav) SeekWav(position);
+#if defined(TF_HAVE_FFMPEG)
+    else if (backend_ == Backend::Ffmpeg) SeekFfmpeg(position);
+#endif
+    consumed_frames_.store(position * engine_rate_hz / 1000, std::memory_order_release);
+    lock.unlock();
+    if (restart) Start();
 }
 
 void DecodeLane::SetResamplerQuality(LaneResampler::Quality quality) {
@@ -210,6 +216,7 @@ void DecodeLane::ConfigureResamplerUnlocked() {
 }
 
 void DecodeLane::Start() {
+    NonRealtimeWork();
     if (worker_run_.load(std::memory_order_acquire)) return;
     if (!open_.load(std::memory_order_acquire)) return;
     if (backend_ == Backend::None) return;  // silence path — nothing to decode
@@ -218,6 +225,7 @@ void DecodeLane::Start() {
 }
 
 void DecodeLane::Stop() {
+    NonRealtimeWork();
     worker_run_.store(false, std::memory_order_release);
     if (worker_.joinable()) {
         worker_.join();
@@ -226,23 +234,10 @@ void DecodeLane::Stop() {
 
 void DecodeLane::Seek(int64_t position_ms) {
     seek_ms_.store(position_ms < 0 ? 0 : position_ms, std::memory_order_release);
-    seek_pending_.store(true, std::memory_order_release);
-    // Apply immediately if worker is stopped so position is correct before next Start.
-    if (!worker_run_.load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> lock(open_mutex_);
-        if (seek_pending_.exchange(false, std::memory_order_acq_rel)) {
-            const int64_t ms = seek_ms_.load(std::memory_order_acquire);
-            ring_->clear();
-            eos_.store(false, std::memory_order_release);
-            if (backend_ == Backend::Wav) SeekWav(ms);
-#if defined(TF_HAVE_FFMPEG)
-            else if (backend_ == Backend::Ffmpeg) SeekFfmpeg(ms);
-#endif
-            resampler_.Reset();
-            const int64_t rate = sample_rate_.load(std::memory_order_relaxed);
-            consumed_frames_.store((ms * rate) / 1000, std::memory_order_release);
-        }
-    }
+    seek_generation_.fetch_add(1, std::memory_order_acq_rel);
+    // Only the decode worker acknowledges seeks. Even loop wraps are a bounded
+    // request: no callback decoder I/O and no consumer index reset here.
+
 }
 
 void DecodeLane::Release() {
@@ -266,13 +261,15 @@ void DecodeLane::Release() {
 size_t DecodeLane::PullInterleaved(float* out, int frames, int channels) {
     if (frames <= 0 || channels <= 0) return 0;
     const size_t want = static_cast<size_t>(frames) * static_cast<size_t>(channels);
+    RealtimeGate::Read read(consume_gate_);
+    if (!read || SeekPending()) { std::memset(out, 0, want * sizeof(float)); return 0; }
     const size_t got = ring_->pop(out, want);
     if (got < want) {
         std::memset(out + got, 0, (want - got) * sizeof(float));
     }
     const int eng_ch = channels_.load(std::memory_order_relaxed);
     if (eng_ch > 0 && got > 0) {
-        const int64_t frame_delta = static_cast<int64_t>(got / static_cast<size_t>(eng_ch));
+        const int64_t frame_delta = eos_.load(std::memory_order_acquire) && got < want ? frames : static_cast<int64_t>(got / static_cast<size_t>(eng_ch));
         consumed_frames_.fetch_add(frame_delta, std::memory_order_relaxed);
     } else if (got == 0 && backend_ == Backend::None) {
         consumed_frames_.fetch_add(frames, std::memory_order_relaxed);
@@ -283,6 +280,7 @@ size_t DecodeLane::PullInterleaved(float* out, int frames, int channels) {
 }
 
 int64_t DecodeLane::PositionMs() const {
+    if (SeekPending()) return seek_ms_.load(std::memory_order_acquire);
     const int rate = sample_rate_.load(std::memory_order_acquire);
     if (rate <= 0) return 0;
     return (consumed_frames_.load(std::memory_order_acquire) * 1000) / rate;
@@ -290,7 +288,7 @@ int64_t DecodeLane::PositionMs() const {
 
 bool DecodeLane::PushEngineInterleavedToRing(const float* samples, size_t sample_count) {
     size_t written = 0;
-    while (written < sample_count && worker_run_.load(std::memory_order_acquire)) {
+    while (written < sample_count && worker_run_.load(std::memory_order_acquire) && !SeekPending()) {
         written += ring_->push(samples + written, sample_count - written);
         if (written < sample_count) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -352,10 +350,13 @@ void DecodeLane::FlushResamplerToRing() {
 }
 
 void DecodeLane::WorkerMain() {
+    NonRealtimeWork();
     while (worker_run_.load(std::memory_order_acquire)) {
-        if (seek_pending_.load(std::memory_order_acquire)) {
+        if (SeekPending()) {
             std::lock_guard<std::mutex> lock(open_mutex_);
-            if (seek_pending_.exchange(false, std::memory_order_acq_rel)) {
+            const auto generation = seek_generation_.load(std::memory_order_acquire);
+            {
+                RealtimeGate::Write reset(consume_gate_);
                 const int64_t ms = seek_ms_.load(std::memory_order_acquire);
                 ring_->clear();
                 eos_.store(false, std::memory_order_release);
@@ -367,6 +368,7 @@ void DecodeLane::WorkerMain() {
                 const int64_t rate = sample_rate_.load(std::memory_order_relaxed);
                 consumed_frames_.store((ms * rate) / 1000, std::memory_order_release);
             }
+            seek_ack_.store(generation, std::memory_order_release);
         }
 
         if (eos_.load(std::memory_order_acquire)) {
@@ -844,7 +846,9 @@ void DecodeLane::DecodeFfmpegChunk() {
         av_packet_unref(ffmpeg_->packet);
         if (err < 0) {
             TF_LOGW("avcodec_send_packet: %s", AvErr(err));
-            continue;
+            decode_failed_.store(true, std::memory_order_release);
+            eos_.store(true, std::memory_order_release);
+            return;
         }
 
         bool produced = false;
@@ -853,6 +857,7 @@ void DecodeLane::DecodeFfmpegChunk() {
             if (err == AVERROR(EAGAIN) || err == AVERROR_EOF) break;
             if (err < 0) {
                 TF_LOGW("avcodec_receive_frame: %s", AvErr(err));
+                decode_failed_.store(true, std::memory_order_release);
                 break;
             }
             if (!convert_frame(ffmpeg_->frame)) {

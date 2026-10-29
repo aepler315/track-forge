@@ -46,9 +46,14 @@ class LibraryTabsViewModel @Inject constructor(
         .map { LibraryTabs.parse(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryTabs.ALL)
 
-    fun toggle(id: String) = persist(LibraryTabs.toggle(tabs.value, id))
+    fun toggle(id: String) = persist(LibraryTabs.toggleLibraryView(tabs.value, id))
 
-    fun move(from: Int, to: Int) = persist(LibraryTabs.move(tabs.value, from, to))
+    fun move(from: Int, to: Int) {
+        val views = tabs.value.filter { it.id in LibraryTabs.VIEW_IDS }.toMutableList()
+        if (from !in views.indices || to !in views.indices) return
+        views.add(to, views.removeAt(from))
+        persist(views + tabs.value.filter { it.id !in LibraryTabs.VIEW_IDS })
+    }
 
     private fun persist(next: List<LibraryTab>) {
         viewModelScope.launch { settings.setValue(SettingsKeys.LIBRARY_TABS, LibraryTabs.encode(next)) }
@@ -62,7 +67,8 @@ fun LibraryTabsScreen(
     onBack: () -> Unit,
     viewModel: LibraryTabsViewModel = hiltViewModel(),
 ) {
-    val tabs by viewModel.tabs.collectAsState()
+    val storedTabs by viewModel.tabs.collectAsState()
+    val tabs = storedTabs.filter { it.id in LibraryTabs.VIEW_IDS }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -78,7 +84,7 @@ fun LibraryTabsScreen(
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
             item {
                 Text(
-                    text = "Shown tabs appear in this order. At least one library tab must stay on.",
+                    text = "Choose the views shown inside Library. The first view opens by default. Folders, Playlists, and Search always stay in the bottom navigation.",
                     modifier = Modifier.padding(16.dp),
                 )
             }

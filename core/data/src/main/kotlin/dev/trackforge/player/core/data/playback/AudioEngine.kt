@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
  * (Oboe + decode lane). Tests use [SimulatedAudioEngine].
  */
 interface AudioEngine {
+    fun rejectPreparation(uri: String, message: String) { release() }
     val state: StateFlow<EnginePlaybackState>
 
     /**
@@ -131,6 +132,7 @@ data class StemLaneSpec(
 
 data class EnginePlaybackState(
     val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val preparedUri: String? = null,

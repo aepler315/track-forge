@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "trackforge_engine.h"
+#include "realtime_handoff.h"
 
 extern "C" {
 
@@ -23,12 +24,12 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepare(
     env->ReleaseStringUTFChars(uri, chars);
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareFd(
     JNIEnv* env, jobject /* this */, jint fd, jstring uri, jlong durationMs, jlong startPositionMs) {
     const char* chars = uri != nullptr ? env->GetStringUTFChars(uri, nullptr) : nullptr;
-    // Ownership of fd transfers to the engine (closed on Release).
-    trackforge::Engine::Instance().PrepareFd(
+    // Caller retains fd ownership; Engine duplicates only after JNI marshalling.
+    const bool opened = trackforge::Engine::Instance().PrepareFd(
         static_cast<int>(fd),
         chars,
         static_cast<int64_t>(durationMs),
@@ -36,6 +37,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareFd(
     if (chars != nullptr) {
         env->ReleaseStringUTFChars(uri, chars);
     }
+    return opened ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -60,7 +62,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeRelease(JNIEnv*, jobj
 
 JNIEXPORT jstring JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativeGetPreparedUri(JNIEnv* env, jobject) {
-    return env->NewStringUTF(trackforge::Engine::Instance().PreparedUri());
+    return env->NewStringUTF(trackforge::Engine::Instance().PreparedUri().c_str());
 }
 
 JNIEXPORT jlong JNICALL
@@ -100,7 +102,9 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeDspUnityIsBitExact(
     unity.rgGainDb = 0.f;
     unity.rgPreampDb = 0.f;
     unity.masterVolume = 1.f;
-    trackforge::DspConfigure(unity);
+    trackforge::DspBus testBus;
+    testBus.Configure(unity);
+    testBus.SourceFramesFor(1);
 
     trackforge::DspProcessUnity(in, out.data(), static_cast<int>(n), 1);
     bool exact = true;
@@ -111,7 +115,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeDspUnityIsBitExact(
         }
     }
     if (exact) {
-        trackforge::DspProcessBus(in, out.data(), static_cast<int>(n), 1);
+        testBus.Process(in, out.data(), static_cast<int>(n), 1);
         for (jsize i = 0; i < n; ++i) {
             if (in[i] != out[static_cast<size_t>(i)]) {
                 exact = false;
@@ -222,11 +226,11 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeDspIsUnity(JNIEnv*, j
     return trackforge::DspIsUnity() ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareNextFd(
     JNIEnv* env, jobject /* this */, jint fd, jstring uri, jlong durationMs, jlong startPositionMs) {
     const char* chars = uri != nullptr ? env->GetStringUTFChars(uri, nullptr) : nullptr;
-    trackforge::Engine::Instance().PrepareNextFd(
+    const bool opened = trackforge::Engine::Instance().PrepareNextFd(
         static_cast<int>(fd),
         chars,
         static_cast<int64_t>(durationMs),
@@ -234,6 +238,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareNextFd(
     if (chars != nullptr) {
         env->ReleaseStringUTFChars(uri, chars);
     }
+    return opened ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -254,7 +259,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeHasNextPrepared(JNIEn
 
 JNIEXPORT jstring JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativeGetNextUri(JNIEnv* env, jobject) {
-    return env->NewStringUTF(trackforge::Engine::Instance().NextUri());
+    return env->NewStringUTF(trackforge::Engine::Instance().NextUri().c_str());
 }
 
 JNIEXPORT jboolean JNICALL
@@ -276,7 +281,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeRebuildStream(
         static_cast<int64_t>(resumePositionMs));
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareStems(
     JNIEnv* env,
     jobject /* this */,
@@ -285,9 +290,9 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareStems(
     jlongArray durationsMs,
     jlong startPositionMs,
     jstring logicalUri) {
-    if (fds == nullptr) return;
+    if (fds == nullptr) return JNI_FALSE;
     const jsize n = env->GetArrayLength(fds);
-    if (n <= 0) return;
+    if (n <= 0) return JNI_FALSE;
 
     jint* fd_elems = env->GetIntArrayElements(fds, nullptr);
     jlong* dur_elems = durationsMs != nullptr ? env->GetLongArrayElements(durationsMs, nullptr) : nullptr;
@@ -321,7 +326,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareStems(
         logical = env->GetStringUTFChars(logicalUri, nullptr);
     }
 
-    trackforge::Engine::Instance().PrepareStems(
+    const bool opened = trackforge::Engine::Instance().PrepareStems(
         fd_vec.data(),
         uri_ptrs.data(),
         dur_vec.data(),
@@ -338,6 +343,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareStems(
     if (dur_elems != nullptr) {
         env->ReleaseLongArrayElements(durationsMs, dur_elems, JNI_ABORT);
     }
+    return opened ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -360,7 +366,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeStemCount(JNIEnv*, jo
     return static_cast<jint>(trackforge::Engine::Instance().StemCount());
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareIncomingStems(
     JNIEnv* env,
     jobject /* this */,
@@ -369,9 +375,9 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareIncomingStems(
     jlongArray durationsMs,
     jlong startPositionMs,
     jstring logicalUri) {
-    if (fds == nullptr) return;
+    if (fds == nullptr) return JNI_FALSE;
     const jsize n = env->GetArrayLength(fds);
-    if (n <= 0) return;
+    if (n <= 0) return JNI_FALSE;
 
     jint* fd_elems = env->GetIntArrayElements(fds, nullptr);
     jlong* dur_elems = durationsMs != nullptr ? env->GetLongArrayElements(durationsMs, nullptr) : nullptr;
@@ -405,7 +411,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareIncomingStems(
         logical = env->GetStringUTFChars(logicalUri, nullptr);
     }
 
-    trackforge::Engine::Instance().PrepareIncomingStems(
+    const bool opened = trackforge::Engine::Instance().PrepareIncomingStems(
         fd_vec.data(),
         uri_ptrs.data(),
         dur_vec.data(),
@@ -422,6 +428,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareIncomingStems(
     if (dur_elems != nullptr) {
         env->ReleaseLongArrayElements(durationsMs, dur_elems, JNI_ABORT);
     }
+    return opened ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -480,3 +487,16 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeLoopWrapCount(JNIEnv*
 }
 
 }  // extern "C"
+
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeFailureCode(JNIEnv*, jobject) { return trackforge::Engine::Instance().FailureCode(); }
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeIsBuffering(JNIEnv*, jobject) { return trackforge::Engine::Instance().IsBuffering() ? JNI_TRUE : JNI_FALSE; }
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeCallbackDiagnostics(JNIEnv* env, jobject) {
+    const jlong values[] = {trackforge::callbackCount.load(), trackforge::callbackMaxNs.load(), trackforge::callbackUnderruns.load(), trackforge::callbackBlockingWork.load()};
+    jlongArray result = env->NewLongArray(4);
+    if (result) env->SetLongArrayRegion(result, 0, 4, values);
+    return result;
+}

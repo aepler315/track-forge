@@ -32,11 +32,10 @@ object NativeEngine {
     }
 
     /**
-     * Prepare with a seekable FD. Takes ownership of [fd] — do not close it after
-     * calling; pass [ParcelFileDescriptor.detachFd] or a dup.
+     * Borrows the seekable FD during this call. Native owns a duplicate; caller closes its FD.
      */
-    fun prepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long = 0L) {
-        nativePrepareFd(fd, uri, durationMs, startPositionMs)
+    fun prepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long = 0L): Boolean {
+        return nativePrepareFd(fd, uri, durationMs, startPositionMs)
     }
 
     fun play() = nativePlay()
@@ -49,12 +48,19 @@ object NativeEngine {
     fun preparedUri(): String = nativeGetPreparedUri() ?: ""
     fun isPlaying(): Boolean = nativeIsPlaying()
     fun isEnded(): Boolean = nativeIsEnded()
+    /** Callback count, maximum duration ns, underrun blocks, forbidden work calls. */
+    fun callbackDiagnostics(): LongArray = nativeCallbackDiagnostics()
+    private external fun nativeCallbackDiagnostics(): LongArray
+    fun failureCode(): Int = nativeFailureCode()
+    fun isBuffering(): Boolean = nativeIsBuffering()
+    private external fun nativeFailureCode(): Int
+    private external fun nativeIsBuffering(): Boolean
 
     /**
-     * Pre-open the next track (gapless / crossfade). Takes ownership of [fd].
+     * Pre-open the next track (gapless / crossfade). Borrows [fd] during this call.
      */
-    fun prepareNextFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long = 0L) {
-        nativePrepareNextFd(fd, uri, durationMs, startPositionMs)
+    fun prepareNextFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long = 0L): Boolean {
+        return nativePrepareNextFd(fd, uri, durationMs, startPositionMs)
     }
 
     /**
@@ -137,7 +143,7 @@ object NativeEngine {
     }
 
     /**
-     * Open N stem lanes in sample-sync (§8.4). Takes ownership of each fd.
+     * Open N stem lanes in sample-sync (§8.4). Borrows each fd during this call.
      * [logicalUri] is the host identity used for prepared-URI matching.
      */
     fun prepareStems(
@@ -146,13 +152,13 @@ object NativeEngine {
         durationsMs: LongArray,
         startPositionMs: Long,
         logicalUri: String,
-    ) {
-        nativePrepareStems(fds, uris, durationsMs, startPositionMs, logicalUri)
+    ): Boolean {
+        return nativePrepareStems(fds, uris, durationsMs, startPositionMs, logicalUri)
     }
 
     /**
      * Pre-open stem lanes for a same-song variant swap. Does not stop the current graph.
-     * Takes ownership of each fd.
+     * Borrows each fd during this call.
      */
     fun prepareIncomingStems(
         fds: IntArray,
@@ -160,8 +166,8 @@ object NativeEngine {
         durationsMs: LongArray,
         startPositionMs: Long,
         logicalUri: String,
-    ) {
-        nativePrepareIncomingStems(fds, uris, durationsMs, startPositionMs, logicalUri)
+    ): Boolean {
+        return nativePrepareIncomingStems(fds, uris, durationsMs, startPositionMs, logicalUri)
     }
 
     /** Equal-power swap into the pre-opened next/incoming graph at the current source-time. */
@@ -205,8 +211,8 @@ object NativeEngine {
 
     private external fun nativeGetVersion(): String
     private external fun nativePrepare(uri: String, durationMs: Long, startPositionMs: Long)
-    private external fun nativePrepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long)
-    private external fun nativePrepareNextFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long)
+    private external fun nativePrepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long): Boolean
+    private external fun nativePrepareNextFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long): Boolean
     private external fun nativeBeginTransition(crossfadeMs: Long)
     private external fun nativeCancelNext()
     private external fun nativeHasNextPrepared(): Boolean
@@ -267,14 +273,14 @@ object NativeEngine {
         durationsMs: LongArray,
         startPositionMs: Long,
         logicalUri: String,
-    )
+    ): Boolean
     private external fun nativePrepareIncomingStems(
         fds: IntArray,
         uris: Array<String>,
         durationsMs: LongArray,
         startPositionMs: Long,
         logicalUri: String,
-    )
+    ): Boolean
     private external fun nativeBeginVariantSwap(crossfadeMs: Long)
     private external fun nativeSetStemGains(linearGains: FloatArray)
     private external fun nativeStemCount(): Int

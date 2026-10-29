@@ -6,14 +6,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +60,7 @@ fun SongActionsSheet(
     onLoadAlbum: suspend (dev.trackforge.player.core.data.browse.AlbumKey) -> AlbumPage?,
     onDeleteFile: () -> Unit,
     variantAvailability: suspend (Long) -> Pair<Boolean, Boolean>,
+    onCreatePlaylist: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var page by remember { mutableStateOf(SongMenuPage.Root) }
@@ -66,6 +68,8 @@ fun SongActionsSheet(
     var hasInst by remember { mutableStateOf(false) }
     var hasStems by remember { mutableStateOf(false) }
     var openedAlbum by remember { mutableStateOf<AlbumPage?>(null) }
+    var creatingPlaylist by remember { mutableStateOf(false) }
+    var playlistName by remember { mutableStateOf("") }
     LaunchedEffect(song.id) {
         val (inst, stems) = variantAvailability(song.id)
         hasInst = inst
@@ -88,6 +92,9 @@ fun SongActionsSheet(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
+            if (page != SongMenuPage.Root) {
+                TextButton(onClick = { page = SongMenuPage.Root }) { Text("Back to song actions") }
+            }
             when (page) {
                 SongMenuPage.Root -> {
                     MenuRow("Play next") { onPlayNext(); onDismiss() }
@@ -99,7 +106,7 @@ fun SongActionsSheet(
                         page = SongMenuPage.Album
                     }
                     MenuRow("Variants…") { page = SongMenuPage.Variants }
-                    MenuRow("Practice") { onPractice(); onDismiss() }
+                    MenuRow("Practice this song") { onPractice(); onDismiss() }
                     MenuRow("Edit tags") { onEditTags() }
                     MenuRow("Stats") { page = SongMenuPage.Stats }
                     MenuRow("Gain trim") { page = SongMenuPage.GainTrim }
@@ -109,6 +116,7 @@ fun SongActionsSheet(
                     }
                 }
                 SongMenuPage.Playlists -> {
+                    MenuRow("New playlist…") { creatingPlaylist = true }
                     if (playlists.isEmpty()) {
                         Text(
                             "No playlists yet.",
@@ -215,6 +223,24 @@ fun SongActionsSheet(
                 }
             }
         }
+    }
+    if (creatingPlaylist) {
+        AlertDialog(
+            onDismissRequest = { creatingPlaylist = false },
+            title = { Text("New playlist") },
+            text = {
+                OutlinedTextField(value = playlistName, onValueChange = { playlistName = it },
+                    label = { Text("Playlist name") }, singleLine = true)
+            },
+            confirmButton = {
+                TextButton(enabled = playlistName.isNotBlank(), onClick = {
+                    onCreatePlaylist(playlistName.trim())
+                    creatingPlaylist = false
+                    onDismiss()
+                }) { Text("Create and add song") }
+            },
+            dismissButton = { TextButton(onClick = { creatingPlaylist = false }) { Text("Cancel") } },
+        )
     }
     if (confirmDelete) {
         AlertDialog(

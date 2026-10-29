@@ -22,6 +22,20 @@ data class LibraryTab(
  * `[{"id":"artists","on":true}, ...]`. Blank/invalid → all six on in spec order.
  */
 object LibraryTabs {
+    val VIEW_IDS = setOf("songs", "albums", "artists")
+
+    /** Legacy source/queue preferences remain stored, but no longer customize primary navigation. */
+    fun libraryViews(tabs: List<LibraryTab>): List<LibraryTab> =
+        tabs.filter { it.id in VIEW_IDS && it.enabled }
+            .ifEmpty { listOf(ALL.first { it.id == "songs" }) }
+
+    /** Keep at least one actual Library view enabled, independently of legacy destinations. */
+    fun toggleLibraryView(tabs: List<LibraryTab>, id: String): List<LibraryTab> {
+        if (id !in VIEW_IDS) return tabs
+        if (tabs.any { it.id == id && it.enabled } && libraryViews(tabs).size == 1) return tabs
+        return toggle(tabs, id)
+    }
+
 
     const val KEY = "ui.libraryTabs"
 

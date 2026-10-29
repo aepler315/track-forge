@@ -3,6 +3,7 @@
 #include "dsp_bus.h"
 
 #include <cstdint>
+#include <string>
 
 // Public engine API — prefab-published header root (§B.1).
 // Transport + dual decode lanes (gapless / equal-power crossfade) + DSP bus.
@@ -43,13 +44,13 @@ public:
     Engine& operator=(const Engine&) = delete;
 
     void Prepare(const char* uri, int64_t duration_ms, int64_t start_position_ms);
-    void PrepareFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms);
+    bool PrepareFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms);
 
     /**
      * Pre-open the next track without disturbing the current lane.
-     * Takes ownership of [fd]. Replaces any previously prepared next.
+     * Borrows [fd] for this call and duplicates it. Replaces any previously prepared next.
      */
-    void PrepareNextFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms = 0);
+    bool PrepareNextFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms = 0);
 
     /**
      * Arm a transition into the pre-opened next lane.
@@ -69,10 +70,12 @@ public:
     int64_t DurationMs() const;
     bool IsPlaying() const;
     bool Ended() const;
-    const char* PreparedUri() const;
+    int FailureCode() const;
+    bool IsBuffering() const;
+    std::string PreparedUri() const;
 
     bool HasNextPrepared() const;
-    const char* NextUri() const;
+    std::string NextUri() const;
     /** True after a next lane was promoted to primary (gapless or post-crossfade). */
     bool TransitionComplete() const;
     /** Clear the transition-complete latch after the host adopts the new queue item. */
@@ -89,11 +92,11 @@ public:
 
     /**
      * Open N stem lanes in sample-sync (§8.1 / §8.4). Replaces the primary decode
-     * lane. Takes ownership of each fd (closed on Release). Duration is
+     * lane. Borrows each fd for this call; owned duplicates are closed on Release. Duration is
      * max(provided, decoded). [logical_uri] is the host identity (e.g. "stems:<id>").
-     * Extra lanes beyond the engine cap are closed and ignored.
+     * Graphs beyond the engine cap are rejected.
      */
-    void PrepareStems(
+    bool PrepareStems(
         const int* fds,
         const char* const* uris,
         const int64_t* durations_ms,
@@ -103,9 +106,9 @@ public:
 
     /**
      * Pre-open stem lanes for a variant swap without disturbing the current graph.
-     * Takes ownership of each fd. Extra lanes beyond the cap are closed.
+     * Borrows each fd; a graph beyond the lane cap is rejected.
      */
-    void PrepareIncomingStems(
+    bool PrepareIncomingStems(
         const int* fds,
         const char* const* uris,
         const int64_t* durations_ms,
@@ -135,7 +138,7 @@ public:
     int64_t LoopWrapCount() const;
 
 private:
-    Engine() = default;
+    Engine();
     ~Engine();
 
     class Impl;

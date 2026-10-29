@@ -1,6 +1,9 @@
 #include "trackforge_engine.h"
 #include "decode_lane.h"
 #include "loop_xfade.h"
+#include "realtime_handoff.h"
+#include <thread>
+#include <chrono>
 
 #include <oboe/Oboe.h>
 
@@ -31,9 +34,11 @@ class Engine::Impl : public oboe::AudioStreamDataCallback {
     friend class Engine;
 
 public:
-    Impl() = default;
+    Impl() { DspBus::Instance(); maintenance_ = std::thread([this] { Maintain(); }); }
 
     ~Impl() {
+        maintenance_run_.store(false);
+        maintenance_.join();
         CloseStream();
         if (primary_) primary_->Release();
         if (next_) next_->Release();
@@ -43,6 +48,7 @@ public:
 
     void Prepare(const char* uri, int64_t duration_ms, int64_t start_position_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
         AbortTransitionUnlocked();
         StopPrimaryUnlocked();
         ClearStemsUnlocked();
@@ -56,6 +62,7 @@ public:
         next_uri_.clear();
         next_duration_ms_ = 0;
 
+        DspBus::Instance().RequestDiscontinuity();
         prepared_uri_ = uri ? uri : "";
         duration_ms_.store(duration_ms < 0 ? 0 : duration_ms, std::memory_order_release);
         const int64_t clamped = ClampMs(start_position_ms, duration_ms_.load(std::memory_order_relaxed));
@@ -71,8 +78,9 @@ public:
         ClearLoopUnlocked();
     }
 
-    void PrepareFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
+    bool PrepareFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
         AbortTransitionUnlocked();
         StopPrimaryUnlocked();
         ClearStemsUnlocked();
@@ -86,6 +94,7 @@ public:
         next_uri_.clear();
         next_duration_ms_ = 0;
 
+        DspBus::Instance().RequestDiscontinuity();
         prepared_uri_ = uri ? uri : "";
         duration_ms_.store(duration_ms < 0 ? 0 : duration_ms, std::memory_order_release);
         playing_.store(false, std::memory_order_release);
@@ -93,13 +102,14 @@ public:
         transition_complete_.store(false, std::memory_order_release);
 
         primary_ = std::make_unique<DecodeLane>();
-        const bool opened = primary_->Open(fd, prepared_uri_.c_str(), duration_ms, start_position_ms);
-        has_primary_.store(true, std::memory_order_release);
+        const bool opened = primary_->Open(fd >= 0 ? ::dup(fd) : -1, prepared_uri_.c_str(), duration_ms, start_position_ms);
+        has_primary_.store(opened, std::memory_order_release);
+        failure_.store(opened ? 0 : 1, std::memory_order_release);
         if (duration_ms_.load(std::memory_order_relaxed) <= 0) {
             const int64_t from_file = primary_->DurationMs();
             if (from_file > 0) duration_ms_.store(from_file, std::memory_order_release);
         }
-        (void)opened;
+
 
         const int rate = primary_->SourceSampleRate();
         if (rate > 0) desired_sample_rate_ = rate;
@@ -110,48 +120,42 @@ public:
         const int64_t clamped = ClampMs(start_position_ms, duration_ms_.load(std::memory_order_relaxed));
         position_ms_.store(clamped, std::memory_order_release);
         ClearLoopUnlocked();
+        return opened;
     }
 
-    void PrepareNextFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
+    bool PrepareNextFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (xfade_active_.load(std::memory_order_acquire) ||
-            variant_swap_active_.load(std::memory_order_acquire)) {
-            ::close(fd);
-            return;
+        auto candidate = std::make_unique<DecodeLane>();
+        if (!candidate->Open(fd >= 0 ? ::dup(fd) : -1, uri, duration_ms, start_position_ms)) return false;
+        candidate->SetOutputRate(sample_rate_);
+        candidate->Start();
+        std::unique_ptr<DecodeLane> retired;
+        std::unique_ptr<DecodeLane> retiredStems[kMaxStemLanes];
+        {
+            RealtimeGate::Write publication(gate_);
+            if (xfade_active_.load() || variant_swap_active_.load()) return false;
+            retired = std::move(next_);
+            for (int i=0; i<kMaxStemLanes; ++i) retiredStems[i] = std::move(incoming_stem_lanes_[i]);
+            incoming_stem_count_.store(0);
+            next_duration_ms_ = candidate->DurationMs();
+            next_uri_ = uri ? uri : "";
+            next_ = std::move(candidate);
+            has_next_.store(true, std::memory_order_release);
+            gapless_armed_.store(false, std::memory_order_release);
         }
-        ClearIncomingStemsUnlocked();
-        if (next_) {
-            next_->Stop();
-            next_->Release();
-            next_.reset();
-        }
-        next_uri_ = uri ? uri : "";
-        next_duration_ms_ = duration_ms < 0 ? 0 : duration_ms;
-        next_ = std::make_unique<DecodeLane>();
-        const bool opened = next_->Open(fd, next_uri_.c_str(), next_duration_ms_, start_position_ms);
-        if (next_duration_ms_ <= 0) {
-            const int64_t from_file = next_->DurationMs();
-            if (from_file > 0) next_duration_ms_ = from_file;
-        }
-        if (sample_rate_ > 0) {
-            next_->SetOutputRate(sample_rate_);
-        } else if (desired_sample_rate_ > 0) {
-            next_->SetOutputRate(desired_sample_rate_);
-        }
-        has_next_.store(opened || next_->IsOpen(), std::memory_order_release);
-        gapless_armed_.store(false, std::memory_order_release);
-        xfade_active_.store(false, std::memory_order_release);
+        return true;
     }
 
     void BeginTransition(int64_t crossfade_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
         if (!has_next_.load(std::memory_order_acquire) || !next_) return;
 
         if (crossfade_ms <= 0) {
             gapless_armed_.store(true, std::memory_order_release);
             xfade_active_.store(false, std::memory_order_release);
             if (!has_primary_.load(std::memory_order_acquire) || !primary_ ||
-                primary_->Eos() ||
+                primary_->Drained() ||
                 (duration_ms_.load(std::memory_order_relaxed) > 0 &&
                  position_ms_.load(std::memory_order_relaxed) >=
                      duration_ms_.load(std::memory_order_relaxed) - 20)) {
@@ -173,6 +177,7 @@ public:
 
     void CancelNext() {
         std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
         AbortTransitionUnlocked();
         if (next_) {
             next_->Stop();
@@ -195,6 +200,8 @@ public:
         }
         {
             std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
+            if (!has_primary_.load() && StemCountUnlocked() == 0) { failure_.store(1); return; }
             if (!EnsureStreamLocked()) return;
             if (StemCountUnlocked() > 0) {
                 StartStemsUnlocked();
@@ -210,7 +217,7 @@ public:
                 StartIncomingStemsUnlocked();
             }
             playing_.store(true, std::memory_order_release);
-            if (stream_) stream_->requestStart();
+            if (stream_ && stream_->requestStart() != oboe::Result::OK) { failure_.store(3); playing_.store(false); }
         }
     }
 
@@ -218,6 +225,7 @@ public:
         playing_.store(false, std::memory_order_release);
         {
             std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
             if (StemCountUnlocked() > 0) {
                 const int64_t pos = StemPositionMsUnlocked();
                 position_ms_.store(pos, std::memory_order_release);
@@ -245,13 +253,14 @@ public:
                     incoming_stem_lanes_[i]->Seek(ipos);
                 }
             }
+            if (stream_) stream_->requestPause();
         }
-        if (stream_) stream_->requestPause();
     }
 
     void Seek(int64_t position_ms) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
         {
-            std::lock_guard<std::mutex> lock(mutex_);
             AbortTransitionUnlocked();
             if (has_next_.load(std::memory_order_acquire) && next_) {
                 next_->Stop();
@@ -264,6 +273,7 @@ public:
         }
         const int64_t duration = duration_ms_.load(std::memory_order_acquire);
         const int64_t clamped = ClampMs(position_ms, duration);
+        DspBus::Instance().RequestDiscontinuity();
         position_ms_.store(clamped, std::memory_order_release);
         ended_.store(duration > 0 && clamped >= duration, std::memory_order_release);
         if (StemCountUnlocked() > 0) {
@@ -275,7 +285,9 @@ public:
 
     void Release() {
         std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
         playing_.store(false, std::memory_order_release);
+        failure_.store(0, std::memory_order_release);
         AbortTransitionUnlocked();
         StopPrimaryUnlocked();
         ClearStemsUnlocked();
@@ -301,28 +313,19 @@ public:
         ClearLoopUnlocked();
     }
 
-    int64_t PositionMs() const {
-        if (stem_count_.load(std::memory_order_acquire) > 0 &&
-            playing_.load(std::memory_order_acquire)) {
-            return StemPositionMsUnlocked();
-        }
-        if (has_primary_.load(std::memory_order_acquire) && primary_ &&
-            playing_.load(std::memory_order_acquire) &&
-            !xfade_active_.load(std::memory_order_acquire)) {
-            return primary_->PositionMs();
-        }
-        return position_ms_.load(std::memory_order_acquire);
-    }
+    int64_t PositionMs() const { return position_ms_.load(std::memory_order_acquire); }
 
     int64_t DurationMs() const {
         return duration_ms_.load(std::memory_order_acquire);
     }
 
     bool IsPlaying() const { return playing_.load(std::memory_order_acquire); }
+    int FailureCode() const { return failure_.load(std::memory_order_acquire); }
+    bool IsBuffering() const { return buffering_.load(std::memory_order_acquire); }
     bool Ended() const { return ended_.load(std::memory_order_acquire); }
-    const char* PreparedUri() const { return prepared_uri_.c_str(); }
+    std::string PreparedUri() const { std::lock_guard<std::mutex> lock(mutex_); RealtimeGate::Write snapshot(gate_); return prepared_uri_; }
     bool HasNextPrepared() const { return has_next_.load(std::memory_order_acquire); }
-    const char* NextUri() const { return next_uri_.c_str(); }
+    std::string NextUri() const { std::lock_guard<std::mutex> lock(mutex_); RealtimeGate::Write snapshot(gate_); return has_next_.load() ? next_uri_ : ""; }
     bool TransitionComplete() const {
         return transition_complete_.load(std::memory_order_acquire);
     }
@@ -335,6 +338,8 @@ public:
             ClearLoop();
             return;
         }
+        std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
         loop_start_ms_.store(start_ms < 0 ? 0 : start_ms, std::memory_order_release);
         loop_end_ms_.store(end_ms, std::memory_order_release);
         wrap_captured_frames_.store(0, std::memory_order_release);
@@ -342,6 +347,8 @@ public:
     }
 
     void ClearLoop() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
         ClearLoopUnlocked();
     }
 
@@ -426,6 +433,7 @@ public:
         } else if (has_primary_.load(std::memory_order_relaxed) && primary_) {
             primary_->Seek(seek_ms);
         }
+        DspBus::Instance().RequestDiscontinuity();
         position_ms_.store(seek_ms, std::memory_order_release);
         loop_wrap_count_.fetch_add(1, std::memory_order_acq_rel);
         if (wrap_at < frames) {
@@ -439,16 +447,19 @@ public:
 
     bool EnsureStream() {
         std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
         return EnsureStreamLocked();
     }
 
     void CloseStream() {
         std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
         CloseStreamUnlocked();
     }
 
     void RebuildStream(int sample_rate_override_hz, bool resume_playing, int64_t resume_position_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
         const bool was_playing = playing_.load(std::memory_order_acquire) || resume_playing;
         int64_t pos = resume_position_ms;
         if (StemCountUnlocked() > 0) {
@@ -499,11 +510,11 @@ public:
             if (StemCountUnlocked() > 0) {
                 StartStemsUnlocked();
                 playing_.store(true, std::memory_order_release);
-                if (stream_) stream_->requestStart();
+                if (stream_ && stream_->requestStart() != oboe::Result::OK) { failure_.store(3); playing_.store(false); }
             } else if (has_primary_.load(std::memory_order_acquire) && primary_) {
                 primary_->Start();
                 playing_.store(true, std::memory_order_release);
-                if (stream_) stream_->requestStart();
+                if (stream_ && stream_->requestStart() != oboe::Result::OK) { failure_.store(3); playing_.store(false); }
             }
         }
     }
@@ -512,7 +523,23 @@ public:
         oboe::AudioStream* /*stream*/,
         void* audioData,
         int32_t numFrames) override {
+        RealtimeScope realtime;
         auto* out = static_cast<float*>(audioData);
+        RealtimeGate::Read read(gate_);
+        if (!read) {
+            std::memset(out, 0, static_cast<size_t>(numFrames) * kChannelCount * sizeof(float));
+            buffering_.store(true, std::memory_order_release);
+            callbackUnderruns.fetch_add(1, std::memory_order_relaxed);
+            return oboe::DataCallbackResult::Continue;
+        }
+        if (const int command = promotion_.load(std::memory_order_acquire)) PromoteRealtime(command);
+        for (int offset = 0; offset < numFrames; offset += 256) {
+            Render(out + offset * kChannelCount, std::min(256, numFrames - offset));
+        }
+        return oboe::DataCallbackResult::Continue;
+    }
+
+    oboe::DataCallbackResult Render(float* out, int32_t numFrames) {
         const int channels = channel_count_;
         const size_t samples = static_cast<size_t>(numFrames) * static_cast<size_t>(channels);
 
@@ -520,10 +547,7 @@ public:
         const int srcFrames = DspSourceFramesFor(numFrames);
         const size_t srcSamples =
             static_cast<size_t>(std::max(srcFrames, numFrames)) * static_cast<size_t>(channels);
-        if (scratch_a_.size() < srcSamples) {
-            scratch_a_.assign(srcSamples * 2, 0.f);
-            scratch_b_.assign(srcSamples * 2, 0.f);
-        }
+
 
         const bool playing = playing_.load(std::memory_order_acquire);
         const bool xfade = xfade_active_.load(std::memory_order_acquire);
@@ -544,36 +568,51 @@ public:
             return oboe::DataCallbackResult::Continue;
         }
 
+        if ((primary_ && primary_->DecodeFailed()) || LanesFailed(stem_lanes_, stems)) {
+            failure_.store(2, std::memory_order_release); playing_.store(false, std::memory_order_release);
+            std::memset(out, 0, samples * sizeof(float)); return oboe::DataCallbackResult::Continue;
+        }
+        if (has_n && ((next_ && next_->DecodeFailed()) || LanesFailed(incoming_stem_lanes_, incoming))) {
+            failure_.store(4, std::memory_order_release);
+            AbortTransitionUnlocked();
+            has_next_.store(false, std::memory_order_release);
+            // Keep healthy current audio; failed incoming ownership is reclaimed on
+            // the next control cancellation/preparation, never on this callback.
+            std::memset(out, 0, samples * sizeof(float)); return oboe::DataCallbackResult::Continue;
+        }
+        bool ready = stems > 0 ? LanesReady(stem_lanes_, stems, srcFrames) : (!primary_ || primary_->Ready(srcFrames));
+        if (vswap || xfade) ready = ready && (incoming > 0 ? LanesReady(incoming_stem_lanes_, incoming, srcFrames) : (next_ && next_->Ready(srcFrames)));
+        buffering_.store(!ready, std::memory_order_release);
+        if (!ready) callbackUnderruns.fetch_add(1, std::memory_order_relaxed);
+        if (!ready) { std::memset(out, 0, samples * sizeof(float)); return oboe::DataCallbackResult::Continue; }
         const int64_t buf_start_ms = position_ms_.load(std::memory_order_relaxed);
         DspSetSourceTimeMs(buf_start_ms);
 
         if (vswap) {
-            const size_t mixSamples = static_cast<size_t>(numFrames) * static_cast<size_t>(channels);
-            if (scratch_c_.size() < mixSamples) {
-                scratch_c_.assign(mixSamples * 2, 0.f);
-            }
+            const size_t mixSamples = static_cast<size_t>(srcFrames) * static_cast<size_t>(channels);
+
             if (stems > 0) {
-                MixLaneArray(stem_lanes_, stem_gains_, stems, scratch_a_.data(), numFrames, channels);
+                MixLaneArray(stem_lanes_, stem_gains_, stems, scratch_a_.data(), srcFrames, channels);
             } else if (has_p && primary_) {
-                primary_->PullInterleaved(scratch_a_.data(), numFrames, channels);
+                primary_->PullInterleaved(scratch_a_.data(), srcFrames, channels);
             } else {
                 std::memset(scratch_a_.data(), 0, mixSamples * sizeof(float));
             }
             if (incoming > 0) {
                 MixLaneArray(incoming_stem_lanes_, incoming_stem_gains_, incoming,
-                             scratch_c_.data(), numFrames, channels);
+                             scratch_c_.data(), srcFrames, channels);
             } else if (has_n && next_) {
-                next_->PullInterleaved(scratch_c_.data(), numFrames, channels);
+                next_->PullInterleaved(scratch_c_.data(), srcFrames, channels);
             } else {
                 std::memset(scratch_c_.data(), 0, mixSamples * sizeof(float));
             }
 
             int64_t pos = xfade_pos_frames_.load(std::memory_order_relaxed);
             const int64_t total = xfade_total_frames_.load(std::memory_order_relaxed);
-            for (int i = 0; i < numFrames; ++i) {
+            for (int i = 0; i < srcFrames; ++i) {
                 float t = 1.f;
                 if (total > 0) {
-                    t = static_cast<float>(pos) / static_cast<float>(total);
+                    t = (static_cast<float>(pos) + static_cast<float>(i) * numFrames / srcFrames) / static_cast<float>(total);
                     if (t < 0.f) t = 0.f;
                     if (t > 1.f) t = 1.f;
                 }
@@ -583,20 +622,18 @@ public:
                     const size_t idx = static_cast<size_t>(i) * channels + static_cast<size_t>(c);
                     scratch_a_[idx] = scratch_a_[idx] * g_out + scratch_c_[idx] * g_in;
                 }
-                ++pos;
+
             }
+            pos += numFrames;
             xfade_pos_frames_.store(pos, std::memory_order_relaxed);
-            DspProcessBus(scratch_a_.data(), numFrames, out, numFrames, channels);
+            DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
             if (stems > 0) {
                 position_ms_.store(StemPositionMsUnlocked(), std::memory_order_release);
             } else if (has_p && primary_) {
                 position_ms_.store(primary_->PositionMs(), std::memory_order_release);
             }
             if (pos >= total) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (variant_swap_active_.load(std::memory_order_relaxed)) {
-                    PromoteVariantUnlocked();
-                }
+                PromoteRealtime(2);
             }
         } else if (stems > 0) {
             MixStemLanes(scratch_a_.data(), srcFrames, channels);
@@ -613,16 +650,16 @@ public:
                 }
             }
         } else if (xfade && has_p && has_n && primary_ && next_) {
-            // Crossfade stays 1:1 (transition at current tempo); both lanes same rate.
-            primary_->PullInterleaved(scratch_a_.data(), numFrames, channels);
-            next_->PullInterleaved(scratch_b_.data(), numFrames, channels);
+            // Consume source-time frames at the active tempo on both lanes.
+            primary_->PullInterleaved(scratch_a_.data(), srcFrames, channels);
+            next_->PullInterleaved(scratch_b_.data(), srcFrames, channels);
 
             int64_t pos = xfade_pos_frames_.load(std::memory_order_relaxed);
             const int64_t total = xfade_total_frames_.load(std::memory_order_relaxed);
-            for (int i = 0; i < numFrames; ++i) {
+            for (int i = 0; i < srcFrames; ++i) {
                 float t = 1.f;
                 if (total > 0) {
-                    t = static_cast<float>(pos) / static_cast<float>(total);
+                    t = (static_cast<float>(pos) + static_cast<float>(i) * numFrames / srcFrames) / static_cast<float>(total);
                     if (t < 0.f) t = 0.f;
                     if (t > 1.f) t = 1.f;
                 }
@@ -632,20 +669,26 @@ public:
                     const size_t idx = static_cast<size_t>(i) * channels + static_cast<size_t>(c);
                     scratch_a_[idx] = scratch_a_[idx] * g_out + scratch_b_[idx] * g_in;
                 }
-                ++pos;
+
             }
+            pos += numFrames;
             xfade_pos_frames_.store(pos, std::memory_order_relaxed);
-            DspProcessBus(scratch_a_.data(), numFrames, out, numFrames, channels);
+            DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
             position_ms_.store(primary_->PositionMs(), std::memory_order_release);
 
             if (pos >= total) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (xfade_active_.load(std::memory_order_relaxed)) {
-                    PromoteNextUnlocked();
-                }
+                PromoteRealtime(1);
             }
         } else if (has_p && primary_) {
-            primary_->PullInterleaved(scratch_a_.data(), srcFrames, channels);
+            const auto pulled = primary_->PullInterleaved(scratch_a_.data(), srcFrames, channels);
+            if (gapless_armed_.load(std::memory_order_acquire) && next_ && primary_->Drained() &&
+                next_->Ready(srcFrames - static_cast<int>(pulled)) && !retirement_pending_.load(std::memory_order_acquire)) {
+                PromoteRealtime(1);
+                if (pulled < static_cast<size_t>(srcFrames)) primary_->PullInterleaved(scratch_a_.data() + pulled * channels, srcFrames - static_cast<int>(pulled), channels);
+                position_ms_.store(primary_->PositionMs(), std::memory_order_release);
+                DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
+                return oboe::DataCallbackResult::Continue;
+            }
             const bool wrapped = ApplyLoopWrap(scratch_a_.data(), srcFrames, channels, buf_start_ms);
             DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
             if (wrapped) {
@@ -657,13 +700,12 @@ public:
             const int64_t duration = duration_ms_.load(std::memory_order_acquire);
             const int64_t pos = position_ms_.load(std::memory_order_relaxed);
             const bool past_end = duration > 0 && pos >= duration;
-            const bool drained = primary_->Eos() && (duration <= 0 || pos >= duration - 50);
+            const bool drained = primary_->Drained();
 
             if (past_end || drained) {
                 if (gapless_armed_.load(std::memory_order_acquire) &&
                     has_next_.load(std::memory_order_acquire)) {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    PromoteNextUnlocked();
+                    PromoteRealtime(1);
                 } else {
                     if (duration > 0) position_ms_.store(duration, std::memory_order_release);
                     playing_.store(false, std::memory_order_release);
@@ -691,6 +733,71 @@ public:
     int IncomingStemCount() const { return IncomingStemCountUnlocked(); }
 
 private:
+    static bool LanesReady(std::unique_ptr<DecodeLane>* lanes, int count, int frames) {
+        for (int i = 0; i < count; ++i) if (lanes[i] && !lanes[i]->Ready(frames)) return false;
+        return true;
+    }
+    static bool LanesFailed(std::unique_ptr<DecodeLane>* lanes, int count) {
+        for (int i = 0; i < count; ++i) if (lanes[i] && lanes[i]->DecodeFailed()) return true;
+        return false;
+    }
+    void PromoteRealtime(int command) {
+        if (retirement_pending_.load(std::memory_order_acquire)) {
+            promotion_.store(command, std::memory_order_release);
+            return; // one retirement slot; retry next buffer, never discard transport
+        }
+        if ((next_ && next_->DecodeFailed()) || LanesFailed(incoming_stem_lanes_, IncomingStemCountUnlocked())) {
+            failure_.store(4, std::memory_order_release); AbortTransitionUnlocked(); has_next_.store(false, std::memory_order_release); return;
+        }
+        const bool incomingStems = command == 2 && IncomingStemCountUnlocked() > 0;
+        if (!incomingStems && !next_) return;
+        retired_primary_ = std::move(primary_);
+        for (int i=0; i<kMaxStemLanes; ++i) retired_stems_[i] = std::move(stem_lanes_[i]);
+        stem_count_.store(0, std::memory_order_release);
+        if (incomingStems) {
+            const int count = IncomingStemCountUnlocked();
+            for (int i=0; i<count; ++i) {
+                stem_lanes_[i] = std::move(incoming_stem_lanes_[i]);
+                stem_gains_[i].store(incoming_stem_gains_[i].load(std::memory_order_relaxed));
+            }
+            stem_count_.store(count, std::memory_order_release);
+            incoming_stem_count_.store(0, std::memory_order_release);
+            prepared_uri_.swap(incoming_logical_uri_);
+            duration_ms_.store(incoming_duration_ms_, std::memory_order_release);
+            position_ms_.store(StemPositionMsUnlocked(), std::memory_order_release);
+            has_primary_.store(false, std::memory_order_release);
+        } else {
+            primary_ = std::move(next_);
+            prepared_uri_.swap(next_uri_);
+            duration_ms_.store(next_duration_ms_, std::memory_order_release);
+            position_ms_.store(primary_->PositionMs(), std::memory_order_release);
+            has_primary_.store(true, std::memory_order_release);
+        }
+        has_next_.store(false, std::memory_order_release);
+        ended_.store(false, std::memory_order_release);
+        AbortTransitionUnlocked();
+        if (command == 1) transition_complete_.store(true, std::memory_order_release);
+        retirement_pending_.store(true, std::memory_order_release);
+    }
+
+    void Maintain() {
+        while (maintenance_run_.load(std::memory_order_acquire)) {
+            if (retirement_pending_.load(std::memory_order_acquire)) {
+                std::unique_ptr<DecodeLane> retired;
+                std::unique_ptr<DecodeLane> retiredStems[kMaxStemLanes];
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    RealtimeGate::Write publication(gate_);
+                    retired = std::move(retired_primary_);
+                    for (int i=0; i<kMaxStemLanes; ++i) retiredStems[i] = std::move(retired_stems_[i]);
+                    retirement_pending_.store(false, std::memory_order_release);
+                }
+                // Destruction, decoder joins and FD close occur after publication.
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
     static int64_t ClampMs(int64_t ms, int64_t duration) {
         if (ms < 0) return 0;
         if (duration > 0 && ms > duration) return duration;
@@ -698,6 +805,7 @@ private:
     }
 
     void AbortTransitionUnlocked() {
+        promotion_.store(0, std::memory_order_release);
         xfade_active_.store(false, std::memory_order_release);
         variant_swap_active_.store(false, std::memory_order_release);
         gapless_armed_.store(false, std::memory_order_release);
@@ -775,9 +883,6 @@ private:
                                static_cast<size_t>(std::max(channels, 0));
         if (samples == 0) return;
         std::memset(mix, 0, samples * sizeof(float));
-        if (scratch_lane_.size() < samples) {
-            scratch_lane_.assign(samples * 2, 0.f);
-        }
         const int n = count < 0 ? 0 : (count > kMaxStemLanes ? kMaxStemLanes : count);
         for (int i = 0; i < n; ++i) {
             DecodeLane* lane = lanes[i].get();
@@ -834,7 +939,7 @@ private:
         }
     }
 
-    void PrepareStems(
+    bool PrepareStems(
         const int* fds,
         const char* const* uris,
         const int64_t* durations_ms,
@@ -842,6 +947,7 @@ private:
         int64_t start_position_ms,
         const char* logical_uri) {
         std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
         AbortTransitionUnlocked();
         StopPrimaryUnlocked();
         if (next_) {
@@ -860,6 +966,7 @@ private:
         }
         has_primary_.store(false, std::memory_order_release);
 
+        DspBus::Instance().RequestDiscontinuity();
         prepared_uri_ = logical_uri ? logical_uri : "";
         playing_.store(false, std::memory_order_release);
         ended_.store(false, std::memory_order_release);
@@ -868,13 +975,14 @@ private:
         const int n = count < 0 ? 0 : (count > kMaxStemLanes ? kMaxStemLanes : count);
         int64_t max_dur = 0;
         int first_rate = 0;
+        bool valid = count > 0 && count <= kMaxStemLanes;
         for (int i = 0; i < n; ++i) {
             const int fd = fds ? fds[i] : -1;
-            if (fd < 0) continue;
+            if (fd < 0) { valid = false; continue; }
             const char* uri = (uris && uris[i]) ? uris[i] : "";
             const int64_t dur = durations_ms ? durations_ms[i] : 0;
             stem_lanes_[i] = std::make_unique<DecodeLane>();
-            stem_lanes_[i]->Open(fd, uri, dur, start_position_ms);
+            valid = stem_lanes_[i]->Open(fd >= 0 ? ::dup(fd) : -1, uri, dur, start_position_ms) && valid;
             stem_gains_[i].store(1.f, std::memory_order_relaxed);
             int64_t lane_dur = stem_lanes_[i]->DurationMs();
             if (lane_dur <= 0) lane_dur = dur;
@@ -883,14 +991,10 @@ private:
                 first_rate = stem_lanes_[i]->SourceSampleRate();
             }
         }
-        // Close unused fds beyond the cap so we don't leak.
-        if (fds && count > n) {
-            for (int i = n; i < count; ++i) {
-                if (fds[i] >= 0) ::close(fds[i]);
-            }
-        }
         duration_ms_.store(max_dur < 0 ? 0 : max_dur, std::memory_order_release);
-        stem_count_.store(n, std::memory_order_release);
+        stem_count_.store(valid ? n : 0, std::memory_order_release);
+        failure_.store(valid ? 0 : 1, std::memory_order_release);
+        if (!valid) ClearStemsUnlocked();
 
         if (first_rate > 0) desired_sample_rate_ = first_rate;
         if (stream_ && stream_->getSampleRate() != desired_sample_rate_) {
@@ -904,6 +1008,7 @@ private:
 
         const int64_t clamped = ClampMs(start_position_ms, duration_ms_.load(std::memory_order_relaxed));
         position_ms_.store(clamped, std::memory_order_release);
+        return valid;
     }
 
     void SetStemGains(const float* linear_gains, int count) {
@@ -911,66 +1016,47 @@ private:
         ApplyGains(incoming_stem_gains_, linear_gains, count, IncomingStemCountUnlocked());
     }
 
-    void PrepareIncomingStems(
-        const int* fds,
-        const char* const* uris,
-        const int64_t* durations_ms,
-        int count,
-        int64_t start_position_ms,
-        const char* logical_uri) {
+    bool PrepareIncomingStems(const int* fds, const char* const* uris, const int64_t* durations_ms,
+                              int count, int64_t start_position_ms, const char* logical_uri) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (variant_swap_active_.load(std::memory_order_acquire) ||
-            xfade_active_.load(std::memory_order_acquire)) {
-            if (fds && count > 0) {
-                for (int i = 0; i < count; ++i) {
-                    if (fds[i] >= 0) ::close(fds[i]);
-                }
-            }
-            return;
-        }
-        ClearIncomingStemsUnlocked();
-        if (next_) {
-            next_->Stop();
-            next_->Release();
-            next_.reset();
-        }
-        has_next_.store(false, std::memory_order_release);
-        next_uri_.clear();
-        next_duration_ms_ = 0;
-
-        incoming_logical_uri_ = logical_uri ? logical_uri : "";
-        const int n = count < 0 ? 0 : (count > kMaxStemLanes ? kMaxStemLanes : count);
-        int64_t max_dur = 0;
-        for (int i = 0; i < n; ++i) {
-            const int fd = fds ? fds[i] : -1;
-            if (fd < 0) continue;
-            const char* uri = (uris && uris[i]) ? uris[i] : "";
-            const int64_t dur = durations_ms ? durations_ms[i] : 0;
-            incoming_stem_lanes_[i] = std::make_unique<DecodeLane>();
-            incoming_stem_lanes_[i]->Open(fd, uri, dur, start_position_ms);
-            incoming_stem_gains_[i].store(1.f, std::memory_order_relaxed);
-            int64_t lane_dur = incoming_stem_lanes_[i]->DurationMs();
-            if (lane_dur <= 0) lane_dur = dur;
-            if (lane_dur > max_dur) max_dur = lane_dur;
-            if (sample_rate_ > 0) {
-                incoming_stem_lanes_[i]->SetOutputRate(sample_rate_);
-            } else if (desired_sample_rate_ > 0) {
-                incoming_stem_lanes_[i]->SetOutputRate(desired_sample_rate_);
+        std::unique_ptr<DecodeLane> candidates[kMaxStemLanes];
+        bool valid = count > 0 && count <= kMaxStemLanes;
+        int64_t duration = 0;
+        for (int i=0; i<count; ++i) {
+            if (i >= kMaxStemLanes) continue;
+            candidates[i] = std::make_unique<DecodeLane>();
+            const bool opened = candidates[i]->Open(fds[i] >= 0 ? ::dup(fds[i]) : -1, uris[i], durations_ms[i], start_position_ms);
+            valid = valid && opened;
+            if (opened) {
+                duration = std::max(duration, candidates[i]->DurationMs());
+                candidates[i]->SetOutputRate(sample_rate_);
+                candidates[i]->Start();
             }
         }
-        if (fds && count > n) {
-            for (int i = n; i < count; ++i) {
-                if (fds[i] >= 0) ::close(fds[i]);
+        if (!valid) return false;
+        std::unique_ptr<DecodeLane> retired;
+        std::unique_ptr<DecodeLane> retiredStems[kMaxStemLanes];
+        {
+            RealtimeGate::Write publication(gate_);
+            if (variant_swap_active_.load() || xfade_active_.load()) return false;
+            retired = std::move(next_);
+            for (int i=0; i<kMaxStemLanes; ++i) {
+                retiredStems[i] = std::move(incoming_stem_lanes_[i]);
+                incoming_stem_lanes_[i] = std::move(candidates[i]);
+                incoming_stem_gains_[i].store(1.f);
             }
+            incoming_duration_ms_ = duration;
+            incoming_logical_uri_ = logical_uri ? logical_uri : "";
+            next_uri_ = incoming_logical_uri_;
+            incoming_stem_count_.store(count, std::memory_order_release);
+            has_next_.store(true, std::memory_order_release);
         }
-        incoming_duration_ms_ = max_dur < 0 ? 0 : max_dur;
-        incoming_stem_count_.store(n, std::memory_order_release);
-        has_next_.store(n > 0, std::memory_order_release);
-        next_uri_ = incoming_logical_uri_;
+        return true;
     }
 
     void BeginVariantSwap(int64_t crossfade_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
         const bool in_stems = IncomingStemCountUnlocked() > 0;
         const bool in_file = has_next_.load(std::memory_order_acquire) && next_;
         if (!in_stems && !in_file) return;
@@ -1001,6 +1087,7 @@ private:
     }
 
     void PromoteVariantUnlocked() {
+        if ((next_ && next_->DecodeFailed()) || LanesFailed(incoming_stem_lanes_, IncomingStemCountUnlocked())) { failure_.store(4); AbortTransitionUnlocked(); has_next_.store(false); return; }
         if (IncomingStemCountUnlocked() > 0) {
             StopPrimaryUnlocked();
             if (primary_) {
@@ -1058,6 +1145,7 @@ private:
 
     void PromoteNextUnlocked() {
         if (!next_) return;
+        if (next_->DecodeFailed()) { failure_.store(4); AbortTransitionUnlocked(); has_next_.store(false); return; }
         if (primary_) {
             primary_->Stop();
             primary_->Release();
@@ -1098,6 +1186,7 @@ private:
         oboe::Result result = builder.openStream(stream_);
         if (result != oboe::Result::OK) {
             stream_.reset();
+            failure_.store(3, std::memory_order_release);
             return false;
         }
         sample_rate_ = stream_->getSampleRate() > 0 ? stream_->getSampleRate() : desired_sample_rate_;
@@ -1134,6 +1223,12 @@ private:
     static constexpr int32_t kChannelCount = 2;
 
     mutable std::mutex mutex_;
+    mutable RealtimeGate gate_;
+    std::atomic<int> promotion_{0}, failure_{0};
+    std::unique_ptr<DecodeLane> retired_primary_, retired_stems_[kMaxStemLanes];
+    std::atomic<bool> retirement_pending_{false};
+    std::atomic<bool> buffering_{false}, maintenance_run_{true};
+    std::thread maintenance_;
     std::shared_ptr<oboe::AudioStream> stream_;
     std::unique_ptr<DecodeLane> primary_;
     std::unique_ptr<DecodeLane> next_;
@@ -1186,8 +1281,9 @@ Engine& Engine::Instance() {
     return engine;
 }
 
+Engine::Engine() : impl_(new Impl()) {}
+
 Engine::Impl& Engine::impl() {
-    if (!impl_) impl_ = new Impl();
     return *impl_;
 }
 
@@ -1200,12 +1296,12 @@ void Engine::Prepare(const char* uri, int64_t duration_ms, int64_t start_positio
     impl().Prepare(uri, duration_ms, start_position_ms);
 }
 
-void Engine::PrepareFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
-    impl().PrepareFd(fd, uri, duration_ms, start_position_ms);
+bool Engine::PrepareFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
+    return impl().PrepareFd(fd, uri, duration_ms, start_position_ms);
 }
 
-void Engine::PrepareNextFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
-    impl().PrepareNextFd(fd, uri, duration_ms, start_position_ms);
+bool Engine::PrepareNextFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
+    return impl().PrepareNextFd(fd, uri, duration_ms, start_position_ms);
 }
 
 void Engine::BeginTransition(int64_t crossfade_ms) {
@@ -1230,16 +1326,18 @@ int64_t Engine::DurationMs() const {
 bool Engine::IsPlaying() const {
     return const_cast<Engine*>(this)->impl().IsPlaying();
 }
+int Engine::FailureCode() const { return impl_->FailureCode(); }
+bool Engine::IsBuffering() const { return impl_->IsBuffering(); }
 bool Engine::Ended() const {
     return const_cast<Engine*>(this)->impl().Ended();
 }
-const char* Engine::PreparedUri() const {
+std::string Engine::PreparedUri() const {
     return const_cast<Engine*>(this)->impl().PreparedUri();
 }
 bool Engine::HasNextPrepared() const {
     return const_cast<Engine*>(this)->impl().HasNextPrepared();
 }
-const char* Engine::NextUri() const {
+std::string Engine::NextUri() const {
     return const_cast<Engine*>(this)->impl().NextUri();
 }
 bool Engine::TransitionComplete() const {
@@ -1255,24 +1353,24 @@ void Engine::RebuildStream(int sample_rate_override_hz, bool resume_playing, int
     impl().RebuildStream(sample_rate_override_hz, resume_playing, resume_position_ms);
 }
 
-void Engine::PrepareStems(
+bool Engine::PrepareStems(
     const int* fds,
     const char* const* uris,
     const int64_t* durations_ms,
     int count,
     int64_t start_position_ms,
     const char* logical_uri) {
-    impl().PrepareStems(fds, uris, durations_ms, count, start_position_ms, logical_uri);
+    return impl().PrepareStems(fds, uris, durations_ms, count, start_position_ms, logical_uri);
 }
 
-void Engine::PrepareIncomingStems(
+bool Engine::PrepareIncomingStems(
     const int* fds,
     const char* const* uris,
     const int64_t* durations_ms,
     int count,
     int64_t start_position_ms,
     const char* logical_uri) {
-    impl().PrepareIncomingStems(fds, uris, durations_ms, count, start_position_ms, logical_uri);
+    return impl().PrepareIncomingStems(fds, uris, durations_ms, count, start_position_ms, logical_uri);
 }
 
 void Engine::BeginVariantSwap(int64_t crossfade_ms) {

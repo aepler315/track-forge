@@ -2,6 +2,13 @@ package dev.trackforge.player.core.data.playback
 
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
+import android.content.ContentResolver
+import android.content.Context
+import android.os.ParcelFileDescriptor
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,14 +27,72 @@ class NativeAudioEngineTest {
         scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
     )
 
+    private fun engine(resolver: ContentResolver) = NativeAudioEngine(
+        context = mockk<Context> { every { contentResolver } returns resolver },
+        scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
+    )
+
     @Test
-    fun `prepare latches PREPARE_FALLBACK error when primary and URI-only prepare fail`() = runTest {
+    fun `null and denied SAF opens reject incoming without successful preparation`() = runTest {
+        for (denied in listOf(false, true)) {
+            val resolver = mockk<ContentResolver>()
+            every { resolver.openFileDescriptor(any(), "r") } answers {
+                if (denied) throw SecurityException("denied") else null
+            }
+            val engine = engine(resolver)
+            assertThat(engine.prepareIncomingStems(listOf(StemLaneSpec("content://doc/missing", 1000)), 1000, 0, "mix")).isFalse()
+            assertThat(engine.state.value.error?.stage).isEqualTo(EngineFailureStage.STEMS)
+            assertThat(engine.state.value.isPlaying).isFalse()
+        }
+    }
+
+    @Test
+    fun `partial SAF failure closes every previously opened descriptor`() = runTest {
+        val resolver = mockk<ContentResolver>()
+        val descriptor = mockk<ParcelFileDescriptor>(relaxed = true)
+        every { resolver.openFileDescriptor(any(), "r") } returnsMany listOf(descriptor, null)
+        val engine = engine(resolver)
+        val lanes = listOf("first", "missing").map { StemLaneSpec("content://doc/$it", 1000) }
+        assertThat(engine.prepareIncomingStems(lanes, 1000, 0, "mix")).isFalse()
+        verify(exactly = 1) { descriptor.close() }
+        assertThat(engine.state.value.error?.stage).isEqualTo(EngineFailureStage.STEMS)
+    }
+
+    @Test
+    fun `cancelled incoming open closes descriptors and propagates cancellation`() = runTest {
+        val resolver = mockk<ContentResolver>()
+        val descriptor = mockk<ParcelFileDescriptor>(relaxed = true)
+        var opens = 0
+        every { resolver.openFileDescriptor(any(), "r") } answers {
+            if (++opens == 1) descriptor else throw CancellationException("cancelled fixture")
+        }
+        val engine = engine(resolver)
+        val lanes = listOf("first", "cancelled").map { StemLaneSpec("content://doc/$it", 1000) }
+        var cancelled = false
+        try { engine.prepareIncomingStems(lanes, 1000, 0, "mix") }
+        catch (_: CancellationException) { cancelled = true }
+        assertThat(cancelled).isTrue()
+        verify(exactly = 1) { descriptor.close() }
+        assertThat(engine.state.value.error).isNull()
+    }
+
+    @Test
+    fun `all missing stems reject before opening or promoting a graph`() = runTest {
+        val resolver = mockk<ContentResolver>()
+        val engine = engine(resolver)
+        assertThat(engine.prepareIncomingStems(emptyList(), 1000, 0, "mix")).isFalse()
+        verify(exactly = 0) { resolver.openFileDescriptor(any(), "r") }
+        assertThat(engine.state.value.error?.stage).isEqualTo(EngineFailureStage.STEMS)
+    }
+
+    @Test
+    fun `prepare latches PREPARE error when native preparation fails`() = runTest {
         val engine = engine()
         engine.prepare("content://doc/1", durationMs = 1_000)
 
         val error = engine.state.value.error
         assertThat(error).isNotNull()
-        assertThat(error!!.stage).isEqualTo(EngineFailureStage.PREPARE_FALLBACK)
+        assertThat(error!!.stage).isEqualTo(EngineFailureStage.PREPARE)
         assertThat(error.uri).isEqualTo("content://doc/1")
         assertThat(error.message).isNotEmpty()
     }

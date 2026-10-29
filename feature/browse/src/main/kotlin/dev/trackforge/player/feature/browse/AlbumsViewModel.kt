@@ -63,6 +63,10 @@ class AlbumsViewModel @Inject constructor(
         sort.value = sort.value.next()
     }
 
+    fun setSort(value: AlbumSort) {
+        sort.value = value
+    }
+
     fun open(key: AlbumKey) {
         selectedAlbum.value = key
     }

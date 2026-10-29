@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -16,6 +17,7 @@ import dev.trackforge.player.core.data.playback.PlaybackContext
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.model.Playlist
+import dev.trackforge.player.core.model.Song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,9 +46,17 @@ class PlaylistsViewModel @Inject constructor(
     libraryRepository: LibraryRepository,
     privacy: PrivacyController,
     @ApplicationContext private val context: Context,
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
 
-    private val selectedId = MutableStateFlow<Long?>(null)
+    private val selectedId = savedState.getStateFlow<Long?>("playlistId", null)
+
+    val availableSongs = combine(libraryRepository.observeAllSongs(), libraryRepository.observeAllFolders(), privacy.state) {
+        songs, folders, privacyState ->
+        PrivacyFilter.visibleSongs(songs, folders, privacyState.revealed)
+            .filterNot { it.missing || it.isCueSource }
+            .sortedBy { (it.title ?: it.fileName).lowercase() }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val uiState: StateFlow<PlaylistsUiState> = combine(
         playlistRepository.observePlaylists(),
@@ -74,30 +84,32 @@ class PlaylistsViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlaylistsUiState())
 
     fun open(playlistId: Long) {
-        selectedId.value = playlistId
+        savedState["playlistId"] = playlistId
     }
 
     fun close() {
-        selectedId.value = null
+        savedState["playlistId"] = null
     }
 
     fun create(name: String) {
+        val trimmed = name.trim().takeIf { it.isNotEmpty() } ?: return
         viewModelScope.launch {
-            val id = playlistRepository.createPlaylist(name)
-            selectedId.value = id
+            val id = playlistRepository.createPlaylist(trimmed)
+            savedState["playlistId"] = id
         }
     }
 
     fun rename(name: String) {
         val id = selectedId.value ?: return
-        viewModelScope.launch { playlistRepository.renamePlaylist(id, name) }
+        val trimmed = name.trim().takeIf { it.isNotEmpty() } ?: return
+        viewModelScope.launch { playlistRepository.renamePlaylist(id, trimmed) }
     }
 
     fun deleteSelected() {
         val id = selectedId.value ?: return
         viewModelScope.launch {
             playlistRepository.deletePlaylist(id)
-            selectedId.value = null
+            savedState["playlistId"] = null
         }
     }
 
@@ -115,10 +127,11 @@ class PlaylistsViewModel @Inject constructor(
         )
     }
 
-    fun playAll() {
+    fun playAll(shuffled: Boolean = false) {
         val ids = uiState.value.items.mapNotNull { it.song?.id }
         playbackController.playSongIds(
             ids,
+            shuffle = shuffled,
             contextType = PlaybackContext.PLAYLIST,
             contextId = PlaybackContext.encodeList(ids),
         )
@@ -128,6 +141,14 @@ class PlaylistsViewModel @Inject constructor(
         val id = selectedId.value ?: return
         val song = playbackController.session.value.currentSong ?: return
         viewModelScope.launch { playlistRepository.addSong(id, song.id, song.fileName) }
+    }
+
+    /** Captures the destination before suspension; never adds to a newly selected playlist. */
+    suspend fun addSongs(songIds: Set<Long>) {
+        val id = checkNotNull(selectedId.value) { "No playlist selected" }
+        val songs = availableSongs.value.filter { it.id in songIds }
+        check(songs.size == songIds.size) { "Song visibility changed. Choose songs again." }
+        playlistRepository.addSongs(id, songs)
     }
 
     /** SAF OpenDocument result → new playlist named from the file, then open it. */
@@ -141,7 +162,7 @@ class PlaylistsViewModel @Inject constructor(
                     } ?: return@withContext null
                     playlistRepository.importM3u8(name, content)
                 }
-                if (id != null) selectedId.value = id
+                if (id != null) savedState["playlistId"] = id
             } catch (t: Throwable) {
                 Timber.e(t, "m3u8 import failed")
             }

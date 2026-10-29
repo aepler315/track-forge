@@ -1,0 +1,119 @@
+#include "trackforge_engine.h"
+#include "decode_lane.h"
+#include "realtime_handoff.h"
+#include <oboe/Oboe.h>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fcntl.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+#include <filesystem>
+#include <cmath>
+
+thread_local bool inCallback = false;
+std::atomic<int> callbackAllocations{0}, callbackFrees{0};
+void* operator new(std::size_t n) { if (inCallback) ++callbackAllocations; if (void* p = std::malloc(n)) return p; throw std::bad_alloc(); }
+void operator delete(void* p) noexcept { if (inCallback && p) ++callbackFrees; std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { ::operator delete(p); }
+void* operator new[](std::size_t n) { return ::operator new(n); }
+void operator delete[](void* p) noexcept { ::operator delete(p); }
+int failures = 0;
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); ++failures; } } while (0)
+void render(int n = 256) { float out[8192]{}; inCallback = true; oboe::callback.load()->onAudioReady(nullptr, out, n); inCallback = false; }
+int fixture(const char* name, bool valid) {
+ FILE* f = std::fopen(name, "wb");
+ if (valid) {
+  const uint32_t length = 48000 * 4;
+  auto u16 = [&](uint16_t v) { std::fwrite(&v, 2, 1, f); };
+  auto u32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, f); };
+  std::fwrite("RIFF",4,1,f);u32(length+36);std::fwrite("WAVEfmt ",8,1,f);u32(16);u16(1);u16(2);u32(48000);u32(192000);u16(4);u16(16);std::fwrite("data",4,1,f);u32(length);
+  for(int i=0;i<48000;++i) { int16_t value=i<24000?4000:12000; std::fwrite(&value,2,1,f);std::fwrite(&value,2,1,f); }
+ } else std::fwrite("not audio",9,1,f);
+ std::fclose(f);return ::open(name,O_RDONLY);
+}
+int main() {
+ using namespace trackforge;
+ { DecodeLane lane; CHECK(!lane.Open(fixture("invalid.bin",false),"invalid",1000,0)); CHECK(!lane.IsOpen()); }
+ auto& e=Engine::Instance();
+ e.PrepareFd(fixture("a.wav",true),"a",1000,0);e.Play();std::this_thread::sleep_for(std::chrono::milliseconds(30));
+ render(2048);
+ e.PrepareNextFd(fixture("b.wav",true),"b",1000,0);e.BeginTransition(1);std::this_thread::sleep_for(std::chrono::milliseconds(30));render();
+ CHECK(callbackAllocations==0);CHECK(callbackFrees==0);
+ e.Release();
+ // Reject both an empty stem set and a partially decodable incoming mix.
+ { int good=fixture("partial-good.wav",true), bad=fixture("partial-bad.bin",false);
+   CHECK(e.PrepareFd(good,"kept",1000,0));e.Play();
+   CHECK(!e.PrepareIncomingStems(nullptr,nullptr,nullptr,0,0,"empty"));
+   const int descriptors[]={good,bad};const char* uris[]={"good","bad"};const int64_t durations[]={1000,1000};
+   CHECK(!e.PrepareIncomingStems(descriptors,uris,durations,2,0,"partial"));
+   CHECK(e.PreparedUri()=="kept");CHECK(e.IsPlaying());e.Release();::close(good);::close(bad);
+ }
+ // Seek while a consumer is in flight; only post-ack PCM may be returned.
+ { DecodeLane lane; CHECK(lane.Open(fixture("seek.wav",true),"seek",1000,0)); lane.Start();
+   std::atomic<bool> run{true}; std::thread consumer([&] { float output[512]; while(run.load()) lane.PullInterleaved(output,256,2); });
+   for(int i=0;i<100;++i) lane.Seek(i%2 ? 0 : 600);
+   run.store(false);consumer.join();lane.Seek(600);
+   for(int i=0;i<1000 && !lane.Ready(256);++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+   float output[512]; CHECK(lane.PullInterleaved(output,256,2)==256); CHECK(output[0]>0.3f); CHECK(lane.PositionMs()>=605); lane.Release();
+ }
+ // A discontinuity must flush actual signalsmith/limiter history, not just PCM rings.
+ for(float tempo : {0.5f,2.f}) {
+   DspBus bus;DspParams config;config.stretch.tempoRatio=tempo;config.limiterOn=true;bus.Configure(config);
+   float input[1024], output[512];std::fill(input,input+1024,0.5f);
+   for(int i=0;i<30;++i) {int frames=bus.SourceFramesFor(256);bus.Process(input,frames,output,256,2);}
+   bus.RequestDiscontinuity();std::fill(input,input+1024,0.f);
+   inCallback=true;
+   for(int i=0;i<30;++i) {int frames=bus.SourceFramesFor(256);bus.Process(input,frames,output,256,2);for(float v:output) CHECK(std::fabs(v)<0.000001f);}
+   inCallback=false;
+ }
+ // An incoming header may open while its later PCM reads fail. It must not promote.
+ { const int bad=fixture("truncated.wav",true);::close(bad); FILE* f=std::fopen("truncated.wav","wb"); std::fclose(f);
+   // Keep the complete WAV header but truncate its declared payload.
+   const int header=fixture("truncated.wav",true);::close(header);
+   std::filesystem::resize_file("truncated.wav",44);
+   int good=fixture("healthy.wav",true), broken=::open("truncated.wav",O_RDONLY);
+   CHECK(e.PrepareFd(good,"healthy",1000,0));e.Play();std::this_thread::sleep_for(std::chrono::milliseconds(20));
+   CHECK(e.PrepareNextFd(broken,"broken",1000,0));std::this_thread::sleep_for(std::chrono::milliseconds(20));
+   e.BeginTransition(10);render();CHECK(e.PreparedUri()=="healthy");CHECK(e.IsPlaying());CHECK(e.FailureCode()==4);e.Release();::close(good);::close(broken);
+ }
+ // One reader deliberately held across a reset; writer waits off callback.
+ { RealtimeGate gate; std::atomic<bool> waiting{false}, entered{false}; std::thread writer;
+   { RealtimeGate::Read reader(gate); CHECK(bool(reader)); writer=std::thread([&] {waiting=true;RealtimeGate::Write reset(gate);entered=true;});
+     while(!waiting.load()) std::this_thread::yield();
+     std::this_thread::sleep_for(std::chrono::milliseconds(2));CHECK(!entered.load());
+     RealtimeGate::Read rejected(gate);CHECK(!bool(rejected));
+   } writer.join();CHECK(entered.load());
+ }
+ // Real signalsmith DSP, rapid control edits and lifecycle publication.
+ const int fdA=fixture("stress.wav",true), fdB=fixture("stress2.wav",true);
+ for(float tempo : {0.5f,1.f,2.f}) {
+   CHECK(e.PrepareFd(fdA,"stress",1000,0));e.Play();std::this_thread::sleep_for(std::chrono::milliseconds(20));
+   DspParams config;config.stretch.tempoRatio=tempo;config.limiterOn=false;config.ditherOn=false;DspConfigure(config);
+   CHECK(e.PrepareNextFd(fdB,"incoming",1000,0));e.BeginTransition(10);
+   for(int i=0;i<30;++i) {render();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+   CHECK(e.PositionMs() >= static_cast<int>(tempo*160)-15); CHECK(e.PositionMs() <= static_cast<int>(tempo*160)+5);
+   CHECK(e.PreparedUri()=="incoming");CHECK(e.TransitionComplete());e.ClearTransitionComplete();
+   CHECK(!e.PrepareNextFd(fixture("badnext.bin",false),"badnext",1000,0));CHECK(e.PreparedUri()=="incoming");
+   const int fds[]={fdA,fdB};const char* uris[]={"stem1","stem2"};const int64_t durations[]={1000,1000};
+   CHECK(e.PrepareIncomingStems(fds,uris,durations,2,100,"stems"));e.BeginVariantSwap(10);
+   for(int i=0;i<30;++i) {render();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+   CHECK(e.PreparedUri()=="stems");CHECK(e.StemCount()==2);CHECK(!e.TransitionComplete());
+   e.SetLoop(100,200);
+   for(int i=0;i<90;++i) {render();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+   CHECK(e.LoopWrapCount()>0);e.ClearLoop();e.Release();
+ }
+ CHECK(e.PrepareFd(fdA,"concurrent",1000,0));e.Play();
+ std::atomic<bool> controlDone{false};
+ std::thread controls([&] {for(int i=0;i<80;++i) {DspParams p;p.stretch.tempoRatio=(i%3==0?0.5f:2.f);p.reverb.enabled=i%2;DspConfigure(p);e.Seek(i%2?100:600);e.Pause();e.Play();e.PrepareNextFd(fdB,"next",1000,0);e.BeginTransition(1);e.RebuildStream(48000,true,100);}controlDone=true;});
+ while(!controlDone.load()) {render();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+ controls.join();e.Release();::close(fdA);::close(fdB);
+ oboe::failOpen=true;CHECK(e.PrepareFd(fixture("output.wav",true),"output",1000,0));e.Play();CHECK(!e.IsPlaying());CHECK(e.FailureCode()==3);oboe::failOpen=false;e.Release();
+ oboe::failStart=true;CHECK(e.PrepareFd(fixture("start.wav",true),"start",1000,0));e.Play();CHECK(!e.IsPlaying());CHECK(e.FailureCode()==3);oboe::failStart=false;e.Release();
+ CHECK(callbackBlockingWork==0);CHECK(callbackAllocations==0);CHECK(callbackFrees==0);
+ std::printf("callback blocking work=%lld max ns=%lld underrun blocks=%lld\n",(long long)callbackBlockingWork.load(),(long long)callbackMaxNs.load(),(long long)callbackUnderruns.load());
+ std::printf("native production checks: failures=%d callback allocations=%d frees=%d\n",failures,callbackAllocations.load(),callbackFrees.load());
+ return failures?1:0;
+}

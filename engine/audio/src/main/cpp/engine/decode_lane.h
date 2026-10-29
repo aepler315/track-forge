@@ -2,6 +2,7 @@
 
 #include "lane_resampler.h"
 #include "spsc_ring.h"
+#include "realtime_handoff.h"
 
 #include <atomic>
 #include <cstdint>
@@ -68,6 +69,9 @@ public:
     int Channels() const { return channels_.load(std::memory_order_acquire); }
     bool IsOpen() const { return open_.load(std::memory_order_acquire); }
     bool DecodeFailed() const { return decode_failed_.load(std::memory_order_acquire); }
+    bool Drained() const { return Eos() && !SeekPending() && ring_->available_read() == 0; }
+    bool Ready(int frames) const { return !SeekPending() && (eos_.load(std::memory_order_acquire) || ring_->available_read() >= static_cast<size_t>(frames) * kEngineChannels); }
+    bool SeekPending() const { return seek_generation_.load(std::memory_order_acquire) != seek_ack_.load(std::memory_order_acquire); }
     bool Eos() const { return eos_.load(std::memory_order_acquire); }
 
     /**
@@ -127,7 +131,8 @@ private:
     std::atomic<bool> open_{false};
     std::atomic<bool> decode_failed_{false};
     std::atomic<bool> eos_{false};
-    std::atomic<bool> seek_pending_{false};
+    RealtimeGate consume_gate_;
+    std::atomic<uint64_t> seek_generation_{0}, seek_ack_{0};
     std::atomic<int64_t> seek_ms_{0};
     std::atomic<int> sample_rate_{48000};   // engine / ring rate
     std::atomic<int> source_rate_{48000};   // file rate

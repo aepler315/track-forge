@@ -1,5 +1,7 @@
 package dev.trackforge.player.core.data
 
+import androidx.room.withTransaction
+import dev.trackforge.player.core.database.AppDatabase
 import dev.trackforge.player.core.database.dao.PlaybackStateDao
 import dev.trackforge.player.core.database.dao.QueueDao
 import dev.trackforge.player.core.database.dao.SongDao
@@ -17,10 +19,12 @@ import javax.inject.Singleton
 
 @Singleton
 class DefaultQueueRepository @Inject constructor(
-    private val queueDao: QueueDao,
-    private val playbackStateDao: PlaybackStateDao,
-    private val songDao: SongDao,
+    private val db: AppDatabase,
 ) : QueueRepository {
+    private val queueDao = db.queueDao()
+    private val playbackStateDao = db.playbackStateDao()
+    private val songDao = db.songDao()
+    private var queueRevision = 0L
 
     override fun observeQueue(): Flow<List<QueueItem>> = queueDao.observeAll()
 
@@ -33,20 +37,25 @@ class DefaultQueueRepository @Inject constructor(
     override fun observePlaybackState(): Flow<PlaybackState> =
         playbackStateDao.observe().map { it ?: PlaybackState() }
 
-    override suspend fun playNext(songId: Long) {
+    override suspend fun playNext(songId: Long) = db.withTransaction {
         val current = queueDao.getAll()
-        val insertIndex = current.indexOfLast { it.source == QueueItemSource.PLAY_NEXT } + 1
+        val currentId = playbackStateDao.get()?.currentQueueItemId
+        val currentIndex = current.indexOfFirst { it.id == currentId }
+        var insertIndex = currentIndex + 1
+        while (insertIndex < current.size && current[insertIndex].source == QueueItemSource.PLAY_NEXT) {
+            insertIndex++
+        }
         val newItem = QueueItem(songId = songId, position = 0, source = QueueItemSource.PLAY_NEXT, addedAt = System.currentTimeMillis())
         persistReordered(current.toMutableList().apply { add(insertIndex, newItem) })
     }
 
-    override suspend fun addToQueue(songId: Long) {
+    override suspend fun addToQueue(songId: Long) = db.withTransaction {
         val current = queueDao.getAll()
         val newItem = QueueItem(songId = songId, position = 0, source = QueueItemSource.APPEND, addedAt = System.currentTimeMillis())
         persistReordered(current + newItem)
     }
 
-    override suspend fun playNow(songId: Long) {
+    override suspend fun playNow(songId: Long) = db.withTransaction {
         val current = queueDao.getAll()
         val newItem = QueueItem(songId = songId, position = 0, source = QueueItemSource.PLAY_NEXT, addedAt = System.currentTimeMillis())
         persistReordered(current.toMutableList().apply { add(0, newItem) })
@@ -55,18 +64,55 @@ class DefaultQueueRepository @Inject constructor(
     }
 
     override suspend fun remove(queueItemId: Long) {
-        persistReordered(queueDao.getAll().filterNot { it.id == queueItemId })
+        removeForUndo(queueItemId)
     }
 
-    override suspend fun move(fromPosition: Int, toPosition: Int) {
+    override suspend fun removeForUndo(queueItemId: Long): RemovedQueueItem? = db.withTransaction {
+        val current = queueDao.getAll()
+        val index = current.indexOfFirst { it.id == queueItemId }
+        val item = current.getOrNull(index) ?: return@withTransaction null
+        val remaining = current.filterNot { it.id == queueItemId }
+        persistReordered(remaining)
+        if (playbackStateDao.get()?.currentQueueItemId == queueItemId) {
+            setCurrentItem(remaining.getOrNull(index)?.id ?: remaining.lastOrNull()?.id, 0)
+        }
+        RemovedQueueItem(item, queueRevision)
+    }
+
+    override suspend fun restoreRemoved(removal: RemovedQueueItem): Boolean = db.withTransaction {
+        if (removal.revision != queueRevision) return@withTransaction false
         val current = queueDao.getAll().toMutableList()
-        if (fromPosition !in current.indices || toPosition !in current.indices) return
+        if (current.any { it.id == removal.item.id }) return@withTransaction false
+        current.add(removal.item.position.coerceIn(0, current.size), removal.item)
+        persistReordered(current)
+        true
+    }
+
+    override suspend fun move(fromPosition: Int, toPosition: Int) = db.withTransaction {
+        val current = queueDao.getAll().toMutableList()
+        if (fromPosition !in current.indices || toPosition !in current.indices) return@withTransaction
         current.add(toPosition, current.removeAt(fromPosition))
         persistReordered(current)
     }
 
-    override suspend fun clear() {
+    override suspend fun clear() = db.withTransaction {
         queueDao.clear()
+        queueRevision++
+        setCurrentItem(null, 0)
+    }
+
+    override suspend fun replaceQueue(songIds: List<Long>, contextType: String?, contextId: String?) = db.withTransaction {
+        val now = System.currentTimeMillis()
+        persistReordered(songIds.map { QueueItem(songId = it, position = 0, source = QueueItemSource.APPEND, addedAt = now) })
+        updateState {
+            it.copy(currentQueueItemId = queueDao.getAll().firstOrNull()?.id, positionMs = 0,
+                contextType = contextType, contextId = contextId)
+        }
+    }
+
+    override suspend fun moveItem(itemId: Long, targetId: Long) = db.withTransaction {
+        val items = queueDao.getAll()
+        move(items.indexOfFirst { it.id == itemId }, items.indexOfFirst { it.id == targetId })
     }
 
     override suspend fun setShuffleMode(mode: ShuffleMode) {
@@ -80,6 +126,8 @@ class DefaultQueueRepository @Inject constructor(
     override suspend fun setVariantMode(mode: dev.trackforge.player.core.model.VariantMode) {
         updateState { it.copy(variantMode = mode) }
     }
+
+    override suspend fun updatePosition(expectedItemId: Long, positionMs: Long) = playbackStateDao.updatePosition(expectedItemId, positionMs)
 
     override suspend fun setCurrentItem(queueItemId: Long?, positionMs: Long) {
         updateState { it.copy(currentQueueItemId = queueItemId, positionMs = positionMs) }
@@ -98,10 +146,11 @@ class DefaultQueueRepository @Inject constructor(
     private suspend fun persistReordered(items: List<QueueItem>) {
         queueDao.clear()
         queueDao.upsertAll(items.mapIndexed { index, item -> item.copy(position = index) })
+        queueRevision++
     }
 
-    private suspend fun updateState(transform: (PlaybackState) -> PlaybackState) {
-        val current = playbackStateDao.observe().first() ?: PlaybackState()
+    private suspend fun updateState(transform: suspend (PlaybackState) -> PlaybackState) = db.withTransaction {
+        val current = playbackStateDao.get() ?: PlaybackState()
         playbackStateDao.upsert(transform(current))
     }
 }

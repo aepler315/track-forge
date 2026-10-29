@@ -3,6 +3,7 @@ package dev.trackforge.player.app.playback
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import androidx.media3.common.util.UnstableApi
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.playback.PlaybackController
@@ -19,6 +20,7 @@ import javax.inject.Singleton
  * coalesces).
  */
 @Singleton
+@androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackServiceConnector @Inject constructor(
     @ApplicationContext private val context: Context,
     playbackController: PlaybackController,

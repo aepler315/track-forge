@@ -23,6 +23,8 @@
 
 # Local gradle log dumps
 gradle-*.txt
+diagnostics-*.log
+diagnostics-*.exit
 
 # FFmpeg / soxr source/build scratch (prebuilts/*.so + include/ are vendored)
 /engine/audio/src/main/cpp/third_party/ffmpeg/.src/

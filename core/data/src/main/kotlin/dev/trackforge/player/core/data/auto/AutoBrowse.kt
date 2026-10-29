@@ -2,6 +2,7 @@ package dev.trackforge.player.core.data.auto
 
 import dev.trackforge.player.core.data.browse.AlbumKey
 import dev.trackforge.player.core.data.browse.LibraryBrowse
+import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.excludedFolderIds
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.FolderFlag
@@ -47,7 +48,7 @@ object AutoBrowse {
 
     fun visibleSongs(songs: List<Song>, folders: List<Folder>): List<Song> {
         val hidden = hiddenFolderIds(folders)
-        return songs.filter { it.folderId !in hidden }
+        return songs.filter { it.folderId !in hidden && PrivacyFilter.publicSong(it, folders, false) != null }
     }
 
     fun children(parentId: String, snap: AutoSnapshot, tabs: List<String>): List<AutoNode> {
@@ -66,7 +67,7 @@ object AutoBrowse {
             parentId.startsWith(ALBUM_PREFIX) -> albumTracks(parentId, visible, snap.folders).map { songNode(it) }
             parentId.startsWith(PLAYLIST_PREFIX) -> {
                 val id = parentId.removePrefix(PLAYLIST_PREFIX).toLongOrNull() ?: return emptyList()
-                snap.playlistSongs[id].orEmpty().filter { it.folderId !in hidden }.map { songNode(it) }
+                visibleSongs(snap.playlistSongs[id].orEmpty(), snap.folders).map { songNode(it) }
             }
             parentId.startsWith(FOLDER_PREFIX) -> folderChildren(parentId, snap, hidden)
             else -> emptyList()
@@ -96,7 +97,7 @@ object AutoBrowse {
             }
             mediaId.startsWith(PLAYLIST_PREFIX) -> {
                 val id = mediaId.removePrefix(PLAYLIST_PREFIX).toLongOrNull() ?: return emptyList()
-                snap.playlistSongs[id].orEmpty().filter { it.folderId !in hidden }.map { it.id }
+                visibleSongs(snap.playlistSongs[id].orEmpty(), snap.folders).map { it.id }
             }
             mediaId.startsWith(FOLDER_PREFIX) -> {
                 val id = mediaId.removePrefix(FOLDER_PREFIX).toLongOrNull() ?: return emptyList()

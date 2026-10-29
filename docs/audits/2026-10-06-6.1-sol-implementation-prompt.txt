@@ -1,0 +1,355 @@
+TRACKFORGE — IMPLEMENTATION PROMPT FOR GPT-6.1 SOL
+Audit date: 2026-10-06
+Audited checkout: V:\Development\track-forge
+Audited HEAD: 13a7452decc639d6cd943e414c6d9264845261af
+
+Implement the correctness and reliability repairs below. This is an implementation
+request: inspect the current checkout, reproduce the findings, make the changes,
+and verify them. Do not stop after returning another plan. Revalidate references
+if HEAD has moved; do not recreate a problem that has already been fixed.
+
+Read V:\Development\AGENTS.md, any applicable repository instructions, README.md,
+and the relevant sections of trackforge-design-plan.md first. Preserve the existing
+Kotlin/Compose/Hilt/Room architecture, native Oboe/FFmpeg/soxr/signalsmith engine,
+SAF storage model, cue identities, source-time transport, and schema history.
+Use Windows PowerShell and gradlew.bat. Use the versions already pinned in
+gradle/libs.versions.toml; dependency upgrades are not the purpose of this work.
+
+Scope and ownership
+-------------------
+The audit did not change application or test source. At audit start the working
+tree already contained these user-owned changes:
+  M app/src/androidTest/kotlin/dev/trackforge/player/app/MainActivitySmokeTest.kt
+  ? app/src/androidTest/kotlin/dev/trackforge/player/app/LibraryPlaybackFlowTest.kt
+  ? app/src/androidTest/kotlin/dev/trackforge/player/app/sed3MIfhp
+  ? .tmp-dumpxml.ps1
+  ? .tmp-practice.txt
+  ? .tmp-scrollto.txt
+  ? build-conn2.log
+Preserve them and any newer changes. Do not reset, clean, stash, overwrite, or
+commit unrelated work. Do not merge, publish, or push as part of this request.
+Do not add the M4 visualizer, scrobbling, backup system, or other roadmap features.
+Do not rewrite the engine around a different playback library.
+
+Evidence baseline
+-----------------
+1. gradlew.bat test :app:assembleDebug --console=plain passed (41 s).
+   Many tasks were up-to-date; that aggregate success hid missing test discovery.
+2. Fresh executions with --rerun on each test task passed:
+   :core:common:testDebugUnitTest — 138 tests
+   :core:data:testDebugUnitTest — 250 tests
+   :core:settings:testDebugUnitTest — 39 tests
+   Total: 427 tests, zero failures/errors/skips.
+3. gradlew.bat :core:database:testDebugUnitTest --tests '*AppMigrationsTest'
+   --console=plain failed: "No tests found for given includes:
+   [*AppMigrationsTest](--tests filter)".
+4. gradlew.bat :app:lintDebug --console=plain failed: 10 errors, 93 warnings.
+   Report: app/build/intermediates/lint_intermediate_text_report/debug/
+           lintReportDebug/lint-results-debug.txt
+5. The audit inspected source and ran host build/test/lint checks. A physical
+   Android device was visible to adb, but instrumented tests, device playback,
+   audio capture, and native race/sanitizer tests were NOT run. Do not describe
+   the source-derived native findings as reproduced audible failures or crashes.
+
+Work in the following order. For each task, add a regression test that exercises
+the production path, confirm the relevant failure, implement the repair, and run
+the focused checks. Do not replace native tests with Kotlin copies of algorithms.
+
+TASK 1 — Make the migration guard execute; restore a usable lint gate (P2)
+------------------------------------------------------------------------
+Files:
+  core/database/build.gradle.kts
+  core/database/src/test/kotlin/dev/trackforge/player/core/database/AppMigrationsTest.kt
+  app/src/main/AndroidManifest.xml
+  app/src/main/kotlin/dev/trackforge/player/app/playback/PlaybackService.kt
+  app/src/main/kotlin/dev/trackforge/player/app/playback/PlaybackServiceConnector.kt
+
+AppMigrationsTest imports org.junit.jupiter.api.Test, but the database module does
+not select the JUnit Platform. core:data already demonstrates the mixed Jupiter /
+Vintage setup. Configure discovery correctly for the tests actually present and
+prove AppMigrationsTest appears in the XML report. Demonstrate that an invalid
+migration chain fails the guard without leaving a fake production version bump.
+Keep the no-destructive-fallback policy and schema v9 history intact.
+
+Lint's 10 errors comprise two automotive manifest intent-filter errors, seven
+WrongConstant errors in PlaybackService, and one UnstableApi opt-in error in
+PlaybackServiceConnector. Resolve them against the pinned Media3 API. Verify the
+legacy browser action needed for Android Auto and handle supported voice/search
+requests end to end; merely adding a filter does not implement voice playback.
+Do not conceal errors with a baseline, abortOnError=false, or global suppressions.
+Classify remaining warnings; fix warnings directly implicated in changed behavior,
+but avoid an unrelated cleanup of all 93 warnings.
+
+Acceptance:
+  - Explicitly filtering AppMigrationsTest runs its test instead of finding zero.
+  - Debug and release database unit-test discovery work.
+  - :app:lintDebug exits successfully.
+  - Media3 browser/search requests preserve privacy and resolve playable results.
+
+TASK 2 — Make queue/playlist mutations atomic and correct Play Next (P1)
+----------------------------------------------------------------------
+Files:
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/DefaultQueueRepository.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/QueueRepository.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/DefaultPlaylistRepository.kt
+  core/database/src/main/kotlin/dev/trackforge/player/core/database/dao/QueueDao.kt
+  core/database/src/main/kotlin/dev/trackforge/player/core/database/dao/PlaybackStateDao.kt
+  core/database/src/main/kotlin/dev/trackforge/player/core/database/dao/PlaylistItemDao.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/playback/PlaybackController.kt
+Tests:
+  core/data/src/test/kotlin/dev/trackforge/player/core/data/QueueRepositoryRoomIntegrationTest.kt
+  core/data/src/test/kotlin/dev/trackforge/player/core/data/PlaylistRepositoryRoomIntegrationTest.kt
+  core/data/src/test/kotlin/dev/trackforge/player/core/data/playback/PlaybackControllerTest.kt
+
+DefaultQueueRepository.persistReordered (lines 98-100 at audit) clears all rows
+and then inserts replacements in separate transactions. Playlist reordering has
+the same pattern. Cancellation/failure after deletion can persist an empty list;
+concurrent read-modify-write calls can lose edits. updateState also reads and
+rewrites the entire playback-state row without serializing field updates.
+
+Use actual Room transactions encompassing reads AND dependent writes, and make
+playback-state field updates concurrency-safe. A mutex alone does not provide
+rollback. Preserve existing queue-item identities, repeated song entries, order,
+and unresolved playlist items. Define current-item behavior when it is removed
+or the queue is cleared, and make engine/session state converge accordingly.
+
+PlaybackController.playSongIds currently clears then calls addToQueue once per
+song; each append rewrites the whole queue. Introduce a batch operation for
+replacement plus initial selection/context, and update other bulk rebuild paths.
+Avoid O(n^2) database work and observable partially constructed replacement lists.
+
+Also fix Play Next's playback semantics. Reproduction: queue [A,B,C], B current,
+no PLAY_NEXT items; playNext(X) inserts X at index zero, yielding [X,A,B,C].
+skipToNext advances from B to C, bypassing X. The pending Play Next block belongs
+after the current item, preserving request order; historical PLAY_NEXT entries
+before the current item must not choose the insertion point. Preserve the
+documented front-of-queue behavior when no current item exists.
+
+Acceptance (real Room plus controller tests):
+  - [A,B,C], current B, Play Next X then Y => [A,B,X,Y,C]; Next plays X then Y.
+  - No-current behavior, duplicate songs, stale PLAY_NEXT rows, and current-item
+    removal/clear have explicit tests.
+  - Concurrent append/reorder/state updates do not lose entries or mode changes.
+  - Injected insertion failure rolls back deletion; reopen/readback retains data.
+  - Batch queue replacement is atomic; observers do not see intermediate prefixes.
+
+TASK 3 — Enforce private visibility at every presentation boundary (P1)
+--------------------------------------------------------------------
+Files:
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/PrivacyFilter.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/privacy/PrivacyController.kt
+  feature/queue/src/main/kotlin/dev/trackforge/player/feature/queue/QueueViewModel.kt
+  feature/queue/src/main/kotlin/dev/trackforge/player/feature/queue/QueueScreen.kt
+  feature/nowplaying/src/main/kotlin/dev/trackforge/player/feature/nowplaying/NowPlayingViewModel.kt
+  feature/nowplaying/src/main/kotlin/dev/trackforge/player/feature/nowplaying/MiniPlayerViewModel.kt
+  app/src/main/kotlin/dev/trackforge/player/app/playback/TrackForgePlayer.kt
+  app/src/main/kotlin/dev/trackforge/player/app/playback/PlaybackService.kt
+  app/src/main/kotlin/dev/trackforge/player/app/widget/WidgetUpdater.kt
+
+QueueViewModel forwards all queue songs without privacy filtering; QueueScreen
+renders their titles/artists. NowPlayingViewModel copies the raw currentSong and
+only uses privacy.state to expose incognito; MiniPlayerViewModel is also unfiltered.
+Thus reveal -> enqueue/play a private song -> hide/screen-off leaves private
+content visible on these phone surfaces.
+
+TrackForgePlayer uses publicSong(current, folders, revealed) for a shared remote
+session: when revealed it emits real private metadata to remote controllers.
+Even the scrubbed branch retains the real media ID and document URI. The spec's
+phone reveal toggle must not reveal private content to Android Auto/Bluetooth.
+
+Centralize a clear phone-versus-remote visibility policy using existing folder
+inheritance helpers. Filter or redact phone content when hidden, including art,
+lyrics, practice notes, context labels, and stale asynchronous results. Always
+redact private remote metadata regardless of phone reveal, including identifying
+URIs/IDs where exposed. Treat not-yet-loaded privacy classification conservatively.
+Preserve transport and persisted queue data; do not delete private queue entries
+to hide them. When filtering the queue, use stable item identities for move/remove
+actions rather than treating visible indices as persisted queue indices.
+
+Acceptance:
+  - Reveal, play/enqueue, hide, screen-off, and relaunch cases show no private
+    title/artist/art/lyrics/notes on hidden phone surfaces.
+  - A remote controller cannot recover private metadata while revealed or hidden.
+  - PUBLIC media still exposes normal metadata; public transport remains usable.
+  - Filtering and reordering a mixed queue changes the intended item only.
+  - Exercise actual ViewModel/session projections, not only PrivacyFilter helpers.
+
+TASK 4 — Repair native ownership, seek synchronization, and callback work (P1)
+---------------------------------------------------------------------------
+Files:
+  engine/audio/src/main/cpp/engine/engine.cpp
+  engine/audio/src/main/cpp/engine/decode_lane.cpp
+  engine/audio/src/main/cpp/engine/decode_lane.h
+  engine/audio/src/main/cpp/engine/spsc_ring.h
+  engine/audio/src/main/cpp/engine/dsp_bus.cpp
+  engine/audio/src/main/cpp/engine/dsp_bus.h
+  engine/audio/src/main/cpp/engine/dsp_stretch.h
+  engine/audio/src/main/cpp/jni/jni_bridge.cpp
+  engine/audio/src/main/cpp/CMakeLists.txt
+
+Source evidence:
+  - onAudioReady takes mutex_ at transition/variant promotion and calls helpers
+    that Stop/Release/reset lanes (engine.cpp around 596, 642, 665, 998-1083).
+    DecodeLane::Stop joins its worker (decode_lane.cpp 220-224).
+  - Callback-reachable scratch growth uses vector::assign in engine.cpp, DSP bus,
+    and stretch processing. These paths allocate/free on the audio callback.
+  - DecodeLane::WorkerMain clears the SPSC ring during seek (around 355-361)
+    while the callback can still pop it. SpscRing::clear explicitly requires
+    both producer and consumer to be paused. Atomic indices do not make this
+    reset protocol safe: a consumer can publish an old index after the reset.
+  - The callback reads lane unique_ptrs outside mutex_, while control operations
+    can clear/replace them. Atomic presence/count flags do not protect lifetimes.
+  - nativeConfigureDsp directly calls DspConfigure; Configure mutates the same
+    params/stretch/reverb/filter state that the callback processes. No message
+    handoff serializes this mutable DSP state.
+
+First write down and enforce ownership of active lanes, retired lanes, buffers,
+DSP state, and published transport snapshots. Implement a bounded handoff between
+control/decode work and the callback. Allocate/prepare heavy resources off the
+callback; apply lightweight commands or swap prepared state at buffer boundaries;
+retire resources only after the callback cannot reference them. Do not add a
+coarse lock around onAudioReady as a fix. Ensure queue capacity/overflow behavior
+is explicit and does not silently discard transport commands.
+
+Use a seek-generation or equivalent acknowledged protocol that cannot reset
+consumer-owned indices while consumption is active, cannot replay stale PCM after
+the seek is committed, and synchronizes stem lanes to the same source frame.
+Make JNI transport-string reads safe snapshots rather than borrowed strings that
+can be changed during promotion. Audit stream stop/close ordering for callbacks
+that are already in flight.
+
+Acceptance:
+  - Native tests execute the production SPSC/seek/lifecycle/DSP code. Include
+    deterministic seek-during-consume, control-during-promotion, and retirement
+    schedules; run thread/address sanitizers on supported targets and report limits.
+  - An allocation/blocking detector or equivalent instrumentation demonstrates
+    no callback allocation/free, mutex wait, join, decoder I/O, or thread creation
+    during start, seek, loop, crossfade, variant swap, and DSP edits.
+  - Rapid seek/play/pause/skip, repeated loop wraps, stems swaps, and route rebuilds
+    retain correct identities and positions without stale samples or crashes.
+  - Preserve tempo/source-time semantics at 0.5x, 1x, and 2x through transitions.
+  - Use device callback timing/underrun evidence and audible/output-capture checks
+    for real playback claims; host tests alone are not audio acceptance.
+
+TASK 5 — Propagate real native failures and enforce descriptor ownership (P1)
+---------------------------------------------------------------------------
+Files:
+  engine/audio/src/main/cpp/engine/decode_lane.cpp
+  engine/audio/src/main/cpp/engine/engine.cpp
+  engine/audio/src/main/cpp/engine/trackforge_engine.h
+  engine/audio/src/main/cpp/jni/jni_bridge.cpp
+  engine/audio/src/main/kotlin/dev/trackforge/player/engine/audio/NativeEngine.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/playback/NativeAudioEngine.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/playback/AudioEngine.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/playback/PlaybackController.kt
+  feature/nowplaying/src/main/kotlin/dev/trackforge/player/feature/nowplaying/NowPlayingViewModel.kt
+  feature/nowplaying/src/main/kotlin/dev/trackforge/player/feature/nowplaying/NowPlayingScreen.kt
+  app/src/main/kotlin/dev/trackforge/player/app/playback/TrackForgePlayer.kt
+Test starting point:
+  core/data/src/test/kotlin/dev/trackforge/player/core/data/playback/NativeAudioEngineTest.kt
+
+DecodeLane::Open returns false for invalid audio but sets open_=true with a silent
+backend. Engine::PrepareFd discards opened and sets has_primary_=true; next-lane
+preparation accepts opened || IsOpen(). Kotlin openPrimary returns true merely
+because the void JNI method returned, then prepare clears the error latch.
+Consequently a valid FD containing corrupt/non-audio bytes becomes apparent
+successful silent playback. Stem counts similarly count requested slots rather
+than successful decoders; missing or rejected lanes can appear ready.
+
+Return structured success/failure across the native/JNI/Kotlin boundary, including
+initial decode, next preparation, stem preparation, stream-open/start, and later
+decode failure. Preserve a working current track when preparing an incoming target
+fails. Do not promote failed lanes or clear an error on mere JNI return. Silence
+past a valid shorter stem's EOF is still normal and must not become an error.
+
+Expose failures through Now Playing and Media3's error state. The current
+PlaybackController.engineError has no feature/app consumer. Keep error details
+consistent with Task 3's privacy rules. Prevent prepareEntry's missing-song early
+return from calling play on the previous prepared track under the new song's UI.
+
+Give every detached FD exactly one owner. prepareStems/prepareIncomingStems open
+arrays of FDs without a Kotlin cleanup path if handoff throws. Define consumption
+on every native success/failure path before adding cleanup, to avoid double close.
+Respect coroutine cancellation; do not turn cancellation into fallback playback.
+
+Acceptance:
+  - Real native/JNI invalid-file fixtures report failure, do not advance a fake
+    successful play, and can recover when a valid track is selected.
+  - Denied/null SAF opens, all-missing stems, partially failed stems, incoming
+    failure, stream failure, and later decoder errors have explicit outcomes.
+  - Failed incoming preparation leaves the current track intact.
+  - Missing-song selection cannot relabel and replay the previous track.
+  - Repeated failed preparation/cancellation does not grow FD count.
+  - UI/session tests verify visible error, clear-on-real-success, and privacy.
+
+TASK 6 — Record listened time, not seek position; latch incognito suppression (P2/P1)
+---------------------------------------------------------------------------------
+Files:
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/stats/ListenRecorder.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/playback/PlaybackController.kt
+  core/data/src/test/kotlin/dev/trackforge/player/core/data/stats/ListenRecorderTest.kt
+
+ListenRecorder.finish uses full duration for NATURAL and absolute source position
+for STOP/SKIP. Seeking almost to the end of a ten-minute file can record ten minutes
+after a few seconds of listening; resumed playback, loops, pauses, and non-1x tempo
+also invalidate this calculation. skippedAtMs is incorrectly coupled to listened
+time. Current tests explicitly encode the flawed position-as-listened behavior.
+
+Accumulate actual active listening using an injectable monotonic clock and
+transport state, excluding pause/buffering/failure and seek discontinuities.
+Keep source skip position separate. Account for repeated loops and tempo without
+treating a natural end as proof of full-duration listening. Preserve attribution
+across variant changes and gapless adoption, with idempotent finish.
+
+Privacy is sampled only at finish today. Starting with incognito enabled, turning
+it off, and then stopping can persist the preceding private listen. Conservatively
+suppress an in-flight listen if it was suppressed at start or at any time while
+open; do not retroactively write it when incognito is turned off. Ensure the
+production privacy-transition path latches this even without a transport tick.
+
+Acceptance with a fake monotonic clock:
+  - Seek from 0 to near EOF, resume halfway, long pause, 0.5x/2x tempo, repeated
+    loops, and track transition all record actual elapsed active listening.
+  - skippedAtMs remains source position and may differ from msListened.
+  - Incognito on->off and off->on->off within a listen never persist that listen.
+  - A new public listen after incognito ends can record normally.
+
+Known separate product gap — record explicitly, do not silently expand scope
+---------------------------------------------------------------------------
+DefaultTagEditorRepository.save/restore only updates Room. TagEditor.kt explicitly
+defers file writes; the UI still says "Edit tags" and "Saved". FolderScanner then
+reconstructs metadata from the unchanged file on rescan. The stored backup is
+TagFields JSON, not the full original file tag block promised by design section 15.
+This audit confirms a product gap, not a working TagLib integration. Report it
+explicitly as remaining work. Implementing reversible file-tag writing across
+formats is a separate task; do not casually write to the user's original audio or
+claim this reliability pass makes file tag editing complete.
+
+Final verification and delivery
+-------------------------------
+Run focused tests after each task, then:
+  .\gradlew.bat :core:database:testDebugUnitTest --tests '*AppMigrationsTest' --console=plain
+  .\gradlew.bat test :app:assembleDebug :app:lintDebug --console=plain
+Run the new native tests and relevant instrumented tests. Inspect test XML counts
+so successful tasks cannot hide zero executed tests. Before connected tests, read
+the existing user-modified instrumentation sources and avoid destructive fixtures
+or resetting the user's real library. Add isolated fixtures where needed.
+
+Exercise the actual native Android playback path for ordinary playback, pause /
+resume, seek, private hide/reveal, queue Play Next, natural transition, crossfade,
+variant/stems swap, active DSP edits, loops, and route changes. Record device,
+Android version, output route, format/sample-rate fixtures, and observed outcomes.
+If a device capability or sanitizer is unavailable, state exactly what was not
+verified. Do not equate an APK build, simulated engine, or mirror-algorithm test
+with successful real audio playback.
+
+Deliver a concise change report: each task fixed or still open, changed files,
+test commands and counts, native/device evidence, remaining limitations, and
+git diff/status. Keep unrelated user changes intact. Do not call work complete
+while concealing a failed gate or an unimplemented task.
+
+Reference guidance used by the audit:
+  Android Oboe callback restrictions:
+  https://developer.android.com/games/sdk/oboe/low-latency-audio
+  Room transaction semantics:
+  https://developer.android.com/reference/androidx/room/Transaction

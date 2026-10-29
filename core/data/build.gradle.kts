@@ -25,6 +25,7 @@ android {
 }
 
 dependencies {
+    implementation(libs.room.ktx)
     implementation(project(":core:model"))
     implementation(project(":core:database"))
     implementation(project(":core:common"))
@@ -45,6 +46,7 @@ dependencies {
     implementation(libs.timber)
 
     testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.truth)
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)

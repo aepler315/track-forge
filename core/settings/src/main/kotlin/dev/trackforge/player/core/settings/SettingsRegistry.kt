@@ -49,8 +49,7 @@ object SettingsRegistry {
                 ),
                 keywords = listOf("mapping", "instrumental", "stems"),
             )
-            action("library.quickRescan", "Quick rescan", keywords = listOf("scan", "rescan"))
-            action("library.fullRescan", "Full rescan", keywords = listOf("scan", "full", "tags"))
+            action("library.quickRescan", "Scan music folders", keywords = listOf("scan", "rescan", "quick", "full"))
             toggle("library.scanOnLaunch", "Scan on launch", default = true, keywords = listOf("startup", "scan"))
             toggle(
                 key = SettingsKeys.WATCH_FOR_CHANGES,

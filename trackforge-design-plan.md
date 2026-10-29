@@ -383,7 +383,7 @@ Waveform peak files: 8-bit min/max pairs at ~50 px/s, stored in cache dir keyed 
 ## 18. UX specification
 
 ### 18.1 Navigation
-Single activity; bottom-sheet Now Playing over a tabbed library. Reorderable tab strip, defaults (ratified): **Artists · Albums · Songs · Folders · Playlists · Queue** — all six on, no tag-derived tabs exist. Global search icon → §7 experience. Per-tab: persistent sort, density, grid columns; fast-scroll with alpha bubble; format badges ("FLAC 24/96") toggleable.
+Single activity; stable primary navigation: **Library · Folders · Playlists · Search**. Library contains reorderable, hideable **Artists · Albums · Songs** views; at least one view remains available. Legacy six-tab preferences remain stored, but Folders, Playlists and Queue no longer compete in the library strip. Queue and Settings are toolbar actions; Now Playing opens above the current browse context and minimizes back to it. Folder browsing is separate from Music folders source configuration. Search currently searches songs; the full §7 experience remains planned. Per-view persistent sort, density, grid columns, fast-scroll and format badges remain planned where not implemented.
 
 Sort options — Artists: name/recently added/most played · Albums: name/artist/year/added/played · Songs: title/artist/album/added/duration/plays/rating · Folders: natural sort (numeric-aware) · Playlists: manual/name/updated.
 

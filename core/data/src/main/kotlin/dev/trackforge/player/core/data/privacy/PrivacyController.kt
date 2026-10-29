@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.flow.onEach
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -49,6 +51,8 @@ class PrivacyController @Inject constructor(
     private val library: LibraryRepository,
     @ApplicationScope private val scope: CoroutineScope,
 ) {
+    private val suppressionEpoch = AtomicLong(0)
+    val suppressionGeneration: Long get() = suppressionEpoch.get()
     private val revealed = MutableStateFlow(false)
 
     val state: StateFlow<PrivacyState> = combine(
@@ -75,9 +79,10 @@ class PrivacyController @Inject constructor(
             requiresBiometric = PrivacyFilter.requiresBiometric(methodRaw),
             hideInRecents = flag(recentsRaw, default = false),
         )
-    }.stateIn(scope, SharingStarted.Eagerly, PrivacyState())
+    }.onEach { if (it.incognito) suppressionEpoch.incrementAndGet() }.stateIn(scope, SharingStarted.Eagerly, PrivacyState())
 
     fun reveal() {
+        if (state.value.autoIncognitoWhenRevealed) suppressionEpoch.incrementAndGet()
         revealed.value = true
     }
 
@@ -104,6 +109,7 @@ class PrivacyController @Inject constructor(
     }
 
     fun setManualIncognito(on: Boolean) {
+        if (on) suppressionEpoch.incrementAndGet()
         scope.launch { settings.setValue(SettingsKeys.PRIVACY_INCOGNITO, on.toString()) }
     }
 
