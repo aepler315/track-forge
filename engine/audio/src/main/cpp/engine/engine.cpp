@@ -1393,6 +1393,7 @@ private:
             return false;
         }
         stream_requested_rate_ = desired_sample_rate_;
+        stream_requested_perf_ = perf;
         sample_rate_ = stream_->getSampleRate() > 0 ? stream_->getSampleRate() : desired_sample_rate_;
         channel_count_ = stream_->getChannelCount() > 0 ? stream_->getChannelCount() : kChannelCount;
         // Read back what was actually negotiated; convert only to that format.
@@ -1450,8 +1451,10 @@ private:
     bool StreamNeedsReopenUnlocked() const {
         if (!stream_) return false;
         if (ChooseOutputRate(CurrentSourceRateUnlocked(), output_config_) != stream_requested_rate_) return true;
+        // Compare with what was requested, not granted: a device that grants None
+        // (shared AAudio, OpenSL ES on API 26) must not reopen on every resume.
         return output_config_.perfMode == OutputConfig::kPerfAuto &&
-               WantedPerformanceModeUnlocked() != stream_perf_;
+               WantedPerformanceModeUnlocked() != stream_requested_perf_;
     }
 
     LaneResampler::Quality LaneQualityUnlocked() const {
@@ -1594,7 +1597,8 @@ private:
     OutputConfig output_config_{};
     int stream_bits_ = 0;                 // delivered integer bits, 0 = float
     size_t stream_bytes_per_sample_ = sizeof(float);
-    oboe::PerformanceMode stream_perf_ = oboe::PerformanceMode::None;
+    oboe::PerformanceMode stream_perf_ = oboe::PerformanceMode::None;            // granted
+    oboe::PerformanceMode stream_requested_perf_ = oboe::PerformanceMode::None;  // requested
     std::vector<float> convert_scratch_ = std::vector<float>(kRenderChunk * kChannelCount, 0.f);
     std::atomic<int32_t> info_rate_{0}, info_bits_{0}, info_burst_{0}, info_buffer_{0}, info_capacity_{0}, info_perf_{0};
     std::atomic<bool> route_lost_{false}, rebuild_requested_{false};

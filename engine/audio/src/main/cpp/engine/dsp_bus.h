@@ -205,6 +205,7 @@ private:
 
     DspParams params_{};
     bool targetUnity_ = true;
+    int appliedBits_ = 0;  // delivered integer bits the unity decision last saw
 
     // Front end (per source frame).
     LinearRamp preGain_;   // trim × clip-protected RG/preamp

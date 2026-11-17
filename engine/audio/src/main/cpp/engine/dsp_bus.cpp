@@ -73,6 +73,14 @@ void DspBus::ApplyPending() {
         next.limiterLookaheadMs = params_.limiterLookaheadMs;
         ApplyConfig(next, /*snap=*/false);
     }
+    // A stream reopen can change the delivered format without a new DSP snapshot;
+    // dither (and so unity) depends on it.
+    const int bits = deliveredBits_.load(std::memory_order_acquire);
+    if (bits != appliedBits_) {
+        appliedBits_ = bits;
+        targetUnity_ = CalculateUnity();
+        publishedUnity_.store(targetUnity_, std::memory_order_release);
+    }
     Overlay nextOverlay{};
     if (overlay_.Consume(nextOverlay)) ApplyOverlay(nextOverlay.iso, nextOverlay.on, nextOverlay.bpm, nextOverlay.num, nextOverlay.den, nextOverlay.offset, nextOverlay.gain, nextOverlay.beats);
 }

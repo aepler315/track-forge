@@ -37,6 +37,8 @@ inline std::set<int> failRates;
 /** Rate the "device" picks for kUnspecified. */
 inline int nativeRate = 48000;
 inline int opens = 0;
+/** When set, the "device" grants PerformanceMode::None whatever was requested. */
+inline bool grantNoPerfMode = false;
 class AudioStream {
 public:
  int rate = 48000;
@@ -74,7 +76,7 @@ public:
   s = std::make_shared<AudioStream>();
   s->rate = rate == kUnspecified ? nativeRate : rate;
   s->format = format;
-  s->perf = perf;
+  s->perf = grantNoPerfMode ? PerformanceMode::None : perf;
   ++opens;
   return Result::OK;
  }

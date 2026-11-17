@@ -213,6 +213,26 @@ void TestLimiterGuaranteesCeiling() {
     }
 }
 
+void TestLimiterNotSafetyClipDoesTheWork() {
+    // The final safety clip would also hold the ceiling, so prove the limiter itself
+    // keeps the signal below it: a hard clip would pin ~2/3 of a +6 dB sine to the
+    // ceiling, the lookahead limiter only touches it at the crests.
+    const float ceiling = std::pow(10.f, -0.5f / 20.f);
+    DspBus bus;
+    DspParams p = Plain();
+    p.limiterOn = true;
+    p.limiterCeilingDb = -0.5f;
+    p.trimDb = 6.f;
+    Configure(bus, p);
+    const auto out = Run(bus, Sine(48000, 1.f, 50.f));
+    size_t pinned = 0, counted = 0;
+    for (size_t i = 4800 * 2; i < out.size(); ++i, ++counted) {
+        if (std::fabs(out[i]) >= ceiling - 1e-6f) ++pinned;
+    }
+    CHECK(PeakAbs(out) <= ceiling + 1e-7f);
+    CHECK(pinned * 100 < counted);  // < 1 % of samples at the ceiling
+}
+
 void TestLimiterTransparentBelowCeiling() {
     // R8.8-05: content peaking ≤ −3 dBFS passes bit-exact after the lookahead delay.
     DspBus bus;
@@ -332,8 +352,8 @@ void TestDitherOnlyForIntegerDelivery() {
     p.outputBitDepth = 16;
     Configure(bus, p);
     CHECK(bus.IsUnity());  // float delivery: no dither, so still unity
-    bus.SetDeliveredIntegerBits(16);
-    Configure(bus, p);
+    bus.SetDeliveredIntegerBits(16);  // stream reopened as I16; no new DSP snapshot
+    bus.SourceFramesFor(0);
     CHECK(!bus.IsUnity());
     const auto out = Run(bus, Sine(4096, 0.3f, 300.f));
     for (float s : out) {
@@ -351,6 +371,7 @@ int main() {
     TestIsolationRunsBeforeMono();
     TestClipProtectionOnlyClampsReplayGain();
     TestLimiterGuaranteesCeiling();
+    TestLimiterNotSafetyClipDoesTheWork();
     TestLimiterTransparentBelowCeiling();
     TestEqStepIsSmoothed();
     TestUnrelatedChangeKeepsEqState();

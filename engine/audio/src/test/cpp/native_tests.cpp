@@ -181,6 +181,14 @@ int main() {
    e.GetOutputInfo(info); CHECK(info[5]==2);
    e.Pause(); e.Play(); e.GetOutputInfo(info); CHECK(info[5]==1); CHECK(info[3]==2*info[2]);  // auto buffer = 2× burst
    DspSetPracticeOverlay(0,false,120.f,4,4,0,0.5f,0);
+   e.Pause(); e.Play(); e.GetOutputInfo(info); CHECK(info[5]==2);
+
+   // A device that grants no performance mode must not reopen on every resume.
+   oboe::grantNoPerfMode=true; DspSetPracticeOverlay(0,true,120.f,4,4,0,0.5f,0);
+   e.Pause(); e.Play();  // reopens asking for LowLatency; the device grants None
+   e.GetOutputInfo(info); CHECK(info[5]==0);
+   { const int before=oboe::opens; for(int i=0;i<3;++i){ e.Pause(); e.Play(); } CHECK(oboe::opens==before); }
+   oboe::grantNoPerfMode=false; DspSetPracticeOverlay(0,false,120.f,4,4,0,0.5f,0);
 
    // A disconnected route is rebuilt off the callback, transport state preserved.
    const int opensBefore=oboe::opens; CHECK(!e.TakeRouteLost());
