@@ -127,6 +127,7 @@ Status values:
 
 | Run | Date | Milestone | Commit | Device(s) | Result | Failing gates / BN refs |
 |---|---|---|---|---|---|---|
+| D1-emulator | 2026-11-17 | M1 (functional pre-check, not the gate run) | 29309c1 | tf35 emulator, API 35 x86_64 (EMU-35); **no REF-P** | Not green: the instrumented suite (39), host unit tests (819) and ctest (10) all pass; REF-P perf/UX gates not verifiable on the emulator | Size budgets FAIL (BN-011); BN-101..BN-107; report docs/verification/2026-11-17-m1-emulator.md |
 
 
 ## Open plan-consistency issues (v1.1, unresolved at commit)
