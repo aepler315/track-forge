@@ -69,10 +69,41 @@ object VariantMatching {
         extractStemName(fileNameWithoutExtension)
             ?: fileNameWithoutExtension.trim().ifEmpty { fileNameWithoutExtension }
 
-    private fun stripExtension(fileName: String): String {
-        val dot = fileName.lastIndexOf('.')
-        return if (dot > 0) fileName.substring(0, dot) else fileName
+    /**
+     * §6 [R6-05]: the scanner's audio-extension list in §8.2 format order. The order is the
+     * duplicate-main tie-break order (R6-06, §5 R5-55). BN-437.
+     */
+    val AUDIO_EXTENSIONS: List<String> = listOf(
+        "flac", "m4a", "mp4", "wav", "aif", "aiff", "aifc", "mp3",
+        "aac", "ogg", "oga", "opus", "wv", "ape", "dsf", "dff",
+    )
+
+    /**
+     * Extensions the M1 scanner (`FolderScanner.AUDIO_EXTENSIONS`) also accepts that §8.2 does not
+     * list. They are stripped too, so a `.wave` main and its `(Instrumental).wave` still match, but
+     * they have no place in the format order (BN-437).
+     */
+    val EXTENSION_ALIASES: List<String> = listOf("alac", "wave")
+
+    /** §8.2 format-order rank of [fileName]'s extension; aliases and unknown extensions rank last. */
+    fun formatOrder(fileName: String): Int {
+        val index = AUDIO_EXTENSIONS.indexOf(extensionOf(fileName))
+        return if (index >= 0) index else AUDIO_EXTENSIONS.size
     }
+
+    /**
+     * [R6-05]: strips the final extension only when it is a §8.2 audio extension (or an alias),
+     * case-insensitively. `Live 5.15.flac` → `Live 5.15`; `Live 5.15` and `cover.jpg` are kept.
+     */
+    fun stripExtension(fileName: String): String {
+        val dot = fileName.lastIndexOf('.')
+        if (dot <= 0) return fileName
+        val ext = fileName.substring(dot + 1).lowercase()
+        return if (ext in AUDIO_EXTENSIONS || ext in EXTENSION_ALIASES) fileName.substring(0, dot) else fileName
+    }
+
+    private fun extensionOf(fileName: String): String =
+        fileName.substringAfterLast('.', missingDelimiterValue = "").lowercase()
 
     private fun stripOneTrailingSuffix(segment: String, suffixes: List<String>): String {
         for (suffix in suffixes) {

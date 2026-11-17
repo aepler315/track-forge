@@ -52,18 +52,27 @@ data class TagCandidate(
     val artUrl: String? = null,
     val source: String = "musicbrainz",
 ) {
-    fun toFields(currentArt: String? = null): TagFields = TagFields(
-        title = title,
-        artist = artist,
-        album = album,
-        albumArtist = albumArtist ?: artist,
-        trackNo = trackNo,
-        trackTotal = trackTotal,
-        discNo = discNo,
-        year = year,
-        genre = genre,
-        composer = composer,
-        comment = comment,
-        artSource = artUrl?.let { ArtSource.user(it) } ?: currentArt,
+    /** M1 form: applies the candidate over empty fields, keeping only [currentArt]. Prefer [toFields] with the current fields. */
+    fun toFields(currentArt: String? = null): TagFields = toFields(TagFields(artSource = currentArt))
+
+    /**
+     * §15 [R15-29] lossless apply: every field the candidate leaves null keeps its [current] value.
+     * Album artist: the candidate's album artist, else the current album artist, else the
+     * candidate's artist (only when nothing was there). Art: the candidate's art URL as a
+     * user-assigned source, else the current art. BN-439.
+     */
+    fun toFields(current: TagFields): TagFields = TagFields(
+        title = title ?: current.title,
+        artist = artist ?: current.artist,
+        album = album ?: current.album,
+        albumArtist = albumArtist ?: current.albumArtist ?: artist,
+        trackNo = trackNo ?: current.trackNo,
+        trackTotal = trackTotal ?: current.trackTotal,
+        discNo = discNo ?: current.discNo,
+        year = year ?: current.year,
+        genre = genre ?: current.genre,
+        composer = composer ?: current.composer,
+        comment = comment ?: current.comment,
+        artSource = artUrl?.let { ArtSource.user(it) } ?: current.artSource,
     )
 }

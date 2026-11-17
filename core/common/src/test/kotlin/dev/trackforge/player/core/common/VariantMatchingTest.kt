@@ -140,4 +140,32 @@ class VariantMatchingTest {
         assertThat(VariantMatching.resolveStemRawName("piano")).isEqualTo("piano")
         assertThat(VariantMatching.resolveStemRawName("04 Bat Country (Bass)")).isEqualTo("Bass")
     }
+
+    @Test
+    fun `R6-05 only audio extensions in section 8_2 order are stripped`() {
+        assertThat(VariantMatching.AUDIO_EXTENSIONS).containsExactly(
+            "flac", "m4a", "mp4", "wav", "aif", "aiff", "aifc", "mp3",
+            "aac", "ogg", "oga", "opus", "wv", "ape", "dsf", "dff",
+        ).inOrder()
+        assertThat(VariantMatching.stripExtension("Live 5.15.flac")).isEqualTo("Live 5.15")
+        assertThat(VariantMatching.stripExtension("Live 5.15")).isEqualTo("Live 5.15")
+        assertThat(VariantMatching.stripExtension("Song.AIFC")).isEqualTo("Song")
+        assertThat(VariantMatching.stripExtension("Song.mp4")).isEqualTo("Song")
+        assertThat(VariantMatching.stripExtension("cover.jpg")).isEqualTo("cover.jpg")
+        assertThat(VariantMatching.stripExtension(".flac")).isEqualTo(".flac")
+        // M1 scanner aliases (BN-437) are stripped but have no format-order place.
+        assertThat(VariantMatching.stripExtension("Song.wave")).isEqualTo("Song")
+        assertThat(VariantMatching.formatOrder("a.flac")).isLessThan(VariantMatching.formatOrder("a.mp3"))
+        assertThat(VariantMatching.formatOrder("a.dff")).isEqualTo(15)
+        assertThat(VariantMatching.formatOrder("a.alac")).isEqualTo(16)
+    }
+
+    @Test
+    fun `R6-05 a file title with a period keeps it in the normKey`() {
+        assertThat(VariantMatching.normalizeRelPath("Artist/Live 5.15.flac")).isEqualTo("artist/live 5.15")
+        val inst = VariantMatching.normalizeRelPath("Artist/Live 5.15 (Instrumental).opus", VariantMatching.DEFAULT_INSTRUMENTAL_SUFFIXES)
+        assertThat(inst).isEqualTo("artist/live 5.15")
+        // A directory segment is never extension-stripped, even when it looks like one.
+        assertThat(VariantMatching.normalizeRelPath("Album.flac/Song.flac")).isEqualTo("album.flac/song")
+    }
 }

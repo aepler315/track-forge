@@ -3,6 +3,7 @@ package dev.trackforge.player.core.settings
 import com.google.common.truth.Truth.assertThat
 import org.junit.jupiter.api.Test
 
+/** §7 [R7-17]: settings search reuses SearchText.fold and the §7 tier rules (BN-441). */
 class SettingsSearchTest {
 
     @Test
@@ -24,7 +25,7 @@ class SettingsSearchTest {
         // "Gaplss" is distance 1 from "Gapless" and length ≥5 (and not a prefix of it).
         val hits = SettingsSearch.search("Gaplss")
         assertThat(hits.map { it.definition.title }).contains("Gapless")
-        assertThat(hits.first { it.definition.title == "Gapless" }.rank).isEqualTo(4)
+        assertThat(hits.first { it.definition.title == "Gapless" }.rank).isEqualTo(SettingsSearch.RANK_FUZZY)
     }
 
     @Test
@@ -39,7 +40,7 @@ class SettingsSearchTest {
     fun `multi-token query matches title words in any order`() {
         val hits = SettingsSearch.search("ceiling limiter")
         val hit = hits.first { it.definition.key == "audio.limiterCeilingDb" }
-        assertThat(hit.rank).isEqualTo(2)
+        assertThat(hit.rank).isEqualTo(SettingsSearch.RANK_TITLE_WORDS)
         assertThat(hits.first().definition.key).isEqualTo("audio.limiterCeilingDb")
     }
 
@@ -71,5 +72,20 @@ class SettingsSearchTest {
     fun `removed and internal keys never appear`() {
         assertThat(SettingsSearch.search("genius")).isEmpty()
         assertThat(SettingsSearch.search("activeStemProfileId")).isEmpty()
+    }
+
+    @Test
+    fun `contiguous title words rank as tier 3, last token as a prefix`() {
+        val hits = SettingsSearch.search("natural en")
+        val hit = hits.first { it.definition.key == "playback.crossfadeNaturalSec" }
+        assertThat(hit.rank).isEqualTo(SettingsSearch.RANK_TITLE_RUN)
+    }
+
+    @Test
+    fun `punctuation in the title folds to a word boundary`() {
+        // "Crossfade: natural end" folds to "crossfade natural end" (R7-03), so the colon is no obstacle.
+        val hits = SettingsSearch.search("crossfade natural end")
+        assertThat(hits.first().definition.key).isEqualTo("playback.crossfadeNaturalSec")
+        assertThat(hits.first().rank).isEqualTo(SettingsSearch.RANK_EXACT)
     }
 }

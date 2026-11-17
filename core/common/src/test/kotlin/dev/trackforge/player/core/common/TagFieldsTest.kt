@@ -38,4 +38,42 @@ class TagFieldsTest {
         val fields = TagCandidate(title = "S", artUrl = "https://cover/1.jpg").toFields()
         assertThat(fields.artSource).isEqualTo(ArtSource.user("https://cover/1.jpg"))
     }
+
+    /** §15 [R15-29]: applying a candidate keeps every value the candidate does not carry (BN-439). */
+    @Test
+    fun `candidate apply keeps current values where the candidate field is null`() {
+        val current = TagFields(
+            title = "Old Title",
+            artist = "Old Artist",
+            album = "Old Album",
+            albumArtist = "Various Artists",
+            trackNo = 3,
+            trackTotal = 12,
+            discNo = 2,
+            year = 1999,
+            genre = "Rock",
+            composer = "Someone",
+            comment = "keep me",
+            artSource = "doc://cover.jpg",
+        )
+        val candidate = TagCandidate(title = "New Title", artist = "New Artist", year = 2001)
+        val applied = candidate.toFields(current)
+        assertThat(applied).isEqualTo(
+            current.copy(title = "New Title", artist = "New Artist", year = 2001),
+        )
+    }
+
+    @Test
+    fun `candidate apply - album artist falls back to the candidate artist only when nothing was there`() {
+        val candidate = TagCandidate(artist = "Band")
+        assertThat(candidate.toFields(TagFields(albumArtist = "Various Artists")).albumArtist).isEqualTo("Various Artists")
+        assertThat(candidate.toFields(TagFields()).albumArtist).isEqualTo("Band")
+        assertThat(TagCandidate(artist = "Band", albumArtist = "Band AA").toFields(TagFields(albumArtist = "Old")).albumArtist).isEqualTo("Band AA")
+    }
+
+    @Test
+    fun `an empty candidate changes nothing`() {
+        val current = TagFields(title = "T", artist = "A", trackNo = 1, artSource = ArtSource.user("doc://u.jpg"))
+        assertThat(TagCandidate().toFields(current)).isEqualTo(current)
+    }
 }

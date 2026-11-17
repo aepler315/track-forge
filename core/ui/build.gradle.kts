@@ -16,6 +16,8 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    // M2-A3: JUnit 5 for SelectionStateTest; without this, Jupiter tests silently run as 0 tests.
+    testOptions { unitTests.all { it.useJUnitPlatform() } }
 }
 
 dependencies {
@@ -31,4 +33,9 @@ dependencies {
     ksp(libs.hilt.compiler)
     implementation(libs.timber)
     debugImplementation(libs.compose.ui.tooling)
+
+    // M2-A3 (SelectionStateTest)
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
+    testImplementation(libs.truth)
 }

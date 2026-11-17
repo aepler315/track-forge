@@ -35,6 +35,7 @@ include(":core:model")
 include(":core:database")
 include(":core:data")
 include(":core:settings")
+include(":core:ui") // M2-A3: shared SelectionMode / AddToPlaylistSheet (R18.2-06)
 
 include(":engine:audio")
 
