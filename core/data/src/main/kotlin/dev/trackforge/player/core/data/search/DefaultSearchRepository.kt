@@ -1,5 +1,6 @@
 package dev.trackforge.player.core.data.search
 
+import dev.trackforge.player.core.common.SearchText
 import dev.trackforge.player.core.common.damerauLevenshtein
 import dev.trackforge.player.core.data.excludedFolderIds
 import dev.trackforge.player.core.database.dao.FolderDao
@@ -7,7 +8,6 @@ import dev.trackforge.player.core.database.dao.SearchDao
 import dev.trackforge.player.core.database.dao.SongDao
 import dev.trackforge.player.core.model.FolderFlag
 import dev.trackforge.player.core.model.Song
-import java.text.Normalizer
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -125,11 +125,8 @@ class DefaultSearchRepository @Inject constructor(
         return pattern.containsMatchIn(haystack)
     }
 
-    /** Casefold + strip diacritics — mirrors the index tokenizer so ranking agrees with retrieval. */
-    private fun fold(s: String): String {
-        val decomposed = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
-        return decomposed.filterNot { Character.getType(it) == Character.NON_SPACING_MARK.toInt() }
-    }
+    /** Shared casefold + diacritic strip (BN-001: one NFKD fold for library and settings search). */
+    private fun fold(s: String): String = SearchText.fold(s)
 
     private companion object {
         const val FUZZY_FALLBACK_THRESHOLD = 10

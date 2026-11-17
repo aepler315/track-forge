@@ -1,5 +1,6 @@
 package dev.trackforge.player.core.data.search
 
+import dev.trackforge.player.core.common.SearchText
 import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.browse.AlbumRow
 import dev.trackforge.player.core.data.browse.ArtistRow
@@ -8,8 +9,6 @@ import dev.trackforge.player.core.data.excludedFolderIds
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.FolderFlag
 import dev.trackforge.player.core.model.Song
-import java.text.Normalizer
-import java.util.Locale
 
 data class LibrarySearchGroups(
     val artists: List<ArtistRow> = emptyList(),
@@ -34,6 +33,5 @@ object LibraryGroupSearch {
         )
     }
 
-    private fun fold(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT).trim()
+    private fun fold(value: String): String = SearchText.fold(value).trim()
 }

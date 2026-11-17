@@ -295,9 +295,14 @@ private fun SectionScreen(
             if (index < 0) return@LaunchedEffect
             listState.animateScrollToItem(index + headerCount)
             flashKey = key
+            // Consuming the key restarts this effect; the reset lives in its own effect below.
             onHighlightShown()
-            delay(HIGHLIGHT_MS)
-            flashKey = null
+        }
+        LaunchedEffect(flashKey) {
+            if (flashKey != null) {
+                delay(HIGHLIGHT_MS)
+                flashKey = null
+            }
         }
         var pendingConfirm by remember { mutableStateOf<SettingDefinition?>(null) }
         val guardedAction: (String) -> Unit = { key ->
