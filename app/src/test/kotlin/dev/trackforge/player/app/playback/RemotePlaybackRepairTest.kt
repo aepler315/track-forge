@@ -67,6 +67,29 @@ class RemotePlaybackRepairTest {
         } finally { player.release();scope.cancel() }
     }
 
+    /** BN-105: rewind / fast-forward from a headset land as positioned seeks of the default increments. */
+    @Test fun remoteSeekBackAndForwardSeekByTheDefaultIncrements() {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        val current=QueueEntry(QueueItem(10,1,0,QueueItemSource.APPEND),song(1,1).copy(durationMs=60_000))
+        val sessions=MutableStateFlow(PlaybackSession(currentEntry=current,queue=listOf(current),isPlaying=false,positionMs=20_000))
+        val settings=mockk<SettingsRepository> { every { observeValue(any()) } returns flowOf("true") }
+        val controller=mockk<PlaybackController>(relaxed=true) { every { session } returns sessions;every { engineError } returns MutableStateFlow(null) }
+        val library=mockk<LibraryRepository> { every { observeAllFolders() } returns flowOf(listOf(Folder(id=1,rootId=1,relPath="Public"))) }
+        val privacy=mockk<PrivacyController> { every { state } returns MutableStateFlow(PrivacyState(revealed=true)) }
+        val player=TrackForgePlayer(controller,scope,settings,privacy,library,PlaybackPresentation(controller,library,privacy,scope))
+        try {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            player.seekBack()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            verify { controller.seekTo(20_000L - player.seekBackIncrement) }
+            player.seekForward()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            verify { controller.seekTo(20_000L + player.seekForwardIncrement) }
+            verify(exactly=0) { controller.skipToNext() }
+            verify(exactly=0) { controller.skipToPrevious() }
+        } finally { player.release();scope.cancel() }
+    }
+
     @Test fun voiceAndBrowseResolveOnlyPublicPlayableIdentities() {
         val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
         val folders=MutableStateFlow(listOf(Folder(id=1,rootId=1,relPath="Public"),Folder(id=2,rootId=1,relPath="Private",flags=FolderFlag.PRIVATE.bit)))
