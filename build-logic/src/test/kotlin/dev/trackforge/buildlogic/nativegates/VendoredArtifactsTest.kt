@@ -57,8 +57,12 @@ class VendoredArtifactsTest {
 
     @Test
     fun `no x86 prebuilts are vendored`() {
+        // Binaries only: a stale, gitignored include/ or LICENSE_REPORT.txt left by an old local
+        // x86 build is not vendored and must not fail a developer checkout.
         for (lib in listOf("ffmpeg", "soxr", "taglib")) {
-            assertThat(File(thirdParty, "$lib/prebuilts/x86").exists()).isFalse()
+            val x86 = File(thirdParty, "$lib/prebuilts/x86")
+            val libs = x86.walkTopDown().filter { it.isFile && (it.name.endsWith(".so") || it.name.endsWith(".a")) }.toList()
+            assertThat(libs).isEmpty()
         }
     }
 
