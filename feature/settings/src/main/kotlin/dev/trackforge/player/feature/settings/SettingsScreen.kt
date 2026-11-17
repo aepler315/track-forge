@@ -1,5 +1,8 @@
 package dev.trackforge.player.feature.settings
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,13 +11,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -33,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -57,20 +65,28 @@ import dev.trackforge.player.feature.folders.FolderRulesScreen
 import dev.trackforge.player.feature.folders.MusicRootsScreen
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlin.math.roundToInt
 
 /**
- * Settings root (§19): search bar over the full registry, then the fifteen section entries.
- * Section screens and search hits share the same typed control renderer driven by
- * [SettingDefinition.type].
+ * Settings root (§19): search bar over the full registry, then the sixteen §19 entries in plan
+ * order (Library … Advanced, About & licenses). A search hit jumps to its section, scrolls to
+ * the row and flashes it. Section screens share one typed control renderer driven by
+ * [SettingDefinition.type]; non-available keys render disabled with their milestone (R19-03).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
+fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel(), onBack: () -> Unit = {}) {
     val uiState by viewModel.uiState.collectAsState()
     val openSection = uiState.openSection
     val openEditorKey = uiState.openEditorKey
+    BackHandler(enabled = openEditorKey != null || openSection != null) {
+        when {
+            openEditorKey != null -> viewModel.closeEditor()
+            else -> viewModel.closeSection()
+        }
+    }
 
     when (openEditorKey) {
         "audio.outputProfiles" -> {
@@ -144,6 +160,8 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
         SectionScreen(
             section = openSection,
             rows = uiState.sectionRows,
+            highlightKey = uiState.highlightKey,
+            onHighlightShown = viewModel::clearHighlight,
             actionMessage = uiState.actionMessage,
             onBack = viewModel::closeSection,
             onSetValue = viewModel::setValue,
@@ -158,7 +176,13 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Settings") }) },
+        topBar = {
+            TopAppBar(title = { Text("Settings") }, navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+            })
+        },
     ) { padding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
             item {
@@ -190,14 +214,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
                     }
                 } else {
                     items(uiState.searchHits, key = { it.definition.key }) { row ->
-                        SettingControl(
-                            definition = row.definition,
-                            value = row.value,
-                            showSectionLabel = true,
-                            onSetValue = viewModel::setValue,
-                            onAction = viewModel::onAction,
-                            onOpenEditor = viewModel::openEditor,
-                        )
+                        SearchHitRow(definition = row.definition, onClick = { viewModel.openSearchHit(row.definition) })
                     }
                 }
             } else {
@@ -215,11 +232,38 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel()) {
     }
 }
 
+/** A search result: jumps to the setting in its section (§19 root "jumps to the highlighted setting"). */
+@Composable
+private fun SearchHitRow(definition: SettingDefinition, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(definition.title) },
+        supportingContent = {
+            Text(
+                buildString {
+                    append(definition.section.title)
+                    definition.summary?.takeIf { definition.type != SettingControlType.INFO }?.let {
+                        append(" · ")
+                        append(it)
+                    }
+                    definition.availability.label?.let {
+                        append(" · ")
+                        append(it)
+                    }
+                },
+            )
+        },
+        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SectionScreen(
     section: SettingsSection,
     rows: List<SettingRowState>,
+    highlightKey: String?,
+    onHighlightShown: () -> Unit,
     actionMessage: String?,
     onBack: () -> Unit,
     onSetValue: (String, String) -> Unit,
@@ -242,7 +286,44 @@ private fun SectionScreen(
             )
         },
     ) { padding ->
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
+        val listState = rememberLazyListState()
+        var flashKey by remember { mutableStateOf<String?>(null) }
+        val headerCount = (if (privacy != null) 1 else 0) + (if (actionMessage != null) 1 else 0)
+        LaunchedEffect(highlightKey, rows.size) {
+            val key = highlightKey ?: return@LaunchedEffect
+            val index = rows.indexOfFirst { it.definition.key == key }
+            if (index < 0) return@LaunchedEffect
+            listState.animateScrollToItem(index + headerCount)
+            flashKey = key
+            // Consuming the key restarts this effect; the reset lives in its own effect below.
+            onHighlightShown()
+        }
+        LaunchedEffect(flashKey) {
+            if (flashKey != null) {
+                delay(HIGHLIGHT_MS)
+                flashKey = null
+            }
+        }
+        var pendingConfirm by remember { mutableStateOf<SettingDefinition?>(null) }
+        val guardedAction: (String) -> Unit = { key ->
+            val def = rows.firstOrNull { it.definition.key == key }?.definition
+            if (def != null && key in CONFIRM_ACTIONS) pendingConfirm = def else onAction(key)
+        }
+        pendingConfirm?.let { def ->
+            AlertDialog(
+                onDismissRequest = { pendingConfirm = null },
+                title = { Text(def.title) },
+                text = { Text(CONFIRM_ACTIONS.getValue(def.key)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingConfirm = null
+                        onAction(def.key)
+                    }) { Text("Continue") }
+                },
+                dismissButton = { TextButton(onClick = { pendingConfirm = null }) { Text("Cancel") } },
+            )
+        }
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(padding)) {
             if (privacy != null) {
                 item {
                     val context = LocalContext.current
@@ -291,15 +372,25 @@ private fun SectionScreen(
                     )
                 }
             }
-            items(rows, key = { it.definition.key }) { row ->
-                SettingControl(
-                    definition = row.definition,
-                    value = row.value,
-                    showSectionLabel = false,
-                    onSetValue = onSetValue,
-                    onAction = onAction,
-                    onOpenEditor = onOpenEditor,
+            itemsIndexed(rows, key = { _, row -> row.definition.key }) { _, row ->
+                val highlight by animateColorAsState(
+                    targetValue = if (row.definition.key == flashKey) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        Color.Transparent
+                    },
+                    label = "settingHighlight",
                 )
+                Column(modifier = Modifier.background(highlight)) {
+                    SettingControl(
+                        definition = row.definition,
+                        value = row.value,
+                        showSectionLabel = false,
+                        onSetValue = onSetValue,
+                        onAction = guardedAction,
+                        onOpenEditor = onOpenEditor,
+                    )
+                }
             }
         }
     }
@@ -316,11 +407,15 @@ private fun SettingControl(
 ) {
     val enabled = definition.enabled
     val supporting = buildString {
-        if (showSectionLabel) {
-            append(definition.section.title)
-            if (definition.summary != null) append(" · ")
+        if (showSectionLabel) append(definition.section.title)
+        definition.summary?.let {
+            if (isNotEmpty()) append(" · ")
+            append(it)
         }
-        definition.summary?.let { append(it) }
+        definition.availability.label?.let {
+            if (isNotEmpty()) append(" · ")
+            append(it)
+        }
     }.ifBlank { null }
 
     when (definition.type) {
@@ -346,13 +441,15 @@ private fun SettingControl(
                 }
                 if (definition.intRange != null) {
                     val range = definition.intRange!!
-                    val current = (value.toIntOrNull() ?: range.first).coerceIn(range)
+                    val current = (value.toIntOrNull() ?: definition.defaultValue.toIntOrNull() ?: range.first)
+                        .coerceIn(range)
                     Text("$current", style = MaterialTheme.typography.labelMedium)
+                    val step = definition.intStep.coerceAtLeast(1)
                     Slider(
                         value = current.toFloat(),
                         onValueChange = { if (enabled) onSetValue(definition.key, it.roundToInt().toString()) },
                         valueRange = range.first.toFloat()..range.last.toFloat(),
-                        steps = (range.last - range.first - 1).coerceAtLeast(0),
+                        steps = ((range.last - range.first) / step - 1).coerceAtLeast(0),
                         enabled = enabled,
                     )
                 } else if (definition.floatRange != null) {
@@ -431,12 +528,21 @@ private fun SettingControl(
         }
 
         SettingControlType.ACTION -> {
+            val available = enabled && definition.key in AVAILABLE_ACTIONS
             ListItem(
                 headlineContent = { Text(definition.title) },
-                supportingContent = supporting?.let { { Text(it) } },
+                supportingContent = {
+                    Text(
+                        when {
+                            available -> supporting.orEmpty()
+                            !enabled -> supporting.orEmpty()
+                            else -> "Not available in this version"
+                        },
+                    )
+                },
                 trailingContent = {
-                    TextButton(onClick = { if (enabled) onAction(definition.key) }, enabled = enabled) {
-                        Text("Run")
+                    TextButton(onClick = { onAction(definition.key) }, enabled = available) {
+                        Text(ACTION_LABELS[definition.key] ?: "Run")
                     }
                 },
             )
@@ -450,13 +556,11 @@ private fun SettingControl(
                     Text(
                         buildString {
                             supporting?.let { append(it); append(" · ") }
-                            append(
-                                when {
-                                    !enabled -> "Disabled"
-                                    wired -> "Tap to edit"
-                                    else -> "Editor not wired yet"
-                                },
-                            )
+                            when {
+                                !enabled -> Unit // availability label already in [supporting]
+                                wired -> append("Tap to edit")
+                                else -> append("Not available in this version")
+                            }
                         },
                     )
                 },
@@ -480,8 +584,7 @@ private fun SettingControl(
                 supportingContent = {
                     Text(
                         buildString {
-                            supporting?.let { append(it); append(" · ") }
-                            append(if (enabled) "Folder picker not wired yet" else "Disabled")
+                            append(supporting ?: "Not available in this version")
                         },
                     )
                 },
@@ -489,9 +592,11 @@ private fun SettingControl(
         }
 
         SettingControlType.INFO -> {
+            val context = LocalContext.current
+            val text = if (definition.key == APP_VERSION_KEY) appVersion(context) else supporting.orEmpty()
             ListItem(
                 headlineContent = { Text(definition.title) },
-                supportingContent = { Text(definition.summary.orEmpty()) },
+                supportingContent = { Text(text) },
             )
         }
     }
@@ -612,7 +717,38 @@ private fun decodeJsonStringList(raw: String): List<String> {
 private fun encodeJsonStringList(items: List<String>): String =
     Json.encodeToString(ListSerializer(String.serializer()), items)
 
-/** Registry keys that have a dedicated Compose editor screen. */
+/** Action keys with a handler in [SettingsViewModel.onAction]. */
+internal val AVAILABLE_ACTIONS = setOf(
+    "library.fullRescan", "library.stemSilenceScan", "advanced.clearWaveformCache",
+)
+
+private val ACTION_LABELS = mapOf(
+    "library.fullRescan" to "Rescan",
+    "library.quickRescan" to "Rescan",
+    "library.stemSilenceScan" to "Scan stems",
+    "advanced.clearWaveformCache" to "Clear cache",
+)
+
+/** Actions that need an explicit confirmation first (§19.1 stem silence audit). */
+private val CONFIRM_ACTIONS = mapOf(
+    "library.stemSilenceScan" to
+        "Measures silence in every stem file and writes .trackforge/stem-silence.json and .md " +
+        "into each Stems root. Audio files are never modified.",
+)
+
+private const val HIGHLIGHT_MS = 1_500L
+
+private const val APP_VERSION_KEY = "about.appVersion"
+
+private fun appVersion(context: android.content.Context): String = runCatching {
+    val info = context.packageManager.getPackageInfo(context.packageName, 0)
+    val code = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else {
+        @Suppress("DEPRECATION")
+        info.versionCode.toLong()
+    }
+    "${info.versionName} ($code)"
+}.getOrDefault("Unknown")
+
 private val WIRED_EDITORS = setOf(
     "audio.outputProfiles",
     "eq.presets",

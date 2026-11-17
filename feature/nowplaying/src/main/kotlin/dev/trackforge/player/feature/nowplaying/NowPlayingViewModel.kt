@@ -17,6 +17,7 @@ import dev.trackforge.player.core.common.SpeedTrainer
 import dev.trackforge.player.core.common.TechReadout
 import dev.trackforge.player.core.data.playback.PlaybackContext
 import dev.trackforge.player.core.data.playback.PlaybackController
+import dev.trackforge.player.core.data.playback.PlaybackPresentation
 import dev.trackforge.player.core.data.playback.PlaybackSession
 import dev.trackforge.player.core.data.playback.SleepTimerController
 import dev.trackforge.player.core.data.playback.SpeedTrainerSnapshot
@@ -35,6 +36,7 @@ import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.StemSet
 import dev.trackforge.player.core.model.VariantMode
 import dev.trackforge.player.core.model.VariantType
+import dev.trackforge.player.core.settings.LyricsFontSize
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -57,6 +59,7 @@ import javax.inject.Inject
 
 data class NowPlayingUiState(
     val currentSong: Song? = null,
+    val playbackError: String? = null,
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -102,6 +105,7 @@ data class NowPlayingUiState(
 @HiltViewModel
 class NowPlayingViewModel @Inject constructor(
     private val playbackController: PlaybackController,
+    private val presentation: PlaybackPresentation,
     private val libraryRepository: LibraryRepository,
     private val practiceRepository: PracticeRepository,
     private val waveformRepository: WaveformRepository,
@@ -116,14 +120,14 @@ class NowPlayingViewModel @Inject constructor(
     private val pendingFlow = combine(pendingLoopA, pendingLoopB) { a, b -> a to b }
 
     init {
-        playbackController.session
+        presentation.phone
             .map { it.currentSong?.id }
             .distinctUntilChanged()
             .onEach { id ->
                 pendingLoopA.value = null
                 pendingLoopB.value = null
                 if (id != null) {
-                    val song = playbackController.session.value.currentSong
+                    val song = presentation.phone.value.currentSong
                     if (song != null && song.id == id) {
                         viewModelScope.launch { lyricsRepository.resolve(song) }
                     }
@@ -132,7 +136,7 @@ class NowPlayingViewModel @Inject constructor(
             .launchIn(viewModelScope)
     }
 
-    val uiState: StateFlow<NowPlayingUiState> = playbackController.session
+    val uiState: StateFlow<NowPlayingUiState> = presentation.phone
         .flatMapLatest { session ->
             val song = session.currentSong
             if (song == null) {
@@ -145,8 +149,8 @@ class NowPlayingViewModel @Inject constructor(
                     stemRegistry = emptyList(),
                     currentMix = emptyMap(),
                     masterDb = 0f,
-                    stemProfiles = playbackController.stemMix.value.profiles,
-                    activeProfileId = playbackController.stemMix.value.activeProfileId,
+                    stemProfiles = emptyList(),
+                    activeProfileId = null,
                     stemsAltered = false,
                     loops = emptyList(),
                     markers = emptyList(),
@@ -200,12 +204,7 @@ class NowPlayingViewModel @Inject constructor(
                 ) { btn, font, hi, tap ->
                     LyricsPrefs(
                         button = btn != "false",
-                        fontSp = when (font) {
-                            "s" -> 14
-                            "l" -> 20
-                            "xl" -> 24
-                            else -> 16
-                        },
+                        fontSp = LyricsFontSize.parseSp(font),
                         highlight = hi != "false",
                         tapToSeek = tap != "false",
                     )
@@ -295,11 +294,11 @@ class NowPlayingViewModel @Inject constructor(
             }
         }
         .let { inner ->
-            combine(inner, privacy.state) { ui, priv ->
-                ui.copy(incognito = priv.manualIncognito)
+            combine(inner, privacy.state, playbackController.engineError) { ui, priv, error ->
+                ui.copy(incognito = priv.manualIncognito, playbackError = error?.let { "Playback failed. Select a track to retry." })
             }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), NowPlayingUiState())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, NowPlayingUiState())
 
     fun setIncognito(on: Boolean) = privacy.setManualIncognito(on)
 

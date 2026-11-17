@@ -6,11 +6,44 @@ package dev.trackforge.player.core.settings
  */
 object SettingsRegistry {
 
-    val all: List<SettingDefinition> = buildRegistry()
+    val all: List<SettingDefinition> = buildRegistry().map { def ->
+        SettingsAvailability.overrides[def.key]?.let { def.copy(availability = it) } ?: def
+    }
+
+    /**
+     * §19 "internal" keys: registry-declared state with no UI, excluded from settings search,
+     * included in JSON export. Values are opaque strings owned by their store.
+     */
+    val internal: List<String> = listOf(
+        SettingsKeys.ACTIVE_STEM_PROFILE_ID,
+        "reverb.library",
+    )
 
     private val byKey: Map<String, SettingDefinition> = all.associateBy { it.key }
 
     fun get(key: String): SettingDefinition? = byKey[key]
+
+    fun isInternal(key: String): Boolean = key in internal
+
+    /**
+     * Keys deleted by an amendment (R19-06): stored values are ignored on read, rejected on
+     * write and excluded from export. `meta.geniusKey`: R19.10-02. The global Instrumentals /
+     * Stems root pickers were superseded by typed Music roots (§19.1).
+     */
+    val removed: Set<String> = setOf(
+        "meta.geniusKey",
+        "library.instrumentalsRoot",
+        "library.stemsRoot",
+    )
+
+    fun isRemoved(key: String): Boolean = key in removed
+
+    /**
+     * Removed keys whose stored value must be erased on upgrade (R19.10-02: the Genius secret).
+     * Other removed keys are only ignored (R19-06), so their values stay available to a later
+     * migration (e.g. the old root pickers into typed Music roots).
+     */
+    val purgeOnUpgrade: Set<String> = setOf("meta.geniusKey")
 
     fun require(key: String): SettingDefinition =
         byKey[key] ?: error("Unknown setting key: $key")
@@ -27,18 +60,6 @@ object SettingsRegistry {
                 summary = "Add, remove, and reorder SAF library trees",
                 keywords = listOf("roots", "folders", "saf", "library"),
             )
-            folder(
-                key = "library.instrumentalsRoot",
-                title = "Instrumentals root",
-                summary = "Global instrumentals tree",
-                keywords = listOf("instrumental", "variant"),
-            )
-            folder(
-                key = "library.stemsRoot",
-                title = "Stems root",
-                summary = "Global stems tree",
-                keywords = listOf("stems", "variant"),
-            )
             dropdown(
                 key = SettingsKeys.VARIANT_MAPPING,
                 title = "Variant mapping",
@@ -49,8 +70,19 @@ object SettingsRegistry {
                 ),
                 keywords = listOf("mapping", "instrumental", "stems"),
             )
-            action("library.quickRescan", "Quick rescan", keywords = listOf("scan", "rescan"))
-            action("library.fullRescan", "Full rescan", keywords = listOf("scan", "full", "tags"))
+            action("library.runSetup", "Run setup again", summary = "Reopens the first-run Setup flow", keywords = listOf("setup", "onboarding", "first run"))
+            action(
+                "library.quickRescan",
+                "Quick rescan",
+                summary = "Only new, changed and missing files",
+                keywords = listOf("scan", "rescan", "quick", "diff"),
+            )
+            action(
+                "library.fullRescan",
+                "Full rescan",
+                summary = "Re-reads tags of every file",
+                keywords = listOf("scan", "rescan", "full", "tags"),
+            )
             toggle("library.scanOnLaunch", "Scan on launch", default = true, keywords = listOf("startup", "scan"))
             toggle(
                 key = SettingsKeys.WATCH_FOR_CHANGES,
@@ -97,11 +129,19 @@ object SettingsRegistry {
                 default = true,
                 keywords = listOf("cue", "source"),
             )
+            dropdown(
+                key = "library.cueSourcePrecedence",
+                title = "Cue source precedence",
+                default = "sidecar",
+                options = listOf(opt("sidecar", "Sidecar"), opt("embedded", "Embedded")),
+                summary = "The other source is used when the preferred one is absent",
+                keywords = listOf("cue", "embedded", "sidecar"),
+            )
             editor("library.folderRules", "Folder Rules", summary = "Per-folder flags and recursion", keywords = listOf("flags", "private", "shuffle", "search", "stats"))
             editor("library.tagMask", "Tag mask (per folder)", summary = "Enable/disable tag fields with derivation fallback", keywords = listOf("tags", "mask", "filename"))
             dropdown(
                 key = "library.compilationDisplay",
-                title = "Compilation display",
+                title = "Default compilation display",
                 default = "auto",
                 options = listOf(
                     opt("auto", "Auto"),
@@ -130,7 +170,7 @@ object SettingsRegistry {
             action(
                 key = "library.stemSilenceScan",
                 title = "Scan stems for reclaimable silence",
-                summary = "Writes .trackforge/stem-silence.json (+ .md) under each Stems root",
+                summary = "Writes .trackforge/stem-silence.json (+ .md) under each Stems root; never trims audio",
                 keywords = listOf("stem", "silence", "scan", "space", "audit"),
             )
         }
@@ -173,6 +213,12 @@ object SettingsRegistry {
                 summary = "Strip leading track numbers when matching variants",
                 keywords = listOf("lenient", "track", "number", "matching"),
             )
+            info(
+                key = "variants.suffixRuleInfo",
+                title = "Suffix matching rule",
+                summary = "Suffixes are matched per path segment (folder or file name), case-insensitively",
+                keywords = listOf("suffix", "segment", "matching"),
+            )
             editor("variants.stemRegistry", "Stem Registry", summary = "Names, icons, colors, aliases", keywords = listOf("registry", "vocals", "drums", "bass"))
             dropdown(
                 key = "variants.unknownStemAppearance",
@@ -203,6 +249,12 @@ object SettingsRegistry {
                 keywords = listOf("solo", "mixer"),
             )
             editor("variants.stemProfiles", "Stem profiles", summary = "Global profiles such as Drumless", keywords = listOf("profile", "drumless", "mute"))
+            info(
+                key = "variants.absentStemInfo",
+                title = "Absent stems",
+                summary = "A profile entry for a stem the song does not have is ignored",
+                keywords = listOf("profile", "absent", "missing", "stem"),
+            )
             slider(
                 key = "variants.switchCrossfadeMs",
                 title = "Variant-switch crossfade",
@@ -286,8 +338,14 @@ object SettingsRegistry {
             editor(
                 "audio.outputProfiles",
                 "Output profiles",
-                summary = "Per-device RG offset, limiter, balance/width/mono, sample-rate override…",
+                summary = "Per-device EQ/reverb binding, RG offset, limiter, balance/width/mono, sample-rate override",
                 keywords = listOf("output", "profile", "bluetooth", "usb", "route"),
+            )
+            info(
+                key = "audio.volumeInfo",
+                title = "Volume",
+                summary = "No in-app volume: hardware keys, the system panel and Bluetooth drive the media volume. Per-device volume lives in Per-device rules",
+                keywords = listOf("volume", "loudness", "stream"),
             )
             dropdown(
                 key = "audio.aaudioPerfMode",
@@ -310,6 +368,12 @@ object SettingsRegistry {
                     opt("192000", "192 kHz"),
                 ),
                 keywords = listOf("sample rate", "hz"),
+            )
+            info(
+                key = "audio.engineRateCapInfo",
+                title = "Engine rate cap",
+                summary = "192 kHz; higher sources are resampled to the highest supported rate at or below the cap",
+                keywords = listOf("sample rate", "cap", "192"),
             )
             dropdown(
                 key = "audio.bitDepth",
@@ -344,7 +408,13 @@ object SettingsRegistry {
             floatSlider("audio.noRgPreampDb", "No-RG preamp", default = 0f, range = -15f..15f, summary = "dB when no RG data", keywords = listOf("replaygain", "preamp"))
             toggle("audio.clipProtection", "Clip protection", default = true, keywords = listOf("clip", "peak"))
             toggle("audio.r128Support", "R128 tag support", default = true, keywords = listOf("r128", "ebur128"))
-            toggle("audio.limiter", "Limiter", default = true, keywords = listOf("limiter"))
+            toggle(
+                "audio.limiter",
+                "Limiter",
+                default = true,
+                summary = "An output profile set to On/Off overrides this while its route is active",
+                keywords = listOf("limiter"),
+            )
             floatSlider("audio.limiterCeilingDb", "Limiter ceiling", default = -0.5f, range = -6f..0f, floatStep = 0.1f, summary = "dBFS", keywords = listOf("limiter", "ceiling"))
             info(
                 key = "audio.processingChainInfo",
@@ -356,11 +426,11 @@ object SettingsRegistry {
 
         // --- 19.5 EQ & Reverb ---------------------------------------------------
         section(SettingsSection.EQ_REVERB) {
-            toggle("eq.enabled", "Equalizer", default = false, keywords = listOf("eq", "equalizer"))
+            toggle("eq.enabled", "Equalizer", default = false, summary = "Used by output profiles whose EQ is Follow global", keywords = listOf("eq", "equalizer"))
             editor("eq.bandEditor", "Band editor", summary = "Up to 16 parametric bands + preamp", keywords = listOf("bands", "parametric", "q"))
             toggle("eq.spectrumOverlay", "Spectrum overlay", default = false, keywords = listOf("spectrum", "fft"))
             editor("eq.presets", "EQ presets", summary = "Save/load; import/export .wseq; AutoEq import", keywords = listOf("preset", "wseq", "autoeq"))
-            toggle("reverb.enabled", "Reverb", default = false, keywords = listOf("reverb"))
+            toggle("reverb.enabled", "Reverb", default = false, summary = "Used by output profiles whose reverb is Follow global", keywords = listOf("reverb"))
             editor("reverb.params", "Reverb preset + params", summary = "Room/Studio/Hall/Plate/Cathedral; decay, damping…", keywords = listOf("reverb", "plate", "hall"))
         }
 
@@ -444,7 +514,12 @@ object SettingsRegistry {
             toggle("ui.amoled", "AMOLED true black", default = false, summary = "Applies to dark theme", keywords = listOf("amoled", "black"))
             toggle("ui.dynamicColor", "Material You dynamic color", default = true, keywords = listOf("material you", "dynamic"))
             toggle("ui.accentFromArt", "Accent from album art", default = false, keywords = listOf("accent", "art", "color"))
-            editor("ui.libraryTabs", "Library tabs", summary = "Reorder/toggle Artists, Albums, Songs, Folders, Playlists, Queue", keywords = listOf("tabs", "navigation"))
+            editor(
+                "ui.libraryTabs",
+                "Library views",
+                summary = "Reorder/hide Artists, Albums, Songs (at least one). Folders, Playlists and Search are fixed destinations; Queue is in the toolbar",
+                keywords = listOf("tabs", "views", "navigation", "artists", "albums", "songs"),
+            )
             dropdown(
                 key = "ui.density",
                 title = "Per-tab density",
@@ -527,7 +602,7 @@ object SettingsRegistry {
             editor("viz.presetBrowser", "Preset browser", summary = "Bundled + user presets per family", keywords = listOf("preset", "geometric", "particle", "psychedelic"))
             slider("viz.ambientOpacity", "Ambient opacity", default = 25, range = 0..100, summary = "Percent", keywords = listOf("opacity", "ambient"))
             toggle("viz.autoCycle", "Auto-cycle presets", default = false, keywords = listOf("cycle", "auto"))
-            slider("viz.autoCycleIntervalSec", "Auto-cycle interval", default = 60, range = 15..600, summary = "Seconds", keywords = listOf("cycle", "interval"))
+            slider("viz.autoCycleIntervalSec", "Auto-cycle interval", default = 60, range = 15..600, summary = "Seconds; used while Auto-cycle presets is on", keywords = listOf("cycle", "interval"))
             toggle("viz.beatTransitions", "Beat-reactive transitions", default = true, keywords = listOf("beat", "transition"))
             editor("viz.presetEditor", "Preset editor", summary = "Family params, palette, FFT routing", keywords = listOf("editor", "wsviz"))
             dropdown(
@@ -546,6 +621,12 @@ object SettingsRegistry {
                 keywords = listOf("battery", "saver"),
             )
             toggle("viz.thermalFallback", "Thermal auto-fallback", default = true, keywords = listOf("thermal", "heat"))
+            info(
+                key = "viz.photosensitivityInfo",
+                title = "Photosensitivity & reduced motion",
+                summary = "A notice is shown before the first Psychedelic preset; with reduced motion the visualizer uses a non-flashing preset",
+                keywords = listOf("photosensitivity", "flashing", "motion", "epilepsy"),
+            )
             action("viz.importPreset", "Import preset", keywords = listOf("import", "wsviz"))
             action("viz.exportPreset", "Export preset", keywords = listOf("export", "wsviz"))
         }
@@ -557,17 +638,35 @@ object SettingsRegistry {
             text("meta.discogsToken", "Discogs personal token", masked = true, keywords = listOf("discogs", "token"))
             toggle("meta.lrclibEnabled", "LRCLIB", default = true, summary = "Keyless synced lyrics", keywords = listOf("lrclib", "lyrics"))
             text("meta.musixmatchKey", "Musixmatch API key", masked = true, keywords = listOf("musixmatch"))
-            text("meta.geniusKey", "Genius API key", masked = true, keywords = listOf("genius"))
             toggle("meta.autoFetchLyrics", "Auto-fetch lyrics", default = false, summary = "Manual per-song button is primary", keywords = listOf("lyrics", "fetch"))
             toggle("meta.saveLrcSidecar", "Save fetched lyrics as .lrc sidecar", default = true, summary = "DB-only fallback for read-only storage", keywords = listOf("lrc", "sidecar"))
             toggle("meta.syncedHighlight", "Synced highlighting", default = true, keywords = listOf("lyrics", "sync"))
             toggle("meta.tapLineToSeek", "Tap-line-to-seek", default = true, keywords = listOf("lyrics", "seek"))
-            dropdown(
-                key = "meta.lyricsFontSize",
+            slider(
+                key = SettingsKeys.LYRICS_FONT_SIZE,
                 title = "Lyrics font size",
-                default = "m",
-                options = listOf(opt("s", "S"), opt("m", "M"), opt("l", "L"), opt("xl", "XL")),
-                keywords = listOf("lyrics", "font"),
+                default = LyricsFontSize.DEFAULT_SP,
+                range = LyricsFontSize.MIN_SP..LyricsFontSize.MAX_SP,
+                step = LyricsFontSize.STEP_SP,
+                summary = "sp",
+                keywords = listOf("lyrics", "font", "size", "text"),
+                legacyValues = LyricsFontSize.LEGACY_VALUES,
+            )
+            dropdown(
+                key = "meta.legacyTextEncoding",
+                title = "Legacy text encoding",
+                default = "auto",
+                options = listOf(
+                    opt("auto", "Auto"),
+                    opt("windows-1252", "Windows-1252"),
+                    opt("windows-1251", "Windows-1251"),
+                    opt("shift_jis", "Shift-JIS"),
+                    opt("gbk", "GBK"),
+                    opt("big5", "Big5"),
+                    opt("euc-kr", "EUC-KR"),
+                ),
+                summary = "Used only for legacy tags, .cue and .lrc files when detection is not confident",
+                keywords = listOf("encoding", "charset", "mojibake", "id3v1"),
             )
             dropdown(
                 key = "meta.tagWriteFormat",
@@ -749,10 +848,21 @@ object SettingsRegistry {
             editor(
                 key = "advanced.midi",
                 title = "MIDI (deferred)",
-                summary = "Soundfont manager, polyphony 128, synth gain — visible, disabled until post-M4",
+                summary = "Soundfont manager, polyphony 128, synth gain",
                 keywords = listOf("midi", "fluidsynth", "soundfont"),
-                enabled = false,
             )
+        }
+
+        // --- 19.16 About & licenses ---------------------------------------------
+        section(SettingsSection.ABOUT) {
+            info("about.appVersion", "App version", summary = "Build version name and code", keywords = listOf("version", "build", "about"))
+            info(
+                key = "about.ffmpegNotice",
+                title = "FFmpeg notice",
+                summary = "FFmpeg LGPLv2.1 statement and the exact configure line of this build",
+                keywords = listOf("ffmpeg", "lgpl", "license"),
+            )
+            editor("about.licenses", "Open-source licenses", summary = "Component list with full license texts", keywords = listOf("licenses", "open source", "oss"))
         }
     }
 
@@ -773,7 +883,6 @@ object SettingsRegistry {
             default: Boolean,
             summary: String? = null,
             keywords: List<String> = emptyList(),
-            enabled: Boolean = true,
         ) = add(
             SettingDefinition(
                 key = key,
@@ -783,7 +892,6 @@ object SettingsRegistry {
                 type = SettingControlType.TOGGLE,
                 defaultValue = default.toString(),
                 summary = summary,
-                enabled = enabled,
             ),
         )
 
@@ -792,8 +900,10 @@ object SettingsRegistry {
             title: String,
             default: Int,
             range: IntRange,
+            step: Int = 1,
             summary: String? = null,
             keywords: List<String> = emptyList(),
+            legacyValues: Map<String, String> = emptyMap(),
         ) = add(
             SettingDefinition(
                 key = key,
@@ -804,6 +914,8 @@ object SettingsRegistry {
                 defaultValue = default.toString(),
                 summary = summary,
                 intRange = range,
+                intStep = step,
+                legacyValues = legacyValues,
             ),
         )
 
@@ -946,7 +1058,6 @@ object SettingsRegistry {
             title: String,
             summary: String? = null,
             keywords: List<String> = emptyList(),
-            enabled: Boolean = true,
         ) = add(
             SettingDefinition(
                 key = key,
@@ -956,7 +1067,6 @@ object SettingsRegistry {
                 type = SettingControlType.EDITOR,
                 defaultValue = "",
                 summary = summary,
-                enabled = enabled,
             ),
         )
 

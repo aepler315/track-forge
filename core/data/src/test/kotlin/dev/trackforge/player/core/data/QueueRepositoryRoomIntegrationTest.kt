@@ -9,6 +9,12 @@ import dev.trackforge.player.core.model.RepeatMode
 import dev.trackforge.player.core.model.ShuffleMode
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancelAndJoin
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -23,20 +29,148 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class QueueRepositoryRoomIntegrationTest {
 
+    private val databaseName = "q.db"
     private lateinit var db: AppDatabase
     private lateinit var repository: DefaultQueueRepository
 
     @Before
     fun setUp() {
-        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
+        db = Room.databaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java, databaseName)
             .allowMainThreadQueries()
             .build()
-        repository = DefaultQueueRepository(db.queueDao(), db.playbackStateDao(), db.songDao())
+        repository = DefaultQueueRepository(db)
     }
 
     @After
     fun tearDown() {
         db.close()
+        ApplicationProvider.getApplicationContext<android.content.Context>().deleteDatabase(databaseName)
+    }
+
+    @Test
+    fun `undo restores duplicate song identity and original order without changing playback`() = runBlocking {
+        repository.replaceQueue(listOf(1, 1, 2), "list", "test")
+        val before = repository.observeQueue().first()
+        val token = repository.removeForUndo(before[1].id)!!
+        assertThat(repository.restoreRemoved(token)).isTrue()
+        assertThat(repository.observeQueue().first()).containsExactlyElementsIn(before).inOrder()
+        assertThat(repository.observePlaybackState().first().currentQueueItemId).isEqualTo(before[0].id)
+        assertThat(repository.restoreRemoved(token)).isFalse()
+    }
+
+    @Test
+    fun `undo of current entry leaves playback at its new selection`() = runBlocking {
+        repository.replaceQueue(listOf(1, 2), "list", "test")
+        val before = repository.observeQueue().first()
+        val token = repository.removeForUndo(before[0].id)!!
+        assertThat(repository.restoreRemoved(token)).isTrue()
+        assertThat(repository.observePlaybackState().first().currentQueueItemId).isEqualTo(before[1].id)
+    }
+
+    @Test
+    fun `undo cannot resurrect entries after replacement clear or append`() = runBlocking {
+        repository.replaceQueue(listOf(1, 2), "list", "test")
+        val token = repository.removeForUndo(repository.observeQueue().first().last().id)!!
+        repository.replaceQueue(listOf(3), "list", "other")
+        assertThat(repository.restoreRemoved(token)).isFalse()
+        val cleared = repository.removeForUndo(repository.observeQueue().first().single().id)!!
+        repository.clear()
+        assertThat(repository.restoreRemoved(cleared)).isFalse()
+        repository.addToQueue(4)
+        val appended = repository.removeForUndo(repository.observeQueue().first().single().id)!!
+        repository.addToQueue(5)
+        assertThat(repository.restoreRemoved(appended)).isFalse()
+        assertThat(repository.observeQueue().first().map { it.songId }).containsExactly(5L)
+        assertThat(repository.removeForUndo(-1)).isNull()
+    }
+
+    @Test fun `concurrent state fields survive and stale persistence cannot undo clear`() = runBlocking {
+        listOf(async(Dispatchers.Default) { repository.setShuffleMode(ShuffleMode.ALBUM_BLOCKS) },
+            async(Dispatchers.Default) { repository.setRepeatMode(RepeatMode.ONE) },
+            async(Dispatchers.Default) { repository.setCurrentItem(42,100) }).awaitAll()
+        val state=repository.observePlaybackState().first()
+        assertThat(state.shuffleMode).isEqualTo(ShuffleMode.ALBUM_BLOCKS)
+        assertThat(state.repeatMode).isEqualTo(RepeatMode.ONE)
+        repository.clear();repository.updatePosition(42,999)
+        assertThat(repository.observePlaybackState().first().currentQueueItemId).isNull()
+    }
+    @Test fun `batch replacement observers never see partial prefixes and duplicates keep identity`() = runBlocking {
+        repository.replaceQueue(listOf(1,1,2),"list","old")
+        val seen=java.util.concurrent.CopyOnWriteArrayList<List<Long>>()
+        val observer=launch(Dispatchers.Default) { repository.observeQueue().collect { seen += it.map { row -> row.songId } } }
+        while(seen.isEmpty()) delay(1)
+        val replacement=(1L..100L).toList()
+        repository.replaceQueue(replacement,"list","new")
+        while(seen.none { it == replacement }) delay(1)
+        observer.cancelAndJoin()
+        assertThat(seen.all { it==listOf(1L,1L,2L) || it==replacement }).isTrue()
+        val queue=repository.observeQueue().first()
+        assertThat(queue.map { it.id }.distinct()).hasSize(100)
+        assertThat(repository.observePlaybackState().first().currentQueueItemId).isEqualTo(queue.first().id)
+    }
+
+    @Test
+    fun `play next follows current and ignores historical requests`() = runBlocking {
+        repository.playNext(9)
+        repository.addToQueue(1)
+        repository.addToQueue(2)
+        repository.addToQueue(3)
+        val current = repository.observeQueue().first()[2]
+        repository.setCurrentItem(current.id, 123)
+        repository.playNext(4)
+        repository.playNext(5)
+        assertThat(repository.observeQueue().first().map { it.songId })
+            .containsExactly(9L, 1L, 2L, 4L, 5L, 3L).inOrder()
+    }
+
+    @Test
+    fun `failed append rolls back deletion`() = runBlocking {
+        repository.addToQueue(1)
+        repository.addToQueue(2)
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_queue BEFORE INSERT ON queue_items WHEN NEW.songId = 3 " +
+                "BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+        )
+        try { repository.addToQueue(3) } catch (_: Exception) { }
+        db.close()
+        db = Room.databaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java, databaseName).allowMainThreadQueries().build()
+        repository = DefaultQueueRepository(db)
+        assertThat(repository.observeQueue().first().map { it.songId })
+            .containsExactly(1L, 2L).inOrder()
+    }
+
+    @Test
+    fun `concurrent appends retain every item`() = runBlocking {
+        (1L..30L).map { id -> async(Dispatchers.Default) { repository.addToQueue(id) } }.awaitAll()
+        val queue = repository.observeQueue().first()
+        assertThat(queue.map { it.songId }).containsExactlyElementsIn(1L..30L)
+        assertThat(queue.map { it.position }).containsExactlyElementsIn(0..29).inOrder()
+    }
+
+    @Test
+    fun `stable identity reorder and concurrent appends retain every entry`() = runBlocking {
+        repository.replaceQueue((1L..5L).toList(), null, null)
+        val initial = repository.observeQueue().first()
+        val work = (6L..30L).map { id -> async(Dispatchers.Default) { repository.addToQueue(id) } } +
+            async(Dispatchers.Default) { repository.moveItem(initial.first().id, initial.last().id) }
+        work.awaitAll()
+        val queue = repository.observeQueue().first()
+        assertThat(queue.map { it.songId }).containsExactlyElementsIn(1L..30L)
+        assertThat(queue.map { it.id }.distinct()).hasSize(30)
+        assertThat(queue.take(5).map { it.songId }).containsExactly(2L, 3L, 4L, 5L, 1L).inOrder()
+    }
+
+    @Test
+    fun `remove current selects successor and clear resets current`() = runBlocking {
+        repository.addToQueue(1)
+        repository.addToQueue(2)
+        val queue = repository.observeQueue().first()
+        repository.setCurrentItem(queue[0].id, 200)
+        repository.remove(queue[0].id)
+        assertThat(repository.observePlaybackState().first().currentQueueItemId).isEqualTo(queue[1].id)
+        assertThat(repository.observePlaybackState().first().positionMs).isEqualTo(0)
+        repository.clear()
+        assertThat(repository.observePlaybackState().first().currentQueueItemId).isNull()
     }
 
     @Test

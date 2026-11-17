@@ -20,6 +20,8 @@ class PlaybackContextStore(private val settings: SettingsRepository) {
     private var seedLoaded = false
     private var cachedStartItemId: Long? = null
     private var startLoaded = false
+    private var cachedPrivacyScoped = false
+    private var privacyLoaded = false
 
     /** Stores [ids] as the active list context and returns its compact id. */
     suspend fun putList(ids: List<Long>): String {
@@ -73,7 +75,29 @@ class PlaybackContextStore(private val settings: SettingsRepository) {
         settings.setValue(KEY_START, id?.toString().orEmpty())
     }
 
+    /**
+     * Whether the global-shuffle pool was narrowed to privacy-visible songs (R16: private songs must
+     * not reach an unrevealed session). The eligible id set itself is session memory; this flag
+     * survives process death so a restored all-songs context re-derives the filter instead of
+     * widening to the whole library.
+     */
+    suspend fun privacyScoped(): Boolean {
+        if (!privacyLoaded) {
+            cachedPrivacyScoped = settings.observeValue(KEY_PRIVACY_SCOPED).first() == "true"
+            privacyLoaded = true
+        }
+        return cachedPrivacyScoped
+    }
+
+    suspend fun setPrivacyScoped(scoped: Boolean) {
+        if (privacyLoaded && cachedPrivacyScoped == scoped) return
+        cachedPrivacyScoped = scoped
+        privacyLoaded = true
+        settings.setValue(KEY_PRIVACY_SCOPED, if (scoped) "true" else "")
+    }
+
     companion object {
+        const val KEY_PRIVACY_SCOPED = "playback.internal.contextPrivacyScoped"
         const val KEY_LIST = "playback.internal.contextList"
         const val KEY_SEED = "playback.internal.contextShuffleSeed"
         const val KEY_START = "playback.internal.contextStartItemId"

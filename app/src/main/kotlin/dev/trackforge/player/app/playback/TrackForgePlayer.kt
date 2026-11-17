@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
@@ -16,6 +17,7 @@ import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.playback.PlaybackSession
+import dev.trackforge.player.core.data.playback.PlaybackPresentation
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.RepeatMode
@@ -39,27 +41,27 @@ class TrackForgePlayer(
     private val settings: SettingsRepository,
     private val privacy: PrivacyController,
     private val library: LibraryRepository,
+    private val presentation: PlaybackPresentation,
     private val onPlayMediaIds: (List<String>) -> Unit = {},
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var latestSession: PlaybackSession = controller.session.value
+    private var latestSession: PlaybackSession = PlaybackSession()
+    private var hasCurrent = false
     private var lockScreenArt: Boolean = true
-    private var folders: List<Folder> = emptyList()
-    private var revealed: Boolean = false
+    private var hasError = false
 
     init {
         scope.launch {
-            combine(
-                controller.session,
-                privacy.state,
-                library.observeAllFolders(),
-            ) { session, priv, folderList ->
-                Triple(session, priv.revealed, folderList)
-            }.collectLatest { (session, rev, folderList) ->
-                latestSession = session
-                revealed = rev
-                folders = folderList
+            controller.engineError.collectLatest { error ->
+                hasError = error != null
+                mainHandler.post { invalidateState() }
+            }
+        }
+        scope.launch {
+            presentation.remote.collectLatest { projected ->
+                latestSession = projected.session
+                hasCurrent = projected.hasCurrent
                 mainHandler.post { invalidateState() }
             }
         }
@@ -74,7 +76,7 @@ class TrackForgePlayer(
     override fun getState(): State {
         val session = latestSession
         val current = session.currentSong
-        val song = PrivacyFilter.publicSong(current, folders, revealed)
+        val song = current
         val mediaItem = if (song != null) {
             MediaItem.Builder()
                 .setMediaId(song.id.toString())
@@ -92,11 +94,10 @@ class TrackForgePlayer(
                         .build(),
                 )
                 .build()
-        } else if (current != null) {
+        } else if (hasCurrent) {
             // Playing a private track while unrevealed: keep transport, scrub metadata (§16).
             MediaItem.Builder()
-                .setMediaId(current.id.toString())
-                .setUri(current.docUri)
+                .setMediaId("private")
                 .setMediaMetadata(
                     MediaMetadata.Builder()
                         .setTitle("TrackForge")
@@ -108,7 +109,7 @@ class TrackForgePlayer(
         }
 
         val playbackState = when {
-            mediaItem == null -> Player.STATE_IDLE
+            hasError || mediaItem == null -> Player.STATE_IDLE
             session.isPlaying -> Player.STATE_READY
             session.durationMs > 0L && session.positionMs >= session.durationMs -> Player.STATE_ENDED
             else -> Player.STATE_READY
@@ -136,6 +137,7 @@ class TrackForgePlayer(
             )
             .setPlayWhenReady(session.playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .setPlaybackState(playbackState)
+            .setPlayerError(if (hasError) PlaybackException("Playback failed. Select a track to retry.", null, PlaybackException.ERROR_CODE_IO_UNSPECIFIED) else null)
             .setRepeatMode(
                 when (session.playbackState.repeatMode) {
                     RepeatMode.OFF -> Player.REPEAT_MODE_OFF

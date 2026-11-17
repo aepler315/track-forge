@@ -2,7 +2,7 @@
 #
 # §2 LGPL invariant: each third-party lib builds as its OWN shared library
 # (libffmpeg.so, libtaglib.so, libsoxr.so, libsignalsmith_stretch.so).
-# Oboe (Apache-2.0) is statically linked into libtrackforge_engine.so.
+# Oboe (Apache-2.0) is consumed as a shared prefab library.
 #
 # Each third_party subdirectory is guarded by EXISTS so the project configures
 # and builds the engine shell even before the vendored sources are fetched
@@ -110,7 +110,7 @@ else()
     message(STATUS "trackforge: signalsmith-stretch disabled (tempo uses linear resample fallback)")
 endif()
 
-# Oboe is statically linked (Apache-2.0, allowed by §2). The LGPL libs are
+# Oboe is shared via prefab. The LGPL libs are
 # linked as their own .so dependencies — never collapsed.
 target_link_libraries(trackforge_engine
     PRIVATE

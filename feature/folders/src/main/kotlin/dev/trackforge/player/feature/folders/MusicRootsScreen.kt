@@ -68,7 +68,7 @@ fun MusicRootsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Music roots") },
+                title = { Text("Music folders") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -83,8 +83,8 @@ fun MusicRootsScreen(
         ) {
             item {
                 Text(
-                    "Add, remove, and reorder SAF library trees. Disabled roots are not scanned; " +
-                        "Watch uses inotify on primary storage or MediaStore otherwise.",
+                    "Choose folders TrackForge can access. Music is scanned automatically when you add a folder. " +
+                        "Use Instrumentals or Stems for alternate versions, not your original songs.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
@@ -109,7 +109,7 @@ fun MusicRootsScreen(
             if (roots.isEmpty()) {
                 item {
                     Text(
-                        "No library roots yet.",
+                        "No music folders yet.",
                         modifier = Modifier.padding(vertical = 16.dp),
                         style = MaterialTheme.typography.bodyMedium,
                     )

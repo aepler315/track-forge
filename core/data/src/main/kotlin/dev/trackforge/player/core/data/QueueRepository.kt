@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.Flow
 /** A queue entry joined with the song it points at, for display. */
 data class QueueEntry(val queueItem: QueueItem, val song: Song)
 
+/** Session-local recovery token. Valid only until the next structural queue mutation. */
+data class RemovedQueueItem(val item: QueueItem, val revision: Long)
+
 /**
  * The explicit queue (§9) — Play Next / Add to Queue on top of a playback context.
  * Context type/id live on the singleton [PlaybackState] row. Insert rules live in [QueueOps].
@@ -20,7 +23,8 @@ interface QueueRepository {
     fun observePlaybackState(): Flow<PlaybackState>
 
     /**
-     * R9-02 Play Next. Default: after the current item and its pending Play-Next block.
+     * R9-02 Play Next. Default: after the current item and its pending Play-Next block
+     * (front if there is no current item).
      * [immediate] = §19.3 "Immediately next": directly after the current item.
      */
     suspend fun playNext(songId: Long, immediate: Boolean = false)
@@ -52,12 +56,21 @@ interface QueueRepository {
     suspend fun reorderAll(orderedItemIds: List<Long>)
 
     suspend fun remove(queueItemId: Long)
+    suspend fun removeForUndo(queueItemId: Long): RemovedQueueItem?
+    /** Restores order/identity, but never rewinds or changes the current playback selection. */
+    suspend fun restoreRemoved(removal: RemovedQueueItem): Boolean
     suspend fun move(fromPosition: Int, toPosition: Int)
+
+    suspend fun moveItem(itemId: Long, targetId: Long)
+
+    /** Replace queue, current selection, and context as one atomic operation. */
+    suspend fun replaceQueue(songIds: List<Long>, contextType: String?, contextId: String?)
     suspend fun clear()
 
     suspend fun setShuffleMode(mode: ShuffleMode)
     suspend fun setRepeatMode(mode: RepeatMode)
     suspend fun setVariantMode(mode: dev.trackforge.player.core.model.VariantMode)
+    suspend fun updatePosition(expectedItemId: Long, positionMs: Long)
     suspend fun setCurrentItem(queueItemId: Long?, positionMs: Long)
 
     /**

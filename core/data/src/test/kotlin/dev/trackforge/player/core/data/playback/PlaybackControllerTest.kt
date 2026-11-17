@@ -2,6 +2,7 @@ package dev.trackforge.player.core.data.playback
 
 import com.google.common.truth.Truth.assertThat
 import dev.trackforge.player.core.data.LibraryRepository
+import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.QueueEntry
 import dev.trackforge.player.core.data.QueueOps
 import dev.trackforge.player.core.data.QueueRepository
@@ -1098,6 +1099,31 @@ class PlaybackControllerTest {
     }
 
     @Test
+    fun `reapplyDsp applies a live settings change and keeps the practice tempo`() = runTest {
+        val dispatcher = StandardTestDispatcher()
+        val scope = TestScope(dispatcher)
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val practice = FakePracticeRepository()
+        val settings = FakeSettingsRepository()
+        val controller = controller(queue, engine, scope, settings = settings, practice = practice)
+
+        queue.seedSongs(sampleSong(id = 1, durationMs = 10_000))
+        controller.playSong(1)
+        scope.runCurrent()
+        controller.setPracticeSpeed(1, 75)
+        scope.runCurrent()
+        assertThat(engine.lastDsp?.limiterOn).isTrue()
+
+        settings.put("audio.limiter", "false")
+        scope.launch { controller.reapplyDsp() }
+        scope.runCurrent()
+
+        assertThat(engine.lastDsp?.limiterOn).isFalse()
+        assertThat(engine.lastDsp?.tempoRatio).isWithin(0.01f).of(0.75f)
+    }
+
+    @Test
     fun `clear practice wipes overlay loops and mix`() = runTest {
         val dispatcher = StandardTestDispatcher()
         val scope = TestScope(dispatcher)
@@ -1383,6 +1409,39 @@ class PlaybackControllerTest {
             played += r.currentSongId!!
         }
         assertThat(played).containsExactly(1L, 2L)
+    }
+
+    @Test
+    fun `restored privacy-scoped global shuffle never resurfaces private songs`() = runTest {
+        val folders = listOf(
+            Folder(id = 1, rootId = 1, relPath = "open"),
+            Folder(id = 2, rootId = 1, relPath = "secret", flags = FolderFlag.PRIVATE.bit),
+        )
+        val songs = listOf(track(1), track(2), track(3), track(7, folderId = 2), track(8, folderId = 2))
+        val r = rig(*songs.toTypedArray(), folders = folders)
+        val visible = PrivacyFilter.visibleSongs(songs, folders, revealed = false).map { it.id }
+        r.controller.shuffleAll(eligibleSongIds = visible)
+        r.run()
+
+        // Process death: a fresh controller over the same persisted queue and settings.
+        val scope2 = TestScope(StandardTestDispatcher())
+        val restored = controller(
+            r.queue,
+            SimulatedAudioEngine(scope2),
+            scope2,
+            library = r.library,
+            settings = r.settings,
+        )
+        scope2.runCurrent()
+        assertThat(restored.session.value.playbackState.contextType).isEqualTo(PlaybackContext.ALL_SONGS)
+        val played = mutableSetOf(restored.session.value.currentSong!!.id)
+        repeat(6) {
+            restored.skipToNext()
+            scope2.runCurrent()
+            restored.session.value.currentSong?.id?.let(played::add)
+        }
+        assertThat(played).containsNoneOf(7L, 8L)
+        assertThat(played).containsExactly(1L, 2L, 3L)
     }
 
     @Test
@@ -1770,6 +1829,79 @@ class PlaybackControllerTest {
             )
         }
     }
+    @Test
+    fun `Play Next advances X then Y after current B`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val controller = controller(queue, engine, scope)
+        queue.seedSongs(*(1L..5L).map { sampleSong(it,30_000) }.toTypedArray())
+        controller.playSongIds(listOf(1,2,3));scope.runCurrent()
+        controller.skipToNext();scope.runCurrent()
+        queue.playNext(4);queue.playNext(5);scope.runCurrent()
+        assertThat(controller.session.value.queue.map { it.song.id }).containsExactly(1L,2L,4L,5L,3L).inOrder()
+        controller.skipToNext();scope.runCurrent();assertThat(controller.session.value.currentSong?.id).isEqualTo(4)
+        controller.skipToNext();scope.runCurrent();assertThat(controller.session.value.currentSong?.id).isEqualTo(5)
+    }
+
+    @Test
+    fun `natural adoption keeps the final duplicate queue identity`() = runTest {
+        val dispatcher=StandardTestDispatcher();val scope=TestScope(dispatcher)
+        val queue=FakeQueueRepository();val engine=SimulatedAudioEngine(scope)
+        val controller=controller(queue,engine,scope)
+        queue.seedSongs(sampleSong(1,1000),sampleSong(2,1000))
+        controller.playSongIds(listOf(1,2,1));scope.runCurrent()
+        val finalId=controller.session.value.queue.last().queueItem.id
+        controller.skipToNext();scope.runCurrent()
+        dispatcher.scheduler.advanceTimeBy(1100);scope.runCurrent()
+        assertThat(controller.session.value.currentEntry?.queueItem?.id).isEqualTo(finalId)
+        assertThat(controller.session.value.currentSong?.id).isEqualTo(1)
+    }
+
+    @Test
+    fun `failed incoming variant preserves healthy audio and previous mode`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val failing = object : AudioEngine by engine {
+            override suspend fun prepareNext(uri: String, durationMs: Long, startPositionMs: Long) { throw java.io.IOException("denied") }
+        }
+        val library = FakeLibraryRepository();library.instrumentals[1]="content://bad"
+        val controller=controller(queue,failing,scope,library)
+        queue.seedSongs(sampleSong(1,30_000));controller.playSong(1);scope.runCurrent()
+        controller.setVariantMode(VariantMode.INST);scope.runCurrent()
+        assertThat(engine.state.value.preparedUri).isEqualTo("content://song/1")
+        assertThat(engine.state.value.isPlaying).isTrue()
+        assertThat(controller.session.value.playbackState.variantMode).isEqualTo(VariantMode.MAIN)
+    }
+
+    @Test
+    fun `failed variant keeps paused current graph available for resume`() = runTest {
+        val scope=TestScope(StandardTestDispatcher());val queue=FakeQueueRepository();val engine=SimulatedAudioEngine(scope)
+        val failing=object : AudioEngine by engine {
+            override suspend fun prepareNext(uri: String, durationMs: Long, startPositionMs: Long) { throw java.io.IOException("denied") }
+        }
+        val library=FakeLibraryRepository();library.instrumentals[1]="content://bad"
+        val controller=controller(queue,failing,scope,library)
+        queue.seedSongs(sampleSong(1,30_000));controller.playSong(1);scope.runCurrent()
+        controller.pause();scope.runCurrent();controller.setVariantMode(VariantMode.INST);scope.runCurrent()
+        assertThat(engine.state.value.preparedUri).isEqualTo("content://song/1")
+        assertThat(engine.state.value.isPlaying).isFalse()
+        assertThat(controller.session.value.playbackState.variantMode).isEqualTo(VariantMode.MAIN)
+        controller.play();scope.runCurrent();assertThat(engine.state.value.isPlaying).isTrue()
+    }
+
+    @Test
+    fun `missing selection releases previous audio instead of relabeling it`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository();val engine=SimulatedAudioEngine(scope)
+        val controller=controller(queue,engine,scope)
+        queue.seedSongs(sampleSong(1,30_000),sampleSong(2,30_000).copy(missing=true))
+        controller.playSong(1);scope.runCurrent();controller.playSong(2);scope.runCurrent()
+        assertThat(engine.state.value.preparedUri).isNull()
+        assertThat(engine.state.value.isPlaying).isFalse()
+    }
+
     private fun drumlessProfile() = StemProfile(
         id = 1,
         name = "Drumless",
@@ -1802,6 +1934,7 @@ class PlaybackControllerTest {
         private val items = MutableStateFlow<List<QueueItem>>(emptyList())
         private val playback = MutableStateFlow(PlaybackState())
         private var nextId = 1L
+        private var queueRevision = 0L
 
         fun seedSongs(vararg song: Song) {
             song.forEach { songs[it.id] = it }
@@ -1866,6 +1999,34 @@ class PlaybackControllerTest {
             persist(items.value.filterNot { it.id == queueItemId })
         }
 
+        override suspend fun removeForUndo(queueItemId: Long): dev.trackforge.player.core.data.RemovedQueueItem? {
+            val item = items.value.firstOrNull { it.id == queueItemId } ?: return null
+            remove(queueItemId)
+            return dev.trackforge.player.core.data.RemovedQueueItem(item, queueRevision)
+        }
+
+        override suspend fun restoreRemoved(removal: dev.trackforge.player.core.data.RemovedQueueItem): Boolean {
+            if (removal.revision != queueRevision || items.value.any { it.id == removal.item.id }) return false
+            val restored = items.value.toMutableList()
+            restored.add(removal.item.position.coerceIn(0, restored.size), removal.item)
+            persist(restored)
+            return true
+        }
+
+        override suspend fun moveItem(itemId: Long, targetId: Long) = Unit
+
+        override suspend fun replaceQueue(songIds: List<Long>, contextType: String?, contextId: String?) {
+            persist(songIds.map { newItem(it, QueueItemSource.APPEND) })
+            playback.update {
+                it.copy(
+                    currentQueueItemId = items.value.firstOrNull()?.id,
+                    positionMs = 0,
+                    contextType = contextType,
+                    contextId = contextId,
+                )
+            }
+        }
+
         override suspend fun move(fromPosition: Int, toPosition: Int) {
             val current = items.value.toMutableList()
             if (fromPosition !in current.indices || toPosition !in current.indices) return
@@ -1875,6 +2036,7 @@ class PlaybackControllerTest {
 
         override suspend fun clear() {
             items.value = emptyList()
+            queueRevision++
         }
         override suspend fun setShuffleMode(mode: ShuffleMode) {
             playback.update { it.copy(shuffleMode = mode) }
@@ -1887,6 +2049,9 @@ class PlaybackControllerTest {
         override suspend fun setCurrentItem(queueItemId: Long?, positionMs: Long) {
             playback.update { it.copy(currentQueueItemId = queueItemId, positionMs = positionMs) }
         }
+
+        override suspend fun updatePosition(expectedItemId: Long, positionMs: Long) =
+            setPosition(expectedItemId, positionMs)
 
         override suspend fun setPosition(queueItemId: Long, positionMs: Long) {
             playback.update { if (it.currentQueueItemId == queueItemId) it.copy(positionMs = positionMs) else it }
@@ -1910,6 +2075,7 @@ class PlaybackControllerTest {
 
         private fun persist(list: List<QueueItem>) {
             items.value = list.mapIndexed { index, item -> item.copy(position = index) }
+            queueRevision++
         }
     }
 

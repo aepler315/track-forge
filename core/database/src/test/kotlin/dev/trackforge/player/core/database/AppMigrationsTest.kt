@@ -3,6 +3,8 @@ package dev.trackforge.player.core.database
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
+import androidx.room.migration.Migration
 
 /**
  * Build-time convention gate: [AppDatabase.VERSION] may only advance if a contiguous
@@ -15,17 +17,27 @@ class AppMigrationsTest {
 
     @Test
     fun `every version bump ships a contiguous migration chain from schema v9`() {
-        val current = AppDatabase.VERSION
+        validateChain(AppDatabase.VERSION, AppMigrations.ALL)
+    }
+
+    @Test
+    fun `guard rejects an unmapped version bump`() {
+        assertThrows<AssertionError> {
+            validateChain(AppMigrations.FIRST_SHIPPED_SCHEMA_VERSION + 1, emptyArray())
+        }
+    }
+
+    private fun validateChain(current: Int, migrations: Array<Migration>) {
         assertWithMessage(
             "AppDatabase.VERSION went backwards or is below the first exported schema",
         ).that(current).isAtLeast(AppMigrations.FIRST_SHIPPED_SCHEMA_VERSION)
 
         if (current == AppMigrations.FIRST_SHIPPED_SCHEMA_VERSION) {
-            assertThat(AppMigrations.ALL).isEmpty()
+            assertThat(migrations).isEmpty()
             return
         }
 
-        val chain = AppMigrations.ALL.sortedBy { it.startVersion }
+        val chain = migrations.sortedBy { it.startVersion }
         assertWithMessage(
             "AppDatabase.VERSION was bumped to $current but no Migration was registered " +
                 "in AppMigrations.ALL (see the convention in AppMigrations.kt)",

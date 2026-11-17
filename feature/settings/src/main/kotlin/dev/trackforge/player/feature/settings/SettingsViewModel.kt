@@ -45,6 +45,8 @@ data class SettingsUiState(
     val openEditorKey: String? = null,
     /** One-shot status line for ACTION settings (e.g. stem silence scan). */
     val actionMessage: String? = null,
+    /** Registry key to scroll to and flash in the open section (search jump, §19 root). */
+    val highlightKey: String? = null,
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -67,6 +69,7 @@ class SettingsViewModel @Inject constructor(
     private val openSection = MutableStateFlow<SettingsSection?>(null)
     private val openEditorKey = MutableStateFlow<String?>(null)
     private val actionMessage = MutableStateFlow<String?>(null)
+    private val highlightKey = MutableStateFlow<String?>(null)
 
     private val searchHits: StateFlow<List<SettingRowState>> = query
         .debounce(120)
@@ -124,6 +127,8 @@ class SettingsViewModel @Inject constructor(
         )
     }.combine(actionMessage) { state, msg ->
         state.copy(actionMessage = msg)
+    }.combine(highlightKey) { state, key ->
+        state.copy(highlightKey = key)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
     fun onQueryChange(value: String) {
@@ -134,14 +139,24 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun openSection(section: SettingsSection) {
+    /** Opens [section]; with [highlightKey] the section scrolls to and flashes that row. */
+    fun openSection(section: SettingsSection, highlightKey: String? = null) {
         openSection.value = section
         openEditorKey.value = null
+        this.highlightKey.value = highlightKey
         query.value = ""
+    }
+
+    /** Search-hit tap: jump to the setting's section and highlight it. */
+    fun openSearchHit(definition: SettingDefinition) = openSection(definition.section, definition.key)
+
+    fun clearHighlight() {
+        highlightKey.value = null
     }
 
     fun closeSection() {
         openSection.value = null
+        highlightKey.value = null
     }
 
     fun openEditor(key: String) {
@@ -171,16 +186,17 @@ class SettingsViewModel @Inject constructor(
                     actionMessage.value = "Stem silence scan failed: ${t.message}"
                 }
             }
-            "library.quickRescan", "library.fullRescan" -> {
+            "library.fullRescan" -> {
+                // FolderScanner always performs a full walk + tag re-read (BN-009).
                 scanScheduler.scanNow()
-                actionMessage.value = "Library scan started."
+                actionMessage.value = "Full library rescan started."
             }
             "advanced.clearWaveformCache" -> viewModelScope.launch {
                 waveformRepository.clearCache()
                 actionMessage.value = "Waveform cache cleared."
             }
             else -> {
-                // Other actions (backup, clear caches…) land with their feature owners.
+                actionMessage.value = "This action is not available in this version."
             }
         }
     }
