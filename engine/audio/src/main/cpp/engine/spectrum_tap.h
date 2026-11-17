@@ -9,7 +9,8 @@
 // load). The ring keeps the newest kCapacity samples; the reader never slows the writer.
 //
 // SpectrumAnalyzer is the reader half. A non-realtime thread copies the newest kFftSize samples
-// (re-checking the write index so a window the writer lapped mid-copy is rejected), applies a
+// (re-checking the writer's reservation so a window the writer lapped mid-copy, including a block
+// stored but not yet published, is rejected), applies a
 // Hann window, runs a radix-2 FFT and reduces the bins to log-spaced bands in dBFS. All of it
 // runs off the audio thread, into buffers preallocated at construction.
 
@@ -39,6 +40,10 @@ public:
             rate_.store(sampleRate, std::memory_order_relaxed);
         }
         const uint64_t w = write_.load(std::memory_order_relaxed);
+        // Seqlock reservation: announce the block before storing it, so a reader that copied any
+        // of its samples also sees the reservation and rejects the window (reviewer fix, BN-213).
+        reserve_.store(w + static_cast<uint64_t>(frames), std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
         for (int i = 0; i < frames; ++i) {
             const float* f = io + static_cast<size_t>(i) * static_cast<size_t>(channels);
             const float mono = channels >= 2 ? 0.5f * (f[0] + f[1]) : f[0];
@@ -63,14 +68,18 @@ public:
         for (int i = 0; i < n; ++i) {
             dst[i] = ring_[(start + static_cast<uint64_t>(i)) & kMask].load(std::memory_order_relaxed);
         }
+        // Pairs with the writer's release fence: any sample of a block stored after our window
+        // makes that block's reservation visible here. Checking the published index alone missed
+        // a block stored but not yet published.
         std::atomic_thread_fence(std::memory_order_acquire);
-        const uint64_t after = write_.load(std::memory_order_acquire);
-        return after - start <= static_cast<uint64_t>(kCapacity);
+        const uint64_t reserved = reserve_.load(std::memory_order_relaxed);
+        return reserved - start <= static_cast<uint64_t>(kCapacity);
     }
 
 private:
     std::array<std::atomic<float>, kCapacity> ring_{};
     std::atomic<uint64_t> write_{0};
+    std::atomic<uint64_t> reserve_{0};  // end of the block being written (>= write_)
     std::atomic<int> rate_{0};
     std::atomic<bool> enabled_{false};
 };

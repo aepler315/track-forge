@@ -91,6 +91,9 @@ add_executable(spectrum_tests spectrum_tests.cpp ${ENGINE}/dsp_bus.cpp)
 target_include_directories(spectrum_tests PRIVATE stubs ${ENGINE})
 target_compile_definitions(spectrum_tests PRIVATE TF_HAVE_STRETCH=1)
 target_include_directories(spectrum_tests PRIVATE ../../main/cpp/third_party/signalsmith-stretch ../../main/cpp/third_party/signalsmith-stretch/include)
+if(UNIX)
+  target_link_libraries(spectrum_tests PRIVATE pthread)
+endif()
 add_test(NAME spectrum_tap COMMAND spectrum_tests)
 
 # BN-216: Play on an already-running stream (after the last natural end) is not an output failure.

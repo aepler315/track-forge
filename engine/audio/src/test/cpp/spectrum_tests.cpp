@@ -6,10 +6,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
+#include <thread>
 #include <vector>
 
 using namespace trackforge;
@@ -200,6 +202,42 @@ void TestUnityBusIsStillTappedAndBitExact() {
     delete bus;
 }
 
+// Reviewer (BN-213): a snapshot the writer overwrote while it was being copied is rejected. The
+// writer stores samples before it publishes the new write index, so the lap check must also
+// cover the block in flight (seqlock reservation), not only the published index. Writer and
+// reader run flat out on two threads; every accepted window must be one contiguous ramp.
+void TestConcurrentSnapshotsAreNeverTorn() {
+    auto* tap = new SpectrumTap();
+    tap->SetEnabled(true);
+    std::atomic<bool> stop{false};
+    std::thread writer([&] {
+        // Large blocks widen the window in which a block is stored but not yet published.
+        std::vector<float> block(7000);
+        uint32_t next = 0;
+        while (!stop.load(std::memory_order_relaxed)) {
+            for (float& v : block) { v = static_cast<float>(next); next = (next + 1) & 0xFFFFFu; }
+            tap->Write(block.data(), static_cast<int>(block.size()), 1, kRate);
+        }
+    });
+    std::vector<float> dst(2048);
+    int accepted = 0, torn = 0;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+    while (std::chrono::steady_clock::now() < until) {
+        if (!tap->Snapshot(dst.data(), 2048)) continue;
+        ++accepted;
+        for (int i = 1; i < 2048; ++i) {
+            const uint32_t a = static_cast<uint32_t>(dst[i - 1]), b = static_cast<uint32_t>(dst[i]);
+            if (((a + 1) & 0xFFFFFu) != b) { ++torn; break; }
+        }
+    }
+    stop.store(true);
+    writer.join();
+    if (torn) std::fprintf(stderr, "torn windows: %d of %d accepted\n", torn, accepted);
+    CHECK(accepted > 0);
+    CHECK(torn == 0);
+    delete tap;
+}
+
 }  // namespace
 
 int main() {
@@ -211,6 +249,7 @@ int main() {
     TestSilenceAndNoWindowAndAboveNyquist();
     TestBusTapsBeforeTheLimiterAndOnlyWhenEnabled();
     TestUnityBusIsStillTappedAndBitExact();
+    TestConcurrentSnapshotsAreNeverTorn();
     if (failures) {
         std::fprintf(stderr, "spectrum_tests: %d failure(s)\n", failures);
         return 1;
