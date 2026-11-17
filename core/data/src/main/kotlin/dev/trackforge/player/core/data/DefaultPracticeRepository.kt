@@ -19,6 +19,14 @@ class DefaultPracticeRepository @Inject constructor(
     private val stateDao: PracticeStateDao,
 ) : PracticeRepository {
 
+    /** Wall clock for `practice_state.updatedAt` (§4); swappable in tests. */
+    internal var clock: () -> Long = System::currentTimeMillis
+
+    /** Every practice_state write goes through here so `updatedAt` is always stamped (§4). */
+    private suspend fun save(state: PracticeState) {
+        stateDao.upsert(state.copy(updatedAt = clock()))
+    }
+
     override fun observeLoops(songId: Long): Flow<List<PracticeLoop>> = loopDao.observeBySong(songId)
 
     override fun observeMarkers(songId: Long): Flow<List<PracticeMarker>> = markerDao.observeBySong(songId)
@@ -82,7 +90,7 @@ class DefaultPracticeRepository @Inject constructor(
         loopDao.upsertAll(remaining.mapIndexed { index, loop -> loop.copy(position = index) })
         val state = stateDao.getBySong(songId)
         if (state?.activeLoopId == loopId) {
-            stateDao.upsert(state.copy(activeLoopId = null))
+            save(state.copy(activeLoopId = null))
         }
     }
 
@@ -121,17 +129,17 @@ class DefaultPracticeRepository @Inject constructor(
 
     override suspend fun setActiveLoop(songId: Long, loopId: Long?) {
         val state = stateDao.getBySong(songId) ?: PracticeState(songId = songId)
-        stateDao.upsert(state.copy(activeLoopId = loopId))
+        save(state.copy(activeLoopId = loopId))
     }
 
     override suspend fun setSpeed(songId: Long, speedPct: Int) {
         val state = stateDao.getBySong(songId) ?: PracticeState(songId = songId)
-        stateDao.upsert(state.copy(speedPct = speedPct.coerceIn(25, 200)))
+        save(state.copy(speedPct = speedPct.coerceIn(25, 200)))
     }
 
     override suspend fun setPitch(songId: Long, semitones: Int, cents: Int) {
         val state = stateDao.getBySong(songId) ?: PracticeState(songId = songId)
-        stateDao.upsert(
+        save(
             state.copy(
                 pitchSemitones = semitones.coerceIn(-12, 12),
                 pitchCents = cents.coerceIn(-100, 100),
@@ -141,12 +149,12 @@ class DefaultPracticeRepository @Inject constructor(
 
     override suspend fun setFormantPreserve(songId: Long, preserve: Boolean) {
         val state = stateDao.getBySong(songId) ?: PracticeState(songId = songId)
-        stateDao.upsert(state.copy(formantPreserve = preserve))
+        save(state.copy(formantPreserve = preserve))
     }
 
     override suspend fun setLastPosition(songId: Long, positionMs: Long) {
         val state = stateDao.getBySong(songId) ?: PracticeState(songId = songId)
-        stateDao.upsert(state.copy(lastPositionMs = positionMs))
+        save(state.copy(lastPositionMs = positionMs))
     }
 
     override suspend fun setBpm(songId: Long, bpm: Float, downbeatOffsetMs: Long) {
@@ -184,7 +192,7 @@ class DefaultPracticeRepository @Inject constructor(
     }
 
     override suspend fun upsertState(state: PracticeState) {
-        stateDao.upsert(state)
+        save(state)
     }
 
     override suspend fun clearSong(songId: Long) {
@@ -195,6 +203,6 @@ class DefaultPracticeRepository @Inject constructor(
 
     private suspend fun mutate(songId: Long, transform: (PracticeState) -> PracticeState) {
         val state = stateDao.getBySong(songId) ?: PracticeState(songId = songId)
-        stateDao.upsert(transform(state))
+        save(transform(state))
     }
 }

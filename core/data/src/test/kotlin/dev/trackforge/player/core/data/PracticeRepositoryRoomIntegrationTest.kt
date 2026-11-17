@@ -165,4 +165,20 @@ class PracticeRepositoryRoomIntegrationTest {
         assertThat(state.channelIso).isEqualTo(PracticeState.ISO_RIGHT)
         assertThat(state.metronomeOn).isTrue()
     }
+
+    @Test
+    fun `every practice state write stamps updatedAt`() = runBlocking<Unit> {
+        var now = 1_000L
+        repository.clock = { now }
+        repository.setSpeed(songId = 7, speedPct = 80)
+        assertThat(repository.observeState(7).first().updatedAt).isEqualTo(1_000L)
+
+        now = 2_500L
+        repository.setNotes(songId = 7, notes = "watch the bends")
+        assertThat(repository.observeState(7).first().updatedAt).isEqualTo(2_500L)
+
+        now = 4_000L
+        repository.upsertState(PracticeState(songId = 7, speedPct = 90, updatedAt = 1L))
+        assertThat(repository.observeState(7).first().updatedAt).isEqualTo(4_000L)
+    }
 }

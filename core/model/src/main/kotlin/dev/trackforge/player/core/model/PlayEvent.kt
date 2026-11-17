@@ -1,6 +1,7 @@
 package dev.trackforge.player.core.model
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
@@ -8,7 +9,10 @@ import androidx.room.PrimaryKey
  * (≥50% listened OR ≥4 min, both user-editable). Private/incognito sessions write no rows at all
  * — that exclusion happens in the repository, so a row existing implies a countable session.
  */
-@Entity(tableName = "play_events")
+@Entity(
+    tableName = "play_events",
+    indices = [Index(value = ["songId", "startedAt"]), Index("startedAt")],
+)
 data class PlayEvent(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val songId: Long,

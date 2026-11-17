@@ -53,8 +53,9 @@ object DatabaseModule {
     ): AppDatabase = Room.databaseBuilder(context, AppDatabase::class.java, "trackforge.db")
         // Migrations are explicit (no destructive fallback): an unmapped version bump crashes
         // loudly at first DB access instead of silently wiping user data. AppMigrationsTest
-        // enforces that every bump ships a contiguous migration chain from schema v9.
-        .addMigrations(*AppMigrations.ALL)
+        // enforces that every bump ships a contiguous migration chain from schema v9; historical
+        // dev-build schemas (v3) migrate onto v9 first.
+        .addMigrations(*AppMigrations.REGISTERED)
         .addCallback(object : RoomDatabase.Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)

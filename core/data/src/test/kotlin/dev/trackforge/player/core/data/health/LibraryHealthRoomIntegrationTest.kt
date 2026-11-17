@@ -168,7 +168,7 @@ class LibraryHealthRoomIntegrationTest {
     @Test
     fun `rebind orphan instrumental attaches a variant and survives rescan`() = runBlocking {
         db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
-        db.rootDao().upsert(Root(type = RootType.INSTRUMENTAL, treeUri = "inst", sortOrder = 1))
+        val instRootId = db.rootDao().upsert(Root(type = RootType.INSTRUMENTAL, treeUri = "inst", sortOrder = 1))
         val tree = mapOf(
             "main" to listOf(file("main/Other Song.flac", "Other Song.flac")),
             "inst" to listOf(file("inst/Song (Instrumental).flac", "Song (Instrumental).flac")),
@@ -179,8 +179,11 @@ class LibraryHealthRoomIntegrationTest {
         val orphan = db.libraryHealthDao().getAll().single { it.type == HealthIssueType.ORPHAN_INSTRUMENTAL }
         healthRepository().rebindOrphan(orphan.id, main.id)
 
-        assertThat(db.variantDao().getBySong(main.id).single().docUri)
-            .isEqualTo("inst/Song (Instrumental).flac")
+        val rebound = db.variantDao().getBySong(main.id).single()
+        assertThat(rebound.docUri).isEqualTo("inst/Song (Instrumental).flac")
+        // §4 identity is recorded on rebind too, so per-root enable applies to it.
+        assertThat(rebound.rootId).isEqualTo(instRootId)
+        assertThat(rebound.relPath).isEqualTo("Song (Instrumental).flac")
         assertThat(db.libraryHealthDao().getAll()).isEmpty()
 
         scannerFor(tree).scanAll()
@@ -191,7 +194,7 @@ class LibraryHealthRoomIntegrationTest {
     @Test
     fun `rebind orphan stem set attaches stems and survives rescan`() = runBlocking {
         db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
-        db.rootDao().upsert(Root(type = RootType.STEMS, treeUri = "stems", sortOrder = 1))
+        val stemsRootId = db.rootDao().upsert(Root(type = RootType.STEMS, treeUri = "stems", sortOrder = 1))
         val tree = mapOf(
             "main" to listOf(file("main/Other Song.flac", "Other Song.flac")),
             "stems" to listOf(dir("stems/Song (Stems)", "Song (Stems)")),
@@ -208,7 +211,10 @@ class LibraryHealthRoomIntegrationTest {
 
         val set = db.stemSetDao().getBySong(main.id)!!
         assertThat(set.dirDocUri).isEqualTo("stems/Song (Stems)")
+        assertThat(set.rootId).isEqualTo(stemsRootId)
         assertThat(db.stemDao().getByStemSet(set.id).map { it.rawName }).containsExactly("drums", "bass")
+        assertThat(db.stemDao().getByStemSet(set.id).map { it.relPath })
+            .containsExactly("Song (Stems)/drums.flac", "Song (Stems)/bass.flac")
         assertThat(db.libraryHealthDao().getAll()).isEmpty()
 
         scannerFor(tree).scanAll()

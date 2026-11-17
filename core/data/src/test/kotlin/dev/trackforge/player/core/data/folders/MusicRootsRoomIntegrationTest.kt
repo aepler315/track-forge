@@ -124,4 +124,31 @@ class MusicRootsRoomIntegrationTest {
         albumArtist = null,
         album = "Album",
     )
+
+    @Test
+    fun `adding a tree keys it, and re-adding the same tree re-enables the existing row`() = runBlocking<Unit> {
+        val tree = "content://com.android.externalstorage.documents/tree/primary%3AMusic"
+        val id = repository.addRoot(MusicRoots.append(emptyList(), tree, RootType.MAIN))
+        val stored = db.rootDao().getById(id)!!
+        assertThat(stored.rootKey).isEqualTo("primary:Music")
+        assertThat(stored.volumeUuid).isEqualTo("primary")
+        repository.addRoot(stored.copy(enabled = false))
+
+        // Re-pick the same directory (even choosing another type): no duplicate row, same id, enabled.
+        val again = repository.addRoot(MusicRoots.append(db.rootDao().getAll(), tree, RootType.INSTRUMENTAL))
+        assertThat(again).isEqualTo(id)
+        val roots = db.rootDao().getAll()
+        assertThat(roots).hasSize(1)
+        assertThat(roots.single().enabled).isTrue()
+        // Type is not changed by a re-pick; retyping is an explicit edit.
+        assertThat(roots.single().type).isEqualTo(RootType.MAIN)
+    }
+
+    @Test
+    fun `a root added without a key is keyed by the repository`() = runBlocking<Unit> {
+        val id = repository.addRoot(
+            Root(type = RootType.MAIN, treeUri = "content://com.example.cloud/tree/abc%2Fdef"),
+        )
+        assertThat(db.rootDao().getById(id)!!.rootKey).isEqualTo("com.example.cloud:abc/def")
+    }
 }

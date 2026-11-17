@@ -10,6 +10,9 @@ import org.junit.jupiter.api.Test
  * exported schema, v9) to the new version. Room exports schema JSONs automatically, so
  * without this test an unmapped bump would sail through KSP — and since the production
  * builder no longer has a destructive fallback, it would crash for every upgrader.
+ *
+ * Historical (pre-v9) migrations are validated separately: each must land exactly on v9 so the
+ * contiguous chain stays anchored there.
  */
 class AppMigrationsTest {
 
@@ -33,8 +36,8 @@ class AppMigrationsTest {
 
         assertWithMessage(
             "First migration must start at the first shipped schema version " +
-                "(${AppMigrations.FIRST_SHIPPED_SCHEMA_VERSION}); schemas below that were " +
-                "never exported, so a path from them cannot be tested",
+                "(${AppMigrations.FIRST_SHIPPED_SCHEMA_VERSION}); pre-v9 schemas belong in " +
+                "AppMigrations.HISTORICAL",
         ).that(chain.first().startVersion)
             .isEqualTo(AppMigrations.FIRST_SHIPPED_SCHEMA_VERSION)
 
@@ -50,5 +53,24 @@ class AppMigrationsTest {
         assertWithMessage(
             "Migration chain ends at v$reached but AppDatabase.VERSION is $current",
         ).that(reached).isEqualTo(current)
+    }
+
+    @Test
+    fun `historical migrations start below v9 and land exactly on v9`() {
+        for (migration in AppMigrations.HISTORICAL) {
+            assertWithMessage("Historical migration ${migration.startVersion}->${migration.endVersion}")
+                .that(migration.startVersion).isLessThan(AppMigrations.FIRST_SHIPPED_SCHEMA_VERSION)
+            assertWithMessage("Historical migration ${migration.startVersion}->${migration.endVersion}")
+                .that(migration.endVersion).isEqualTo(AppMigrations.FIRST_SHIPPED_SCHEMA_VERSION)
+        }
+        val starts = AppMigrations.HISTORICAL.map { it.startVersion }
+        assertWithMessage("One historical migration per pre-v9 version").that(starts).containsNoDuplicates()
+    }
+
+    @Test
+    fun `the production builder registers historical plus contiguous migrations`() {
+        assertThat(AppMigrations.REGISTERED.toList())
+            .containsExactlyElementsIn(AppMigrations.HISTORICAL.toList() + AppMigrations.ALL.toList())
+        assertThat(AppMigrations.HISTORICAL.map { it.startVersion }).contains(3)
     }
 }

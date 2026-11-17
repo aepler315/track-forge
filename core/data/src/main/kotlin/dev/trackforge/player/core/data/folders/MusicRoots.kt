@@ -1,6 +1,7 @@
 package dev.trackforge.player.core.data.folders
 
 import dev.trackforge.player.core.model.Root
+import dev.trackforge.player.core.model.RootKeys
 import dev.trackforge.player.core.model.RootType
 import java.net.URLDecoder
 
@@ -53,6 +54,15 @@ object MusicRoots {
             },
         )
 
-    fun append(roots: List<Root>, treeUri: String, type: RootType): Root =
-        Root(type = type, treeUri = treeUri, sortOrder = roots.size)
+    /** A new root at the end of the list, keyed by its §4 rootKey ([RootKeys.derive]). */
+    fun append(roots: List<Root>, treeUri: String, type: RootType): Root {
+        val identity = RootKeys.derive(treeUri)
+        return Root(
+            type = type,
+            treeUri = treeUri,
+            sortOrder = roots.size,
+            rootKey = identity?.rootKey,
+            volumeUuid = identity?.volumeUuid,
+        )
+    }
 }

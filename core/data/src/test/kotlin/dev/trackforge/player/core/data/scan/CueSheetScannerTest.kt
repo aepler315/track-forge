@@ -48,6 +48,7 @@ class CueSheetScannerTest {
 
         val upserted = mutableListOf<Song>()
         val songDao = mockk<SongDao> {
+            coEvery { findByIdentity(any(), any(), any()) } returns null
             coEvery { findByDocUri(any()) } answers {
                 val uri = firstArg<String>()
                 upserted.lastOrNull { it.docUri == uri }?.let {
