@@ -78,6 +78,14 @@ public:
     /** Drop a pre-opened next lane (e.g. queue edited). */
     void CancelNext();
 
+    /**
+     * §21.3 offline render harness: render [frames] interleaved stereo float frames
+     * through the exact callback path (lanes → DSP bus → sink input) without Oboe.
+     * Host tests only; never call while a live stream is pulling the callback.
+     * Returns frames rendered (0 when a control publication held the gate).
+     */
+    int RenderOffline(float* out, int frames);
+
     void Play();
     void Pause();
     void Seek(int64_t position_ms);

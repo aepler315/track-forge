@@ -671,6 +671,28 @@ public:
         return oboe::DataCallbackResult::Continue;
     }
 
+    /**
+     * §21.3 offline render harness (R21.3-01): the callback path (gate, loop
+     * mailbox, pending promotion, chunked Render) with float output, driven by the
+     * caller instead of Oboe. Same samples the IAudioSink input would carry.
+     */
+    int RenderOffline(float* out, int32_t numFrames) {
+        if (out == nullptr || numFrames <= 0) return 0;
+        RealtimeScope realtime;
+        RealtimeGate::Read read(gate_);
+        if (!read) {
+            std::memset(out, 0, static_cast<size_t>(numFrames) * kChannelCount * sizeof(float));
+            return 0;
+        }
+        LoopCommand loop;
+        if (loop_mailbox_.Consume(loop)) ApplyLoopCommandRealtime(loop);
+        if (const int command = promotion_.load(std::memory_order_acquire)) PromoteRealtime(command);
+        for (int offset = 0; offset < numFrames; offset += kRenderChunk) {
+            Render(out + static_cast<size_t>(offset) * kChannelCount, std::min(kRenderChunk, numFrames - offset));
+        }
+        return numFrames;
+    }
+
     oboe::DataCallbackResult Render(float* out, int32_t numFrames) {
         const int channels = channel_count_;
         const size_t samples = static_cast<size_t>(numFrames) * static_cast<size_t>(channels);
@@ -1671,6 +1693,7 @@ void Engine::ConfigureOutput(const OutputConfig& config) { impl().ConfigureOutpu
 void Engine::GetOutputInfo(int32_t* out) const { impl_->GetOutputInfo(out); }
 bool Engine::TakeRouteLost() { return impl().TakeRouteLost(); }
 
+int Engine::RenderOffline(float* out, int frames) { return impl().RenderOffline(out, frames); }
 void Engine::Play() { impl().Play(); }
 void Engine::Pause() { impl().Pause(); }
 void Engine::Seek(int64_t position_ms) { impl().Seek(position_ms); }
