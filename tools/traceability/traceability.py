@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Traceability table generator and checker (plan §0.1 [R0.1-04], §21.4 [R21.4-02]).
 
-  python tools/traceability/traceability.py generate   # rewrite docs/traceability.md
-  python tools/traceability/traceability.py check      # every R-id cited in it exists in the plan
+  python tools/traceability/traceability.py generate [OUT]  # rewrite docs/traceability.md (or OUT)
+  python tools/traceability/traceability.py check           # every R-id cited in it exists in the plan
+  python tools/traceability/traceability.py gate M2         # milestone gate: MUSTs with no test/check
 
-`generate` derives the M1 rows from the plan: every bracketed requirement ID, its keyword
+`gate <milestone>` lists that milestone's MUST rows whose status is "missing" (no citing test, no
+citing code, no hand-checked verdict) and exits 1 when there are any: §21.4 [R21.4-02] "a MUST
+with no test or gate blocks its milestone". It reads the plan and sources, not the table.
+
+`generate` derives the M1 and M2 rows from the plan: every bracketed requirement ID, its keyword
 (MUST unless the statement says SHOULD only), its milestone from the section map below
 (§3 milestone list, with per-ID overrides), and the code and test files that cite the ID
 (R0.1-01 says code and tests cite requirements by ID). Status is citation-derived:
@@ -64,6 +69,23 @@ ID_MILESTONE = {
     "R21.4-04": "M2", "R21.4-05": "M3", "R21.4-06": "M4",
     # §20: .wseq import ships with the M1 EQ editors.
     **{f"R20-{n:02d}": "M1" for n in (12, 13, 14, 16, 17)},
+    # --- M2 mapping (package M2-A4, docs/plans/m2-build-plan.json) -------------------------
+    # §4 folder flag resolution and play_events semantics land with M2's folder rules and stats
+    # capture (§3 M2: "Folder rules", "Stats event capture with the full play_events field set").
+    **{f"R4-{n:02d}": "M2" for n in range(3, 12)},
+    # §5 tag masks, compilation/album/artist identity, sort keys, art cache and Library Health are
+    # M2 (§3 M2: folder rules + tag masks + Library Health, art pipeline), not "Scanner v1".
+    **{f"R5-{n:02d}": "M2" for n in range(41, 58)},
+    # Variant offsets: the auto-estimation job, manual nudge and stored-offset lane alignment move
+    # to M3 pending the owner decision (plan notes "Deferred or blocked"; BN-447).
+    "R5-53": "M3", "R5-54": "M3", "R6-18": "M3", "R6-19": "M3", "R10-10": "M3",
+    # §14: capture is M2; dashboards, recaps, retention and scrobbling are M4.
+    **{f"R14-{n:02d}": "M4" for n in range(21, 32)},
+    # §18.7: widget art (R18.7-04) and notification redaction (R18.7-02) are M2 (§3 M2 widgets,
+    # privacy system); the notification itself is M1.
+    "R18.7-02": "M2", "R18.7-04": "M2",
+    # §19.11 scrobbling rows and the scrobble suite are M4.
+    "R19.11-02": "M4", "R19.11-03": "M4", "R19.11-05": "M4", "R21.3-37": "M4",
 }
 
 # §21.4 [R21.4-03] M1 gate each ID primarily feeds.
@@ -79,7 +101,7 @@ GATE = {
     "R21.4-02": "traceability",
 }
 
-# Hand-checked verdicts (G3, 2026-11-17). status, note.
+# Hand-checked verdicts (G3, 2026-11-17; M2-A4 rows below marked "M2-A4"). status, note.
 MANUAL = {
     "R21.3-01": ("partial", "Engine::RenderOffline + offline sink and test clock exist; dither is now seedable (DspBus::SeedDither, BN-200). Per-lane and per-stage taps are not exposed."),
     "R21.3-02": ("covered", "ctest dsp_null"),
@@ -95,7 +117,7 @@ MANUAL = {
     "R21.3-20": ("covered", "OutputProfile precedence tests (resolveActive …, unknown BT → neutral default), per D1 report"),
     "R21.3-24": ("covered", "Robolectric + device AppMigrations tests (BN-102), per D1 report; the .wsbak restore half is M4"),
     "R21.3-30": ("covered", "Cue parser/scanner tests; play_window ctest (BN-099/BN-107), per D1 report"),
-    "R21.3-42": ("covered", "core:settings SettingsRegistryTest (registry vs inventory), per D1 report"),
+    "R21.3-42": ("covered", "M2-A4: core:settings SettingsInventoryTest: registry keys, types, defaults, ranges, steps, options and availability equal docs/settings-inventory.json exactly, and every §19 table row in the plan has an inventory key or a recorded disposition; SettingsRegistryTest: every available key has a production consumer. The 'consumer test' half of R0.1-06 is still only a consumer scan, not a per-key test"),
     "R21.3-48": ("partial", "Build-time gate verify<Variant>Licences + build-logic RulesTest/VendoredArtifactsTest, in check and CI (BN-195, BN-250: also no host paths in the FFmpeg configure line). Runtime half: build_info_jni reads avutil_license, avcodec_license, avformat_license and swresample_license (all four libraries the engine links, BN-290); NativeBuildInfoTest asserts each is 'LGPL version 2.1 or later' plus the configure flags, passed on EMU-35 tf35 x86_64 (I1; avutil-only run on tf35k16 in H4); NativeBuildInfoLicenceTest covers the JNI mapping and the LGPL judgement on the JVM. Still partial only because the 'Gradle dependency-license report' is the hand-kept inventory, a BN-195 interim awaiting owner acceptance (evidence gap, not a cause: the runtime check has not run on arm64)"),
     "R21.3-49": ("partial", "Build-time gates verify<Variant>NativeAlignment/NativePackaging, in check and CI: 16 KB on all ABIs, stripped, build IDs with no exemptions (BN-250). H4, on device: EMU-16K (tf35k16, PAGE_SIZE 16384) boots, loads every packaged .so and passes the instrumented suite 44/44 (BN-284); NativeBuildInfoTest finds soxr cr32s at runtime (x86_64); decode + paused/playing seek smoke passes for FLAC, MP3, Opus, WAV, ALAC, AAC, Vorbis, AIFF, WavPack and DSF on tf35 and tf35k16 (BN-285). Open: APE (no fixture encoder) and arm64 runtime (REF-P)"),
     "R21.3-53": ("partial", "This package checks R-ids cited in traceability.md only; no repo-wide § / R-id citation check"),
@@ -106,7 +128,7 @@ MANUAL = {
     "R21.1-11": ("missing", "FAIL as built: universal unstripped APKs (BN-011)"),
     "R21.1-12": ("missing", "No checked-in 50k fixture generator spec"),
     "R21.2-01": ("partial", "Emulator dumpsys power after 35 s paused (D1); REF-P re-run required"),
-    "R21.4-02": ("covered", "This table + tools/traceability/traceability.py check + TraceabilityCheckTest"),
+    "R21.4-02": ("covered", "This table (M1 and M2 rows since M2-A4) + tools/traceability/traceability.py check + TraceabilityCheckTest; `traceability.py gate M2` lists the M2 MUSTs with no test or check (exit 1 while any remain)"),
     "R21.4-03": ("partial", "See docs/verification/2026-11-17-m1-emulator.md: M1 is not green"),
     "R21.6-02": ("partial", "I3 (BN-320): .github/workflows/nightly-emulator.yml runs connectedDebugAndroidTest nightly on EMU-26 / API 30 / EMU-35 / API 37 / EMU-X / EMU-16K hosted x86_64 emulators. Not yet run on GitHub (it must be merged to main first). Open (BN-321): no fuzzers exist; EMU-X has no posture/resize tests; the API 26 FTS test is M2; KVM on private 2-vCPU runners, API 37 naming and the ps16k image on hosted runners are unverified"),
     "R12-01": ("partial", "Ranges enforced (BN-083); dsp_correctness exercises 16 bands, every type, ±18 dB, Q 0.1–10, preamp −6/+3"),
@@ -135,7 +157,26 @@ MANUAL = {
     "R8.6-08": ("partial", "Resampler quality reaches the engine from the setting (OutputRouteControllerTest, BN-263); recipes fixed to LQ/HQ/VHQ (ctest lane SoxrRecipe, static_assert against soxr.h, BN-267). Equal-rate bypass not re-checked here"),
     "R9.1-08": ("partial", "Five nexts advance five items under the test dispatcher (TransportEventsTest); no single FIFO actor, so production interleaving is not proven"),
     "R9.2-05": ("partial", "Media3 MediaButtonReceiver declared, the one MEDIA_BUTTON receiver in the package (PlaybackResumptionTest manifest case); without it Media3 refuses SystemUI's recent root, the cause of its onConnectFailed. onPlaybackResumption answers the persisted remote-visible queue and saved position (PlaybackResumption, BN-301/BN-302), and Media3 handing it back keeps the restored queue (PlaybackResumptionTest end-to-end PLAY through Media3 1.5.1); a cold-start play before the launch restore prepares and starts the persisted row, Resume on launch on or off (PlaybackControllerTest, BN-303). JVM/Robolectric only: the SystemUI card and a Bluetooth PLAY after process death are not verified on a device"),
-    "R0.1-04": ("partial", "M1 rows only; other milestones listed by count"),
+    "R0.1-04": ("partial", "M1 and M2 rows (M2-A4); M3/M4/deferred listed by count"),
+    # --- M2-A4 (settings inventory, secrets, online client), 2026-11-17 ----------------------
+    "R19-01": ("covered", "M2-A4: every §19 row maps to registry keys or a disposition in docs/settings-inventory.json; SettingsInventoryTest fails on a missing, extra or different key"),
+    "R3-02": ("partial", "M2-A4: §5-§20 requirement IDs map to M1/M2/M3/M4/deferred through SECTION_MILESTONE + ID_MILESTONE; this table lists M1 and M2 rows, later milestones by count. Not every §5-§20 feature without an ID is mapped"),
+    "R4-14": ("partial", "M2-A4: devices.perDeviceRules is a versioned envelope (v2, delaySec→connectDelayMs migration; DeviceRulesTest) and recent searches carry a version (RecentSearchesTest). audio.outputProfiles, eq.presets and reverb.library payloads are not yet versioned"),
+    "R4-15": ("partial", "M2-A4: KeystoreSecretStore (AES-GCM, Keystore key, noBackupFilesDir), DefaultSettingsRepository refuses secret writes, export records presence only, M1 plaintext migrated at launch (SecretStoreTest, SettingsJsonTest, Robolectric with a software key). Not run against the real AndroidKeyStore on a device; logs redaction relies on no value ever being logged"),
+    "R15-05": ("partial", "M2-A4: Discogs/Musixmatch are secret rows backed by SecretStore (SecretStoreTest); the provider UIs that read them are B4/D1"),
+    "R19.10-01": ("partial", "M2-A4: every key/token row is a masked secret, outside the settings table, never exported (SettingsRegistryTest, SettingsJsonTest, SecretStoreTest); the masked editor UI writes through SecretStore only once B4/D1 wire it"),
+    "R15-02": ("partial", "M2-A4: UserAgent.format = TrackForge/<versionName> (<AppIdentity.CONTACT>), versionName from PackageManager, sent by OnlineClient to MusicBrainz and LRCLIB (OnlineClientTest). The contact is the project repo URL pending the owner (BN-452)"),
+    "R15-09": ("covered", "M2-A4: OnlineClient: per-provider token buckets (MusicBrainz ≤1 req/s), serial lanes plus one request in flight app-wide, 429/503 Retry-After (seconds or HTTP-date) with jittered backoff, HTTPS only; MusicBrainzLookup and HttpLrclibClient use it (OnlineClientTest). Discogs ToS verification is D1's"),
+    "R21.3-38": ("partial", "M2-A4: OnlineClientTest covers the UA format, the ≤1 req/s bucket and Retry-After; LRCLIB is keyless; no Genius client exists. 'Musixmatch runs only with a user key' is B4's test"),
+    "R19.10-06": ("covered", "M2-A4: meta.backupTagsBeforeWrite removed (purged on upgrade), always-on info row; DefaultTagEditorRepository backs up unconditionally (TagEditorRoomIntegrationTest with a stale 'false')"),
+    "R14-18": ("partial", "M2-A4: the §19.11 info row states the reversible query-time filter and the unrecoverable earlier drops (SettingsRegistryTest). The play_events KDoc half and the query-time filter itself are B3's"),
+    "R18.1-02": ("covered", "LibraryTabs.libraryViews/toggleLibraryView (LibraryTabsTest); M2-A4 added citations"),
+    "R18.1-03": ("covered", "LibraryTabs.parse keeps legacy ids, libraryViews ignores them (LibraryTabsTest legacy six-tab case); M2-A4 added citations"),
+    "R19.8-01": ("covered", "LibraryTabs.toggleLibraryView refuses the last view (LibraryTabsTest)"),
+    "R19.8-02": ("covered", "Legacy six-tab values read without loss (LibraryTabsTest)"),
+    "R7-20": ("partial", "M2-A4: RecentSearches codec (versioned, capacity 10, nothing recorded in incognito; RecentSearchesTest) and the internal key; the store, toggle wiring and UI are B1/C1"),
+    "R19.13-01": ("partial", "M2-A4: privacy.revealPrivate is a session-only registry row the repository never persists or exports (SettingsJsonTest); reveal-end triggers are D2's"),
+    "R19.11-04": ("partial", "M2-A4: Clear history action + internal history.clearedBefore declared; C4 wires the watermark move"),
 }
 
 SECTIONS_SKIP_DIRS = {".git", "build", ".gradle", "third_party", ".idea", ".claude", "node_modules", ".cxx"}
@@ -241,16 +282,45 @@ def esc(s):
     return s.replace("|", "\\|")
 
 
-def generate():
+def statuses(target_ms):
+    """[(id, keyword, status)] for one milestone, with the same derivation as `generate`."""
     with open(PLAN, encoding="utf-8") as f:
         reqs, order = parse_plan(f.read())
     cites = scan_citations()
-    rows, counts, by_ms = [], {"covered": 0, "partial": 0, "missing": 0}, {}
+    out = []
+    for rid in order:
+        prefix, kw, _ = reqs[rid]
+        if milestone(rid, prefix) != target_ms:
+            continue
+        main, tests = cites.get(rid, ([], []))
+        status = "covered" if tests else ("partial" if main else "missing")
+        if rid in MANUAL:
+            status = MANUAL[rid][0]
+        out.append((rid, kw, status))
+    return out
+
+
+def gate(target_ms):
+    """§21.4 [R21.4-02]: a MUST with no test or gate blocks its milestone."""
+    rows = statuses(target_ms)
+    blocking = [rid for rid, kw, status in rows if kw == "MUST" and status == "missing"]
+    print(f"gate {target_ms}: {len(rows)} requirements, {len(blocking)} MUST rows with no test or check")
+    for rid in blocking:
+        print(f"  {rid}")
+    return 1 if blocking else 0
+
+
+def generate(out=OUT):
+    with open(PLAN, encoding="utf-8") as f:
+        reqs, order = parse_plan(f.read())
+    cites = scan_citations()
+    rows, by_ms = [], {}
+    counts = {ms: {"covered": 0, "partial": 0, "missing": 0} for ms in ("M1", "M2")}
     for rid in order:
         prefix, kw, stmt = reqs[rid]
         ms = milestone(rid, prefix)
         by_ms.setdefault(ms, []).append(rid)
-        if ms not in ("M1", "all"):
+        if ms not in ("M1", "M2", "all"):
             continue
         main, tests = cites.get(rid, ([], []))
         status = "covered" if tests else ("partial" if main else "missing")
@@ -259,19 +329,22 @@ def generate():
             status, note = MANUAL[rid]
         else:
             note = "citation-derived"
-        counts[status] += 1
+        counts["M2" if ms == "M2" else "M1"][status] += 1
         text = stmt if len(stmt) <= 110 else stmt[:107].rstrip() + "…"
-        gate = f"R21.4-03 {GATE[rid]}" if rid in GATE else ("R21.4-03" if ms == "M1" else "every gate")
+        gate = f"R21.4-03 {GATE[rid]}" if rid in GATE else {"M1": "R21.4-03", "M2": "R21.4-04"}.get(ms, "every gate")
         rows.append(f"| {rid} | {kw} | {ms} | {esc(text)} | {short(main)} | {short(tests)} | {gate} | **{status}** | {esc(note)} |")
 
-    must_rows = [r for r in rows if r.split("|")[2].strip() == "MUST"]
-    should_rows = [r for r in rows if r.split("|")[2].strip() == "SHOULD"]
+    def pick(kw, m2):
+        return [r for r in rows if r.split("|")[2].strip() == kw and (r.split("|")[3].strip() == "M2") == m2]
+    must_rows, should_rows = pick("MUST", False), pick("SHOULD", False)
+    m2_must_rows, m2_should_rows = pick("MUST", True), pick("SHOULD", True)
     header = "| ID | Kw | MS | Requirement (plan v1.1, abridged) | Code | Tests | §21.4 gate | Status | Notes |\n|---|---|---|---|---|---|---|---|---|"
     other = "\n".join(
         f"| {ms} | {len(ids)} | {', '.join(ids[:6])}{' …' if len(ids) > 6 else ''} |"
-        for ms, ids in sorted(by_ms.items()) if ms not in ("M1", "all")
+        for ms, ids in sorted(by_ms.items()) if ms not in ("M1", "M2", "all")
     )
-    doc = f"""# Traceability (M1)
+    c1, c2 = counts["M1"], counts["M2"]
+    doc = f"""# Traceability (M1, M2)
 
 Plan: `trackforge-design-plan.md` v1.1. Required by §0.1 [R0.1-04] and §21.4 [R21.4-02]: every requirement ID maps to its milestone, the §21.3 test (or named manual check) that covers it, and the §21.4 gate. A MUST with no test or gate blocks its milestone.
 
@@ -283,7 +356,7 @@ How the rows are derived:
 - **Code / Tests**: source files that cite the ID (R0.1-01 asks code and tests to cite IDs). Up to three are shown.
 - **Status**: *covered* = a test file cites the ID; *partial* = only production code cites it; *missing* = nothing does. That is **citation-derived** and says nothing about what a test asserts. Rows with a note other than "citation-derived" were **hand-checked** (the §21.4 [R21.4-03] gate rows and the rows G3 touched); their verdict overrides the derived one.
 
-Totals for M1 + all rows: covered {counts['covered']}, partial {counts['partial']}, missing {counts['missing']}. Many citation-derived "covered" rows have not been read against their tests, and "missing" often means only that the code does not cite the ID. Treat the table as the starting map that R21.4-02 asks for, not as a gate verdict. The M1 gate verdicts are in `docs/verification/2026-11-17-m1-emulator.md`.
+Totals for M1 + all rows: covered {c1['covered']}, partial {c1['partial']}, missing {c1['missing']}. Totals for M2 rows: covered {c2['covered']}, partial {c2['partial']}, missing {c2['missing']}. Many citation-derived "covered" rows have not been read against their tests, and "missing" often means only that the code does not cite the ID. Treat the table as the starting map that R21.4-02 asks for, not as a gate verdict. The M1 gate verdicts are in `docs/verification/2026-11-17-m1-emulator.md`.
 
 ## M1 MUST requirements
 
@@ -295,15 +368,25 @@ Totals for M1 + all rows: covered {counts['covered']}, partial {counts['partial'
 {header}
 {chr(10).join(should_rows)}
 
-## Requirements outside M1 (not mapped here)
+## M2 MUST requirements
+
+{header}
+{chr(10).join(m2_must_rows)}
+
+## M2 SHOULD requirements
+
+{header}
+{chr(10).join(m2_should_rows)}
+
+## Requirements outside M1 and M2 (not mapped here)
 
 | Milestone | IDs | First IDs |
 |---|---|---|
 {other}
 """
-    with open(OUT, "w", encoding="utf-8", newline="\n") as f:
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write(doc)
-    print(f"wrote {os.path.relpath(OUT, ROOT)}: {len(rows)} rows {counts}")
+    print(f"wrote {out}: {len(rows)} rows {counts}")
 
 
 def check(path=OUT, plan=PLAN):
@@ -322,6 +405,9 @@ def check(path=OUT, plan=PLAN):
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "check"
     if cmd == "generate":
-        generate()
-        sys.exit(check())
+        target = sys.argv[2] if len(sys.argv) > 2 else OUT
+        generate(target)
+        sys.exit(check(target))
+    if cmd == "gate":
+        sys.exit(gate(sys.argv[2] if len(sys.argv) > 2 else "M2"))
     sys.exit(check())
