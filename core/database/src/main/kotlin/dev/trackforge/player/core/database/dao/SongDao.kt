@@ -8,12 +8,15 @@ import kotlinx.coroutines.flow.Flow
 
 /**
  * §4 roots.enabled / §19.1 per-root enable as a query-time filter: a song whose root row exists
- * and is disabled is hidden from every browse/search/playback-context read. A song with no
- * resolved root (or a root row that no longer exists) stays visible — hiding is opt-in by the
- * root, never a side effect of incomplete identity.
+ * and is disabled is hidden from every browse/search/playback-context read. The root is the
+ * song's identity root, or — for rows whose identity is unresolved (NULL rootId: v10 backfill
+ * collision losers, unplaceable rows) — its folder's root. A song with no resolvable root (or a
+ * root row that no longer exists) stays visible — hiding is opt-in by the root, never a side
+ * effect of incomplete identity.
  */
 internal const val SONG_ROOT_ENABLED =
-    "NOT EXISTS (SELECT 1 FROM roots r WHERE r.id = songs.rootId AND r.enabled = 0)"
+    "NOT EXISTS (SELECT 1 FROM roots r WHERE r.enabled = 0 AND r.id = " +
+        "COALESCE(songs.rootId, (SELECT f.rootId FROM folders f WHERE f.id = songs.folderId)))"
 
 @Dao
 interface SongDao {

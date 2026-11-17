@@ -162,8 +162,8 @@ class AppMigrationsRoomTest {
             db.execSQL("INSERT INTO roots (id, type, treeUri, enabled, sortOrder, watch) VALUES (5, 'MAIN', 'content://com.example.cloud/tree/opaque123', 1, 4, 1)")
 
             insertFolder(db, id = 1, rootId = 1, relPath = "", flags = 0)
-            insertFolder(db, id = 2, rootId = 1, relPath = "Artist", flags = 0, parentId = 1)
-            insertFolder(db, id = 3, rootId = 1, relPath = "Artist", flags = 16, parentId = 1) // duplicate
+            insertFolder(db, id = 2, rootId = 1, relPath = "Artist", flags = 0, parentId = 1, disabledTagFields = "GENRE")
+            insertFolder(db, id = 3, rootId = 1, relPath = "Artist", flags = 16, parentId = 1, disabledTagFields = "YEAR,GENRE") // duplicate
             insertFolder(db, id = 4, rootId = 1, relPath = "Artist/Album", flags = 0, parentId = 3)
 
             insertSong(db, id = 1, folderId = 2, fileName = "Song.flac", docUri = doc("Artist/Song.flac"))
@@ -179,6 +179,9 @@ class AppMigrationsRoomTest {
             insertSong(db, id = 6, folderId = 99, fileName = "Lost.flac", docUri = doc("Elsewhere/Lost.flac"))
             // Unresolvable: opaque docUri and no folder → identity stays NULL.
             insertSong(db, id = 7, folderId = 98, fileName = "Cloud.flac", docUri = "content://com.example.cloud/document/zz")
+            // Orphaned folderId with a docUri under an INSTRUMENTAL tree: songs only resolve against
+            // MAIN roots, so the identity stays NULL rather than landing on the instrumental root.
+            insertSong(db, id = 9, folderId = 97, fileName = "Inst.flac", docUri = doc("Inst.flac", INST_DOC_BASE))
             // NFD path is stored NFC.
             insertSong(db, id = 8, folderId = 2, fileName = "Café.flac", docUri = doc("Artist/Café.flac"))
 
@@ -200,6 +203,19 @@ class AppMigrationsRoomTest {
                     "notes, channelIso, metronomeOn) VALUES (1, NULL, 100, 0, 0, 1, 0, 0, 4, 4, 0, 0, '', 0, 0)",
             )
             db.execSQL("INSERT INTO play_events (songId, startedAt, msListened, completed, variantMode, stemsAltered, tempoAtPlay, pitchAtPlay) VALUES (2, 1, 1, 1, 'MAIN', 0, 1, 0)")
+            // Contexts that encode the duplicate folder id (3) must follow the merge.
+            db.execSQL(
+                "INSERT INTO playback_state (id, currentQueueItemId, positionMs, shuffleMode, repeatMode, variantMode, " +
+                    "contextType, contextId) VALUES (0, NULL, 0, 'OFF', 'OFF', 'MAIN', 'folder', '3')",
+            )
+            db.execSQL(
+                "INSERT INTO play_events (songId, startedAt, msListened, completed, variantMode, stemsAltered, tempoAtPlay, " +
+                    "pitchAtPlay, contextType, contextId) VALUES (1, 2, 1, 1, 'MAIN', 0, 1, 0, 'album', '3' || char(1) || 'Album')",
+            )
+            db.execSQL(
+                "INSERT INTO play_events (songId, startedAt, msListened, completed, variantMode, stemsAltered, tempoAtPlay, " +
+                    "pitchAtPlay, contextType, contextId) VALUES (1, 3, 1, 1, 'MAIN', 0, 1, 0, 'album', '31' || char(1) || 'Other')",
+            )
         }
 
         val db = helper.runMigrationsAndValidate(dbName, 10, true, *AppMigrations.ALL)
@@ -217,6 +233,7 @@ class AppMigrationsRoomTest {
         assertThat(identity(6)).isEqualTo(Triple(1L, "Elsewhere/Lost.flac", 0))
         assertThat(identity(7)).isEqualTo(Triple(null, null, 0))
         assertThat(identity(8)).isEqualTo(Triple(1L, "Artist/Café.flac", 0))
+        assertThat(identity(9)).isEqualTo(Triple(null, null, 0))
 
         // History of the loser is untouched (R4-02).
         db.query("SELECT COUNT(*) FROM play_events WHERE songId = 2").use {
@@ -224,11 +241,23 @@ class AppMigrationsRoomTest {
         }
 
         // Folder duplicates merged into the lowest id, flags OR-ed, references re-pointed.
-        db.query("SELECT id, flags FROM folders WHERE rootId = 1 AND relPath = 'Artist'").use {
+        db.query("SELECT id, flags, disabledTagFields FROM folders WHERE rootId = 1 AND relPath = 'Artist'").use {
             assertThat(it.count).isEqualTo(1)
             it.moveToFirst()
             assertThat(it.getLong(0)).isEqualTo(2)
             assertThat(it.getInt(1)).isEqualTo(16)
+            // Tag masks are unioned (fail closed), like the flags.
+            assertThat(it.getString(2).split(',')).containsExactly("GENRE", "YEAR")
+        }
+        db.query("SELECT contextType, contextId FROM playback_state").use {
+            it.moveToFirst()
+            assertThat(it.getString(0)).isEqualTo("folder")
+            assertThat(it.getString(1)).isEqualTo("2")
+        }
+        db.query("SELECT contextId FROM play_events WHERE contextType = 'album' ORDER BY startedAt").use {
+            val ids = buildList { while (it.moveToNext()) add(it.getString(0)) }
+            // Only the exact "3<SOH>" prefix moves; folder 31's album context is untouched.
+            assertThat(ids).containsExactly("2\u0001Album", "31\u0001Other").inOrder()
         }
         db.query("SELECT folderId FROM songs WHERE id = 2").use { it.moveToFirst(); assertThat(it.getLong(0)).isEqualTo(2) }
         db.query("SELECT parentId FROM folders WHERE id = 4").use { it.moveToFirst(); assertThat(it.getLong(0)).isEqualTo(2) }
@@ -336,7 +365,15 @@ class AppMigrationsRoomTest {
         return openHelper.writableDatabase
     }
 
-    private fun insertFolder(db: SupportSQLiteDatabase, id: Long, rootId: Long, relPath: String, flags: Int, parentId: Long? = null) {
+    private fun insertFolder(
+        db: SupportSQLiteDatabase,
+        id: Long,
+        rootId: Long,
+        relPath: String,
+        flags: Int,
+        parentId: Long? = null,
+        disabledTagFields: String = "",
+    ) {
         db.insert(
             "folders",
             SQLiteDatabase.CONFLICT_ABORT,
@@ -347,7 +384,7 @@ class AppMigrationsRoomTest {
                 put("parentId", parentId)
                 put("flags", flags)
                 put("flagsRecursive", 0)
-                put("disabledTagFields", "")
+                put("disabledTagFields", disabledTagFields)
                 put("compilationMode", "AUTO")
             },
         )

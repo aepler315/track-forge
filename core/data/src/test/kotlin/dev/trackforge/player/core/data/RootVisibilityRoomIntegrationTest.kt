@@ -140,6 +140,25 @@ class RootVisibilityRoomIntegrationTest {
     }
 
     @Test
+    fun `songs with unresolved identity follow their folder's root`() = runBlocking<Unit> {
+        // e.g. a v10 backfill collision loser: rootId NULL, but its folder belongs to the root.
+        val rootId = db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main"))
+        val folderId = db.folderDao().upsert(Folder(rootId = rootId, relPath = ""))
+        db.songDao().upsert(
+            Song(
+                folderId = folderId, normKey = "loser", fileName = "Loser.flac", docUri = "doc://loser",
+                title = "Loser", artist = null, albumArtist = null, album = null,
+            ),
+        )
+        assertThat(library.observeAllSongs().first().map { it.title }).containsExactly("Loser")
+
+        setEnabled(rootId, false)
+        assertThat(library.observeAllSongs().first()).isEmpty()
+        assertThat(db.songDao().getAllActive()).isEmpty()
+        assertThat(search.searchSongs("loser")).isEmpty()
+    }
+
+    @Test
     fun `instrumental and stems of disabled variant roots are not offered`() = runBlocking<Unit> {
         val mainRoot = db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main"))
         val instRoot = db.rootDao().upsert(Root(type = RootType.INSTRUMENTAL, treeUri = "inst"))

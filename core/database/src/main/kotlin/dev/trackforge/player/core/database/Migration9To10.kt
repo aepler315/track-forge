@@ -88,11 +88,18 @@ internal object Migration9To10 : Migration(9, 10) {
     }
 
     private fun mergeDuplicateFolders(db: SupportSQLiteDatabase) {
-        data class FolderRow(val id: Long, val rootId: Long, val relPath: String, val flags: Int, val recursive: Int)
+        data class FolderRow(
+            val id: Long,
+            val rootId: Long,
+            val relPath: String,
+            val flags: Int,
+            val recursive: Int,
+            val disabledTagFields: String,
+        )
         val all = mutableListOf<FolderRow>()
-        db.query("SELECT id, rootId, relPath, flags, flagsRecursive FROM folders ORDER BY id").use { c ->
+        db.query("SELECT id, rootId, relPath, flags, flagsRecursive, disabledTagFields FROM folders ORDER BY id").use { c ->
             while (c.moveToNext()) {
-                all += FolderRow(c.getLong(0), c.getLong(1), c.getString(2), c.getInt(3), c.getInt(4))
+                all += FolderRow(c.getLong(0), c.getLong(1), c.getString(2), c.getInt(3), c.getInt(4), c.getString(5) ?: "")
             }
         }
         all.groupBy { it.rootId to it.relPath }.values.filter { it.size > 1 }.forEach { group ->
@@ -100,20 +107,48 @@ internal object Migration9To10 : Migration(9, 10) {
             val losers = group.drop(1)
             val flags = group.fold(0) { acc, f -> acc or f.flags }
             val recursive = group.fold(0) { acc, f -> acc or f.recursive }
+            // Tag masks are unioned for the same fail-closed reason (TagMaskField names, comma list).
+            val tagMask = group.flatMap { f -> f.disabledTagFields.split(',').map { it.trim() } }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .joinToString(",")
             db.execSQL(
-                "UPDATE folders SET flags = ?, flagsRecursive = ? WHERE id = ?",
-                arrayOf<Any>(flags, recursive, keep.id),
+                "UPDATE folders SET flags = ?, flagsRecursive = ?, disabledTagFields = ? WHERE id = ?",
+                arrayOf<Any>(flags, recursive, tagMask, keep.id),
             )
             for (loser in losers) {
                 db.execSQL("UPDATE songs SET folderId = ? WHERE folderId = ?", arrayOf<Any>(keep.id, loser.id))
                 db.execSQL("UPDATE folders SET parentId = ? WHERE parentId = ?", arrayOf<Any>(keep.id, loser.id))
+                repointFolderContexts(db, from = loser.id, to = keep.id)
                 db.execSQL("DELETE FROM folders WHERE id = ?", arrayOf<Any>(loser.id))
             }
         }
     }
 
+    /**
+     * Playback/history contexts that encode a folder id (PlaybackContext: `folder` = the id,
+     * `album` = `<folderId>\u0001<title>`) follow a merged folder so a restored context keeps
+     * its pool and stats drill-downs keep their source.
+     */
+    private fun repointFolderContexts(db: SupportSQLiteDatabase, from: Long, to: Long) {
+        val fromAlbumPrefix = "$from\u0001"
+        val toAlbumPrefix = "$to\u0001"
+        for (table in listOf("playback_state", "play_events")) {
+            db.execSQL(
+                "UPDATE `$table` SET contextId = ? WHERE contextType = 'folder' AND contextId = ?",
+                arrayOf<Any>(to.toString(), from.toString()),
+            )
+            db.execSQL(
+                "UPDATE `$table` SET contextId = ? || substr(contextId, ?) " +
+                    "WHERE contextType = 'album' AND substr(contextId, 1, ?) = ?",
+                arrayOf<Any>(toAlbumPrefix, fromAlbumPrefix.length + 1, fromAlbumPrefix.length, fromAlbumPrefix),
+            )
+        }
+    }
+
     private fun backfillSongIdentity(db: SupportSQLiteDatabase, roots: List<RootRow>) {
         data class Resolved(val id: Long, val rootId: Long, val relPath: String, val cueTrackNo: Int)
+        val mainRoots = roots.filter { it.type == "MAIN" }
         val candidates = mutableListOf<Resolved>()
         db.query(
             "SELECT s.id, s.fileName, s.docUri, s.isCueChild, f.rootId, f.relPath " +
@@ -135,8 +170,9 @@ internal object Migration9To10 : Migration(9, 10) {
                     val folderRelPath = c.getString(5)
                     c.getLong(4) to (if (folderRelPath.isEmpty()) fileName else "$folderRelPath/$fileName")
                 } else {
-                    // Orphaned folderId: fall back to the document ID under a root's tree.
-                    resolveUnderRoots(roots, docUri) ?: continue
+                    // Orphaned folderId: fall back to the document ID under a MAIN root's tree
+                    // (songs never belong to INSTRUMENTAL/STEMS roots).
+                    resolveUnderRoots(mainRoots, docUri) ?: continue
                 }
                 candidates += Resolved(id, rootId, nfc(relPath), cueTrackNo)
             }
