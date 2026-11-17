@@ -64,3 +64,7 @@ endfunction()
 # §21.3 DSP null tests (R21.3-02) + limiter transparency (R21.3-03).
 tf_engine_test(null_tests null_tests.cpp)
 add_test(NAME dsp_null COMMAND null_tests)
+
+# §8.1 dual front end, R8.3-02 gapless step, §9 stem queue transitions.
+tf_engine_test(xfade_tests xfade_tests.cpp)
+add_test(NAME dual_front_end COMMAND xfade_tests)
