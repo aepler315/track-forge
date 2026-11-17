@@ -151,6 +151,15 @@ class DatabaseOpenGuardTest {
     }
 
     @Test
+    fun `interrupted staging copies are removed on the next backup`() {
+        val stale = File(backupDir, "trackforge-5-v9-to-v10.tmp").apply { mkdirs() }
+        File(stale, dbName).writeText("partial")
+        guard().check(createDb(9))
+        assertThat(stale.exists()).isFalse()
+        assertThat(backupSets().map { it.name }).containsExactly("trackforge-1000-v9-to-v10")
+    }
+
+    @Test
     fun `newer version is refused with a clear error and left untouched`() {
         val file = createDb(11)
         val before = file.readBytes()

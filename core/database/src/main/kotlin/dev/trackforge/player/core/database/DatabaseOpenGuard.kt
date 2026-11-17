@@ -66,8 +66,11 @@ class DatabaseOpenGuard(
         val stamp = clock()
         val from = if (fromVersion == UNKNOWN_VERSION) "unknown" else fromVersion.toString()
         val set = File(backupDir, "$SET_PREFIX$stamp-v$from-to-v$targetVersion")
-        val staging = File(backupDir, "${set.name}.tmp")
-        staging.deleteRecursively()
+        val staging = File(backupDir, "${set.name}$STAGING_SUFFIX")
+        // A copy interrupted by process death leaves a full-size staging dir; never keep those.
+        backupDir.listFiles().orEmpty()
+            .filter { it.name.startsWith(SET_PREFIX) && it.name.endsWith(STAGING_SUFFIX) }
+            .forEach { it.deleteRecursively() }
         if (!staging.mkdirs()) throw IOException("Cannot create database backup directory $staging")
         try {
             for (suffix in SIBLING_SUFFIXES) {
@@ -87,7 +90,7 @@ class DatabaseOpenGuard(
     /** Keeps the newest [keepBackups] complete sets (ordered by their embedded timestamp). */
     private fun prune() {
         val sets = backupDir.listFiles().orEmpty()
-            .filter { it.isDirectory && it.name.startsWith(SET_PREFIX) && !it.name.endsWith(".tmp") }
+            .filter { it.isDirectory && it.name.startsWith(SET_PREFIX) && !it.name.endsWith(STAGING_SUFFIX) }
             .mapNotNull { dir -> setTimestamp(dir.name)?.let { it to dir } }
             .sortedByDescending { it.first }
         sets.drop(keepBackups).forEach { (_, dir) -> dir.deleteRecursively() }
@@ -99,6 +102,7 @@ class DatabaseOpenGuard(
         /** [Outcome.BackedUp.fromVersion] when the on-disk version could not be read. */
         const val UNKNOWN_VERSION = -1
         private const val SET_PREFIX = "trackforge-"
+        private const val STAGING_SUFFIX = ".tmp"
         private val SIBLING_SUFFIXES = listOf("", "-wal", "-shm")
 
         private fun setTimestamp(name: String): Long? =
