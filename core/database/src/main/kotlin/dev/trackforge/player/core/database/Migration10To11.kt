@@ -125,7 +125,7 @@ internal object Migration10To11 : Migration(10, 11) {
     internal const val SQL_UUID_V4 =
         "(lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || " +
             "substr(lower(hex(randomblob(2))), 2) || '-' || " +
-            "substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || " +
+            "substr('89ab', 1 + (random() & 3), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || " +
             "lower(hex(randomblob(6))))"
 
     private fun createTables(db: SupportSQLiteDatabase) {

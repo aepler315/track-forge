@@ -39,6 +39,8 @@ class PlaybackPresentation @Inject constructor(
             playbackState = if (current == null && session.currentEntry != null) {
                 session.playbackState.copy(currentQueueItemId = null, contextType = null, contextId = null)
             } else session.playbackState,
+            // A hidden current row reveals nothing about itself, its availability included.
+            currentUnavailable = session.currentUnavailable.takeIf { current != null },
         )
     }
 }
