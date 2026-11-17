@@ -16,7 +16,14 @@ import javax.inject.Singleton
 /**
  * Builds a [DspConfig] from song tags + global settings + the active [OutputProfile]
  * + optional [PracticeState] stretch/pitch.
- * Used by prepare-time DSP and route-change re-apply so both paths stay in sync.
+ * Used by prepare-time DSP, route-change and live settings re-apply so all paths stay in sync.
+ *
+ * Profile precedence (§12 R12-21, §19.4 R19.4-01, §21.3 R21.3-20):
+ * - a bound EQ / reverb preset overrides the global §19.5 toggle (on even when the global is off);
+ *   an unbound field follows the global toggle and the global working set;
+ * - a non-null `limiterOn` overrides the global `audio.limiter`; null follows it;
+ * - profiles carry no volume (R12-18): output gain stays unity, volume is the device rule's
+ *   STREAM_MUSIC percent (§17).
  */
 @Singleton
 class PlaybackDspBuilder @Inject constructor(
@@ -58,7 +65,7 @@ class PlaybackDspBuilder @Inject constructor(
             "32f" -> 32
             else -> 0
         }
-        val limiterDefault = settings.observeValue("audio.limiter").first().toBooleanStrictOrNull() ?: true
+        val globalLimiterOn = settings.observeValue("audio.limiter").first().toBooleanStrictOrNull() ?: true
         val globalEqOn = settings.observeValue("eq.enabled").first().toBooleanStrictOrNull() ?: false
         val boundEq = profile?.eqPresetId?.takeIf { it.isNotBlank() }?.let { eqPresets.getById(it) }
         val eqOn = boundEq != null || globalEqOn
@@ -89,12 +96,13 @@ class PlaybackDspBuilder @Inject constructor(
             eqEnabled = eqOn && eqSource != null,
             eqPreampDb = eqSource?.preampDb ?: 0f,
             eqBands = eqSource?.let { EqPresetStore.toEngineBands(it.bands) }.orEmpty(),
-            limiterOn = profile?.limiterOn ?: limiterDefault,
+            limiterOn = profile?.limiterOn ?: globalLimiterOn,
             limiterCeilingDb = settings.observeValue("audio.limiterCeilingDb").first()
                 .toFloatOrNull() ?: -0.5f,
             ditherOn = settings.observeValue("audio.dither").first().toBooleanStrictOrNull() ?: true,
             outputBitDepth = outputBits,
-            masterVolume = profile?.volumePreset?.coerceIn(0f, 1f) ?: 1f,
+            // R12-18: no per-profile volume; system STREAM_MUSIC is the only volume control.
+            masterVolume = 1f,
             sampleRate = song?.sampleRate?.takeIf { it > 0 } ?: 48000,
             balance = profile?.balance?.coerceIn(-1f, 1f) ?: 0f,
             width = profile?.width?.coerceIn(0f, 2f) ?: 1f,

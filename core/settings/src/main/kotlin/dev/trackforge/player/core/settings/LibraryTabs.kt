@@ -18,8 +18,11 @@ data class LibraryTab(
 )
 
 /**
- * §19.8 Library tabs: reorder + toggle. Stored as JSON
- * `[{"id":"artists","on":true}, ...]`. Blank/invalid → all six on in spec order.
+ * §19.8 Library views (BN-002): Artists · Albums · Songs, reorder/hide, at least one visible.
+ * Folders, Playlists and Search are fixed primary destinations and Queue is a toolbar action,
+ * so the legacy folders/playlists/queue entries of the stored six-id list are tolerated on
+ * parse but never customize navigation ([libraryViews]). Stored as JSON
+ * `[{"id":"artists","on":true}, ...]` under the unchanged key `ui.libraryTabs` (R19-06).
  */
 object LibraryTabs {
     val VIEW_IDS = setOf("songs", "albums", "artists")

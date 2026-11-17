@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -1080,6 +1081,31 @@ class PlaybackControllerTest {
         scope.runCurrent()
         assertThat(engine.lastDsp?.tempoRatio).isWithin(0.01f).of(0.75f)
         assertThat(engine.lastDsp?.pitchSemitones).isWithin(0.01f).of(2f)
+    }
+
+    @Test
+    fun `reapplyDsp applies a live settings change and keeps the practice tempo`() = runTest {
+        val dispatcher = StandardTestDispatcher()
+        val scope = TestScope(dispatcher)
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val practice = FakePracticeRepository()
+        val settings = FakeSettingsRepository()
+        val controller = controller(queue, engine, scope, settings = settings, practice = practice)
+
+        queue.seedSongs(sampleSong(id = 1, durationMs = 10_000))
+        controller.playSong(1)
+        scope.runCurrent()
+        controller.setPracticeSpeed(1, 75)
+        scope.runCurrent()
+        assertThat(engine.lastDsp?.limiterOn).isTrue()
+
+        settings.put("audio.limiter", "false")
+        scope.launch { controller.reapplyDsp() }
+        scope.runCurrent()
+
+        assertThat(engine.lastDsp?.limiterOn).isFalse()
+        assertThat(engine.lastDsp?.tempoRatio).isWithin(0.01f).of(0.75f)
     }
 
     @Test

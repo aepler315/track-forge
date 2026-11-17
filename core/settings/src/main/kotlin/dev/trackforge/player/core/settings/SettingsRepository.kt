@@ -12,6 +12,13 @@ interface SettingsRepository {
 
     suspend fun setValue(key: String, value: String)
 
+    /**
+     * R19.10-02: erases stored values of removed keys listed in
+     * [SettingsRegistry.purgeOnUpgrade] (the `meta.geniusKey` secret) so they do not linger on
+     * disk. Run once per launch; writes only when such a key still holds a value.
+     */
+    suspend fun purgeRemovedKeys() {}
+
     // --- Convenience typed accessors for live consumers -------------------------
 
     val instrumentalSuffixes: Flow<List<String>>

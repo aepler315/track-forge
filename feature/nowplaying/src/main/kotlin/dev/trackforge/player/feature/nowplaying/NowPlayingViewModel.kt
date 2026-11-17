@@ -36,6 +36,7 @@ import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.StemSet
 import dev.trackforge.player.core.model.VariantMode
 import dev.trackforge.player.core.model.VariantType
+import dev.trackforge.player.core.settings.LyricsFontSize
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -203,12 +204,7 @@ class NowPlayingViewModel @Inject constructor(
                 ) { btn, font, hi, tap ->
                     LyricsPrefs(
                         button = btn != "false",
-                        fontSp = when (font) {
-                            "s" -> 14
-                            "l" -> 20
-                            "xl" -> 24
-                            else -> 16
-                        },
+                        fontSp = LyricsFontSize.parseSp(font),
                         highlight = hi != "false",
                         tapToSeek = tap != "false",
                     )
