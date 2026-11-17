@@ -9,7 +9,9 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.trackforge.player.core.data.health.DefaultLibraryHealthRepository
+import dev.trackforge.player.core.data.health.LibraryHealthPlaybackReporter
 import dev.trackforge.player.core.data.health.LibraryHealthRepository
+import dev.trackforge.player.core.data.health.PlaybackHealthReporter
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.playback.AudioEngine
 import dev.trackforge.player.core.data.playback.NativeAudioEngine
@@ -77,6 +79,9 @@ abstract class DataModule {
 
     @Binds
     abstract fun bindRootRecovery(impl: DefaultRootRecovery): RootRecovery
+
+    @Binds
+    abstract fun bindPlaybackHealthReporter(impl: LibraryHealthPlaybackReporter): PlaybackHealthReporter
 
     @Binds
     abstract fun bindVolumeMountSource(impl: BroadcastVolumeMountSource): VolumeMountSource

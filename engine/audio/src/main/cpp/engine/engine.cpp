@@ -450,15 +450,21 @@ public:
         const int64_t clamped = ClampMs(position_ms, duration);
         DspBus::Instance().RequestDiscontinuity();
         position_ms_.store(clamped, std::memory_order_release);
-        ended_.store(duration > 0 && clamped >= duration, std::memory_order_release);
+        next_token_.store(0, std::memory_order_release);
+        // §8.3b events before the ended flag (see MarkEndedRealtime).
+        PostEvent(TransportEventType::Discontinuity, engine_frames_.load(std::memory_order_acquire),
+                  current_token_.load(std::memory_order_acquire), clamped, 1);
+        const bool atEnd = duration > 0 && clamped >= duration;
+        if (atEnd) {  // a seek to the end ends the item
+            PostEvent(TransportEventType::EndOfStream, engine_frames_.load(std::memory_order_acquire),
+                      current_token_.load(std::memory_order_acquire));
+        }
+        ended_.store(atEnd, std::memory_order_release);
         if (StemCountUnlocked() > 0) {
             SeekStemsUnlocked(clamped);
         } else if (has_primary_.load(std::memory_order_acquire) && primary_) {
             primary_->Seek(clamped);
         }
-        next_token_.store(0, std::memory_order_release);
-        PostEvent(TransportEventType::Discontinuity, engine_frames_.load(std::memory_order_acquire),
-                  current_token_.load(std::memory_order_acquire), clamped, 1);
     }
 
     void Release() {
@@ -1157,10 +1163,11 @@ private:
         render_frame_ += frames;
         engine_frames_.store(render_frame_, std::memory_order_release);
     }
+    /** The event is published before the flag, so a drainer that has seen the flag finds it. */
     void MarkEndedRealtime() {
-        ended_.store(true, std::memory_order_release);
         PostEvent(TransportEventType::EndOfStream, ChunkFrame(chunk_src_frames_),
                   current_token_.load(std::memory_order_relaxed));
+        ended_.store(true, std::memory_order_release);
     }
     void PostDecodeError(int64_t token, bool advanced) {
         const int64_t frame = realtimeThread ? ChunkFrame(0) : engine_frames_.load(std::memory_order_acquire);

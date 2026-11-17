@@ -10,6 +10,7 @@ import dev.trackforge.player.core.data.output.AudioRouteMonitor
 import dev.trackforge.player.core.data.output.OutputProfileStore
 import dev.trackforge.player.core.data.output.PlaybackDspBuilder
 import dev.trackforge.player.core.data.privacy.PrivacyController
+import dev.trackforge.player.core.data.health.PlaybackHealthReporter
 import dev.trackforge.player.core.data.scan.RootRecovery
 import dev.trackforge.player.core.data.stats.ListenRecorder
 import dev.trackforge.player.core.data.stats.ListeningClock
@@ -56,6 +57,13 @@ import org.junit.jupiter.api.Test
 class TransportEventsTest {
 
     private class Rig(val scope: TestScope) {
+        /** Library Health decode-failure records (§8.3b R8.3b-05), in order. */
+        val healthRecords = mutableListOf<Pair<Long, String>>()
+        private val health = object : PlaybackHealthReporter {
+            override suspend fun recordDecodeFailure(song: Song, playedUri: String) {
+                healthRecords += song.id to playedUri
+            }
+        }
         val queue = PlaybackControllerTest.FakeQueueRepository()
         val engine = SimulatedAudioEngine(scope)
         val library = PlaybackControllerTest.FakeLibraryRepository().apply {
@@ -90,7 +98,7 @@ class TransportEventsTest {
             every { practice.observeLoops(any()) } returns flowOf(emptyList())
             controller = PlaybackController(
                 queue, library, engine, settings, dsp, OutputProfileStore(settings), route, silence, practice,
-                listens, scope, RootRecovery.None,
+                listens, scope, RootRecovery.None, health,
             )
         }
 
@@ -276,6 +284,112 @@ class TransportEventsTest {
         scope.runCurrent()
         assertThat(rig.currentId()).isEqualTo(songs[5].id)
         assertThat(rig.engine.state.value.isPlaying).isTrue()
+    }
+
+    /** R21.3-15 / R8.3b-03: the item transition happens at the boundary's presentation time. */
+    @Test
+    fun `metadata flips at the audible frame, not at the decoder switch`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val rig = Rig(scope)
+        rig.engine.nanoClock = { scope.testScheduler.currentTime * 1_000_000L }
+        rig.engine.outputLatencyMs = 300
+        val (a, b) = rig.songs(2, 1_000)
+        rig.controller.playSongIds(listOf(a.id, b.id))
+        scope.runCurrent()
+        var waited = 0
+        while (rig.engine.promotions == 0 && waited < 3_000) {
+            scope.advanceTimeBy(20)
+            scope.runCurrent()
+            waited += 20
+        }
+        assertThat(rig.engine.promotions).isEqualTo(1)
+        val boundary = rig.engine.emittedEvents.last { it.type == TransportEvent.Type.TrackBoundary }
+        val audibleAtMs = boundary.presentationNanos / 1_000_000L
+        // The decoder is on b already; the session keeps a until b is audible.
+        assertThat(rig.engine.state.value.preparedUri).isEqualTo(b.docUri)
+        assertThat(rig.currentId()).isEqualTo(a.id)
+        scope.advanceTimeBy(audibleAtMs - 10 - scope.testScheduler.currentTime)
+        scope.runCurrent()
+        assertThat(rig.currentId()).isEqualTo(a.id)
+        scope.advanceTimeBy(20)
+        scope.runCurrent()
+        assertThat(rig.currentId()).isEqualTo(b.id)
+    }
+
+    /** R8.3b-05 (BN-231/BN-233): the engine cuts to the pre-opened next item itself; Health records a. */
+    @Test
+    fun `a mid-track decode error with the next item pre-opened advances at once and records it`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val rig = Rig(scope)
+        val (a, b, c) = rig.songs(3, 1_000)
+        rig.engine.midTrackFailures = mapOf(a.docUri to 600L)
+        rig.controller.playSongIds(listOf(a.id, b.id, c.id))
+        scope.runCurrent()
+        scope.advanceTimeBy(700)
+        scope.runCurrent()
+
+        assertThat(rig.currentId()).isEqualTo(b.id)
+        assertThat(rig.engine.state.value.preparedUri).isEqualTo(b.docUri)
+        assertThat(rig.engine.state.value.isPlaying).isTrue()
+        assertThat(rig.engine.state.value.error).isNull()
+        assertThat(rig.engine.preparedUris).doesNotContain(b.docUri) // no hard prepare: the engine joined
+        assertThat(rig.healthRecords).containsExactly(a.id to a.docUri)
+        val types = rig.engine.emittedEvents.map { it.type }
+        val err = types.indexOf(TransportEvent.Type.DecodeError)
+        assertThat(err).isAtLeast(0)
+        assertThat(types[err + 1]).isEqualTo(TransportEvent.Type.TrackBoundary)
+        assertThat(rig.controller.session.value.playWhenReady).isTrue()
+    }
+
+    /** R8.3b-05: no next item open yet — the engine stops and reports; the host hard-cuts. */
+    @Test
+    fun `a mid-track decode error before the pre-open hard-cuts to the next item and records it`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val rig = Rig(scope)
+        val (a, b) = rig.songs(2, 60_000)
+        rig.engine.midTrackFailures = mapOf(a.docUri to 1_000L)
+        rig.controller.playSongIds(listOf(a.id, b.id))
+        scope.runCurrent()
+        scope.advanceTimeBy(1_500)
+        scope.runCurrent()
+
+        assertThat(rig.currentId()).isEqualTo(b.id)
+        assertThat(rig.engine.state.value.preparedUri).isEqualTo(b.docUri)
+        assertThat(rig.engine.state.value.isPlaying).isTrue()
+        assertThat(rig.engine.state.value.error).isNull()
+        assertThat(rig.healthRecords).containsExactly(a.id to a.docUri)
+        assertThat(rig.controller.session.value.playWhenReady).isTrue()
+    }
+
+    @Test
+    fun `three mid-track decode errors in a row stop playback`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val rig = Rig(scope)
+        val songs = rig.songs(5, 60_000)
+        rig.engine.midTrackFailures = songs.take(3).associate { it.docUri to 400L }
+        rig.controller.playSongIds(songs.map { it.id })
+        scope.runCurrent()
+        repeat(10) {
+            scope.advanceTimeBy(500)
+            scope.runCurrent()
+        }
+
+        assertThat(rig.currentId()).isEqualTo(songs[2].id)
+        assertThat(rig.engine.preparedUris).doesNotContain(songs[3].docUri)
+        assertThat(rig.controller.session.value.playWhenReady).isFalse()
+        assertThat(rig.healthRecords.map { it.first }).containsExactly(songs[0].id, songs[1].id, songs[2].id).inOrder()
+    }
+
+    @Test
+    fun `a prepare-time decode error is recorded in Library Health too`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val rig = Rig(scope)
+        val (a, b) = rig.songs(2, 1_000)
+        rig.engine.failingUris = setOf(a.docUri)
+        rig.controller.playSongIds(listOf(a.id, b.id))
+        scope.runCurrent()
+        assertThat(rig.currentId()).isEqualTo(b.id)
+        assertThat(rig.healthRecords).containsExactly(a.id to a.docUri)
     }
 
     @Test

@@ -3,8 +3,10 @@ package dev.trackforge.player.core.data.playback
 import dev.trackforge.player.engine.audio.DspConfig
 import dev.trackforge.player.engine.audio.OutputConfig
 import dev.trackforge.player.engine.audio.OutputStreamInfo
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * Decode/render backend for a single prepared URI (§8). Media3 never implements this —
@@ -14,6 +16,19 @@ import kotlinx.coroutines.flow.asStateFlow
 interface AudioEngine {
     fun rejectPreparation(uri: String, message: String) { release() }
     val state: StateFlow<EnginePlaybackState>
+
+    /**
+     * §8.3b [R8.3b-01] typed transport events, in engine order, never merged or coalesced
+     * (BN-232). [state] already reflects an event when it is emitted. Engines without an event
+     * ring emit nothing.
+     */
+    val transportEvents: Flow<TransportEvent> get() = emptyFlow()
+
+    /** The engine's token for the current item (matches [TransportEvent.itemToken]); 0 when unknown. */
+    fun currentItemToken(): Long = 0L
+
+    /** The clock [TransportEvent.presentationNanos] is on (CLOCK_MONOTONIC). */
+    fun monotonicNanos(): Long = System.nanoTime()
 
     /**
      * Load [uri] (typically a SAF document URI string) and set duration/start position.
