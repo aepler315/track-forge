@@ -22,6 +22,9 @@ class SetupFlowTest {
         val variants = SetupFlow(step = SetupStep.VARIANTS)
         assertThat(variants.next(hasMainRoot = true).step).isEqualTo(SetupStep.SCANNING)
         assertThat(variants.onVariantAdded().next(true).step).isEqualTo(SetupStep.SCANNING)
+        // Entering the scan step with the chain already idle goes straight to the card (emulator find).
+        assertThat(variants.next(true).onScanState(scanning = false).step).isEqualTo(SetupStep.DONE)
+        assertThat(variants.next(true).onScanState(scanning = true).step).isEqualTo(SetupStep.SCANNING)
     }
 
     @Test

@@ -385,7 +385,7 @@ public:
                 StartIncomingStemsUnlocked();
             }
             playing_.store(true, std::memory_order_release);
-            if (stream_ && stream_->requestStart() != oboe::Result::OK) { failure_.store(3); playing_.store(false); }
+            if (!RequestStartLocked()) { failure_.store(3); playing_.store(false); }
         }
     }
 
@@ -700,11 +700,11 @@ public:
             if (StemCountUnlocked() > 0) {
                 StartStemsUnlocked();
                 playing_.store(true, std::memory_order_release);
-                if (stream_ && stream_->requestStart() != oboe::Result::OK) { failure_.store(3); playing_.store(false); }
+                if (!RequestStartLocked()) { failure_.store(3); playing_.store(false); }
             } else if (has_primary_.load(std::memory_order_acquire) && primary_) {
                 primary_->Start();
                 playing_.store(true, std::memory_order_release);
-                if (stream_ && stream_->requestStart() != oboe::Result::OK) { failure_.store(3); playing_.store(false); }
+                if (!RequestStartLocked()) { failure_.store(3); playing_.store(false); }
             }
         }
     }
@@ -1636,6 +1636,19 @@ private:
             return false;
         }
         return true;
+    }
+
+    /**
+     * mutex_ held. Starts the stream; a stream that is already running counts as started (BN-216).
+     * After the queue's last natural end the transport stops but the stream keeps running, and
+     * AAudio rejects a second requestStart with ERROR_INVALID_STATE (-895): Play then latched
+     * OUTPUT_STREAM ("Playback failed") instead of playing.
+     */
+    bool RequestStartLocked() {
+        if (!stream_) return true;
+        if (stream_->requestStart() == oboe::Result::OK) return true;
+        const oboe::StreamState state = stream_->getState();
+        return state == oboe::StreamState::Started || state == oboe::StreamState::Starting;
     }
 
     bool EnsureStreamLocked() {

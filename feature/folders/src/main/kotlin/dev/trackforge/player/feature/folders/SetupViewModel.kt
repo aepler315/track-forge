@@ -44,9 +44,15 @@ class SetupViewModel @Inject constructor(
     val summary: StateFlow<SetupSummary> = summaryRepository.observe()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SetupSummary())
 
+    /** Latest scan-chain state: entering the scan step must see it, not wait for a change. */
+    @Volatile private var lastScanning = false
+
     init {
         viewModelScope.launch {
-            summaryRepository.observe().collect { s -> _flow.update { it.onScanState(s.scanning) } }
+            summaryRepository.observe().collect { s ->
+                lastScanning = s.scanning
+                _flow.update { it.onScanState(s.scanning) }
+            }
         }
     }
 
@@ -61,5 +67,5 @@ class SetupViewModel @Inject constructor(
         }
     }
 
-    fun next() = _flow.update { it.next(hasMainRoot.value) }
+    fun next() = _flow.update { it.next(hasMainRoot.value).onScanState(lastScanning) }
 }

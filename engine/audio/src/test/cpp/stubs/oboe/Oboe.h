@@ -12,7 +12,8 @@ enum class Direction { Output };
 enum class PerformanceMode { None = 10, PowerSaving = 11, LowLatency = 12 };
 enum class SharingMode { Shared };
 enum class AudioFormat { Invalid = -1, Unspecified = 0, I16 = 1, Float = 2, I24 = 3, I32 = 4 };
-enum class Result { OK, ErrorInternal, ErrorDisconnected = -899 };
+enum class Result { OK, ErrorInternal, ErrorDisconnected = -899, ErrorInvalidState = -895 };
+enum class StreamState { Uninitialized = 0, Open = 2, Starting = 3, Started = 4, Pausing = 5, Paused = 6, Stopping = 9, Stopped = 10, Closed = 12 };
 template <typename T> class ResultWithValue {
 public:
  ResultWithValue(T value) : value_(value) {}
@@ -39,6 +40,8 @@ inline int nativeRate = 48000;
 inline int opens = 0;
 /** When set, the "device" grants PerformanceMode::None whatever was requested. */
 inline bool grantNoPerfMode = false;
+/** BN-216: when set, requestStart on a started stream fails with ErrorInvalidState, as AAudio does. */
+inline bool rejectRestart = false;
 class AudioStream {
 public:
  int rate = 48000;
@@ -53,8 +56,15 @@ public:
  int32_t getBufferSizeInFrames() { return bufferSize; }
  int32_t getBufferCapacityInFrames() const { return capacity; }
  ResultWithValue<int32_t> setBufferSizeInFrames(int32_t n) { bufferSize = n > capacity ? capacity : n; return ResultWithValue<int32_t>(bufferSize); }
- Result requestStart() { return failStart ? Result::ErrorInternal : Result::OK; }
- Result requestPause() { return Result::OK; }
+ StreamState state = StreamState::Open;
+ StreamState getState() const { return state; }
+ Result requestStart() {
+  if (failStart) return Result::ErrorInternal;
+  if (rejectRestart && state == StreamState::Started) return Result::ErrorInvalidState;
+  state = StreamState::Started;
+  return Result::OK;
+ }
+ Result requestPause() { state = StreamState::Paused; return Result::OK; }
  Result stop() { return Result::OK; }
  Result close() { return Result::OK; }
 };

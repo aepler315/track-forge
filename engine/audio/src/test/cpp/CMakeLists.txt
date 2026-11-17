@@ -92,3 +92,7 @@ target_include_directories(spectrum_tests PRIVATE stubs ${ENGINE})
 target_compile_definitions(spectrum_tests PRIVATE TF_HAVE_STRETCH=1)
 target_include_directories(spectrum_tests PRIVATE ../../main/cpp/third_party/signalsmith-stretch ../../main/cpp/third_party/signalsmith-stretch/include)
 add_test(NAME spectrum_tap COMMAND spectrum_tests)
+
+# BN-216: Play on an already-running stream (after the last natural end) is not an output failure.
+tf_engine_test(start_state_tests start_state_tests.cpp)
+add_test(NAME start_state COMMAND start_state_tests)
