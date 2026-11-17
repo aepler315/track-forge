@@ -37,6 +37,9 @@ import dev.trackforge.player.core.database.dao.FolderRuleDao
 import dev.trackforge.player.core.database.dao.HealthIgnoreDao
 import dev.trackforge.player.core.database.dao.SongTagValueDao
 import dev.trackforge.player.core.database.dao.VariantOverrideDao
+import dev.trackforge.player.core.database.dao.RecentHiddenDao
+import dev.trackforge.player.core.database.dao.SearchIndexDao
+import dev.trackforge.player.core.database.dao.SongCounterDao
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,6 +59,10 @@ object DatabaseModule {
         // Deferred Provider so the seeding callback can reach the DAOs of the very database
         // it's a callback on, without a circular constructor dependency.
         databaseProvider: Provider<AppDatabase>,
+        // Defaulted for direct (test) callers; Hilt always passes the singleton's provider.
+        tagBackupRelocator: Provider<TagBackupRelocator> = Provider {
+            TagBackupRelocator(databaseProvider.get(), TagBackupFiles(context.noBackupFilesDir))
+        },
     ): AppDatabase {
         // Plan v1.1 §4.1: refuse a database from a newer build [R4.1-04] and copy the file set
         // before any migration runs [R4.1-05], all before Room opens it. getDatabasePath keeps
@@ -69,7 +76,7 @@ object DatabaseModule {
             ).check(context.getDatabasePath(DATABASE_NAME))
             Unit
         }
-        return buildAppDatabase(context, databaseProvider, guard)
+        return buildAppDatabase(context, databaseProvider, tagBackupRelocator, guard)
     }
 
     const val DATABASE_NAME = "trackforge.db"
@@ -77,6 +84,7 @@ object DatabaseModule {
     private fun buildAppDatabase(
         context: Context,
         databaseProvider: Provider<AppDatabase>,
+        tagBackupRelocator: Provider<TagBackupRelocator>,
         guard: () -> Unit,
     ): AppDatabase = Room.databaseBuilder(context, AppDatabase::class.java, DATABASE_NAME)
         .openHelperFactory(GuardedOpenHelperFactory(FrameworkSQLiteOpenHelperFactory(), guard))
@@ -94,8 +102,29 @@ object DatabaseModule {
                     DefaultStemProfiles.seed().forEach { database.stemProfileDao().upsert(it) }
                 }
             }
+
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                super.onOpen(db)
+                // v13 one-shot (§4 tag_backups): BLOB rows parked by Migration12To13 become files.
+                // Off the open path; the tag editor awaits the same relocator before reading.
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    runCatching { tagBackupRelocator.get().relocateIfNeeded() }
+                        .onFailure { android.util.Log.e("TrackForgeDb", "Tag backup relocation failed", it) }
+                }
+            }
         })
         .build()
+
+    /** §4 / §15 tag-backup blob files under noBackupFilesDir (excluded from Auto Backup). */
+    @Provides
+    @Singleton
+    fun provideTagBackupFiles(@ApplicationContext context: Context): TagBackupFiles =
+        TagBackupFiles(context.noBackupFilesDir)
+
+    @Provides
+    @Singleton
+    fun provideTagBackupRelocator(database: AppDatabase, files: TagBackupFiles): TagBackupRelocator =
+        TagBackupRelocator(database, files)
 
     @Provides
     fun provideRootDao(database: AppDatabase): RootDao = database.rootDao()
@@ -177,4 +206,13 @@ object DatabaseModule {
 
     @Provides
     fun provideHealthIgnoreDao(database: AppDatabase): HealthIgnoreDao = database.healthIgnoreDao()
+
+    @Provides
+    fun provideSongCounterDao(database: AppDatabase): SongCounterDao = database.songCounterDao()
+
+    @Provides
+    fun provideSearchIndexDao(database: AppDatabase): SearchIndexDao = database.searchIndexDao()
+
+    @Provides
+    fun provideRecentHiddenDao(database: AppDatabase): RecentHiddenDao = database.recentHiddenDao()
 }

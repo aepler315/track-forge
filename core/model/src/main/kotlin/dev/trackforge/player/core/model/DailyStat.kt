@@ -2,21 +2,25 @@ package dev.trackforge.player.core.model
 
 import androidx.room.Entity
 import androidx.room.Index
-import androidx.room.PrimaryKey
 
 /**
- * Nightly rollup row (§4/§14): dashboards query these; drill-downs query play_events directly.
- * `songId = null` is the global (all-songs) row for that date. Rollup rewrites a date wholesale
- * (delete-then-insert), so rows carry a surrogate key rather than a composite PK — Room PKs
- * can't include the nullable songId.
+ * §4 / §14 rollup row, keyed per (local event date, song) since v13 ([R14-20]). There is no
+ * global row: global figures are aggregated at query time so EXCL_STATS and privacy filters
+ * apply. Rollups rewrite a date wholesale (delete-then-insert), so re-running is idempotent.
  */
-@Entity(tableName = "daily_stats", indices = [Index("date")])
+@Entity(
+    tableName = "daily_stats",
+    primaryKeys = ["dateLocal", "songId"],
+    indices = [Index("songId")],
+)
 data class DailyStat(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    /** ISO local date, "yyyy-MM-dd". */
-    val date: String,
-    val songId: Long?,
+    /** ISO local date of the event, "yyyy-MM-dd" (§14 [R14-11]: startedAt shifted by tzOffsetMin). */
+    val dateLocal: String,
+    val songId: Long,
     val plays: Int,
     val msListened: Long,
     val skips: Int,
+    val msInst: Long = 0,
+    val msStems: Long = 0,
+    val practiceMs: Long = 0,
 )

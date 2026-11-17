@@ -23,4 +23,8 @@ data class LibraryHealthIssue(
     val songId: Long? = null,
     val ignored: Boolean = false,
     val createdAt: Long = 0,
+    /** §4 `library_health_issues.detail`: bucket-specific JSON, null = none (v13). */
+    val detail: String? = null,
+    /** §4 epoch ms of the scan that (re)detected the issue (v13; migrated rows copy [createdAt]). */
+    val detectedAt: Long = 0,
 )

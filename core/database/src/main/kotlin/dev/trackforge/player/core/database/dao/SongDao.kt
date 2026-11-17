@@ -2,6 +2,7 @@ package dev.trackforge.player.core.database.dao
 
 import androidx.room.Dao
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
 import dev.trackforge.player.core.model.Song
 import kotlinx.coroutines.flow.Flow
@@ -141,7 +142,22 @@ interface SongDao {
     suspend fun markPresent(ids: List<Long>)
 
     @Query("DELETE FROM songs WHERE id IN (:ids)")
-    suspend fun deleteByIds(ids: List<Long>)
+    suspend fun deleteSongRows(ids: List<Long>)
+
+    @Query("DELETE FROM search_index WHERE rowid IN (:ids)")
+    suspend fun deleteSearchIndexRows(ids: List<Long>)
+
+    /**
+     * Deletes song rows and their §7 `search_index` rows together (v13, [R7-02]): the standalone
+     * FTS table has no Room content sync, so every delete path (file delete, Health purge) keeps
+     * the index clean through this one method.
+     */
+    @Transaction
+    suspend fun deleteByIds(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        deleteSearchIndexRows(ids)
+        deleteSongRows(ids)
+    }
 
     @Query("UPDATE songs SET favorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: Long, favorite: Boolean)

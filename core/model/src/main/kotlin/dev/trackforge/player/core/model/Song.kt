@@ -13,6 +13,18 @@ import androidx.room.PrimaryKey
         Index("normKey"),
         Index("folderId"),
         Index("cueSourceSongId"),
+        // §18.10 [R18.10-02]: every §18.1 sort option has a backing index (v13).
+        Index("titleSortKey"),
+        Index("artistSortKey"),
+        Index("albumArtistSortKey"),
+        Index("albumSortKey"),
+        // §7 [R7-12]: tiers 1-2 served by the folded-title column.
+        Index("titleNorm"),
+        Index("artKey"),
+        Index("addedAt"),
+        Index("durationMs"),
+        Index("year"),
+        Index("rating"),
     ],
 )
 data class Song(
@@ -93,4 +105,43 @@ data class Song(
      * null when absent. Seeds `practice_state.bpm` while that is unset; tap tempo overrides it.
      */
     val tagBpm: Float? = null,
+    /*
+     * ---- v13 columns (plan v1.1 §4 `songs`; Migration12To13, ALTER TABLE ADD COLUMN only). ----
+     * Written by later M2 packages (B2 scanner upsert, B1 sort-key worker); null/0 until then.
+     */
+    /** §5 [R5-32] sort tags as read (TSOT/TSOP/TSO2/TSOA, Vorbis *SORT, MP4 so*). */
+    val titleSort: String? = null,
+    val artistSort: String? = null,
+    val albumArtistSort: String? = null,
+    val albumSort: String? = null,
+    /** §5 [R5-48] / §18.10 [R18.10-02] derived, indexed collation keys. */
+    val titleSortKey: String? = null,
+    val artistSortKey: String? = null,
+    val albumArtistSortKey: String? = null,
+    val albumSortKey: String? = null,
+    /** §7 [R7-12] `SearchText.fold(title)`, indexed: tiers 1-2 by equality / range. */
+    val titleNorm: String? = null,
+    /** §5 [R5-41]/[R5-43] path-derived fallback values; `songs_resolved` picks them per [tagMaskEffective]. */
+    val pathTitle: String? = null,
+    val pathArtist: String? = null,
+    val pathAlbum: String? = null,
+    val pathTrackNo: Int? = null,
+    /** §5 [R5-43] bitmask of [TagMaskField.bit]: fields whose tag is masked off for this song. */
+    val tagMaskEffective: Int = 0,
+    /** §5 [R5-50] art content hash (cache key), plus the source image identity. */
+    val artKey: String? = null,
+    val artSourceSize: Long? = null,
+    val artSourceMtime: Long? = null,
+    /** §15 [R15-10] Picard MusicBrainz IDs and the Discogs release ID (nullable, read-only in the editor). */
+    val mbRecordingId: String? = null,
+    val mbTrackId: String? = null,
+    val mbReleaseId: String? = null,
+    val mbReleaseGroupId: String? = null,
+    val mbArtistId: String? = null,
+    val discogsReleaseId: String? = null,
+    val discTotal: Int? = null,
+    /** ISO-8601 partial date as tagged; [year] is derived from it. */
+    val releaseDate: String? = null,
+    /** §5 [R5-29] text was decoded by charset guess; the tag editor warns before re-encoding. */
+    val textEncodingGuessed: Boolean = false,
 )

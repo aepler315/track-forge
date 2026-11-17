@@ -301,7 +301,7 @@ class AppMigrationsDeviceTest {
     }
 
     @Test
-    fun ftsSyncTriggersSurvive9To10AndTheDAOsWorkOnTheMigratedDatabase() = runBlocking {
+    fun v9DatabaseOpenedAtTheCurrentVersionWritesSongsAndSearchesTheV13Index(): Unit = runBlocking {
         helper.createDatabase(dbName, 9).use { db ->
             db.execSQL("INSERT INTO roots (id, type, treeUri, enabled, sortOrder, watch) VALUES (1, 'MAIN', '$MAIN_TREE', 1, 0, 1)")
             insertFolder(db, id = 1, rootId = 1, relPath = "", flags = 0)
@@ -321,9 +321,16 @@ class AppMigrationsDeviceTest {
                     rootId = 1, relPath = "New.flac",
                 ),
             )
-            val hits = room.searchDao().searchSongCandidates("midnight*").map { it.title }
-            assertThat(hits).containsExactly("Midnight Old", "Midnight New")
+            // v13 dropped songs_fts and its content-sync triggers: song writes must not touch it,
+            // and search_index is filled at runtime (SearchIndexMaintainer; [indexAll] here).
+            indexAll(room)
+            assertThat(searchTitles(room, "midnight*")).containsExactly("Midnight Old", "Midnight New")
             assertThat(room.songDao().findByIdentity(1, "Old.flac", 0)?.title).isEqualTo("Midnight Old")
+            val old = room.songDao().findByIdentity(1, "Old.flac", 0)!!
+            room.songDao().upsert(old.copy(title = "Dawn Old"))
+            room.songDao().deleteByIds(listOf(old.id))
+            assertThat(room.searchIndexDao().get(old.id)).isNull()
+            assertThat(searchTitles(room, "midnight*")).containsExactly("Midnight New")
         } finally {
             room.close()
         }
@@ -502,7 +509,8 @@ class AppMigrationsDeviceTest {
             assertThat(song.tagBpm).isNull()
             songDao.upsert(song.copy(tagBpm = 128.5f))
             assertThat(songDao.getById(1)!!.tagBpm).isEqualTo(128.5f)
-            assertThat(room.searchDao().searchSongCandidates("tempo*")).isNotEmpty()
+            indexAll(room)
+            assertThat(room.searchDao().searchSongIds("tempo*")).isNotEmpty()
         } finally {
             room.close()
         }
@@ -534,7 +542,8 @@ class AppMigrationsDeviceTest {
 
             songDao.markExcluded(listOf(1))
             assertThat(songDao.getAllActive()).isEmpty()
-            assertThat(room.searchDao().searchSongCandidates("midnight*")).isEmpty()
+            indexAll(room)
+            assertThat(room.searchDao().searchSongIds("midnight*")).isEmpty()
             assertThat(songDao.getKeyIndex().single().missing).isTrue()
             songDao.refreshPresent(1, doc("Old.flac"))
             assertThat(songDao.getAllActive().map { it.id }).containsExactly(1L)
@@ -564,7 +573,243 @@ class AppMigrationsDeviceTest {
         }
     }
 
+    // --- 12 -> 13 ------------------------------------------------------------------------
+
+    /**
+     * Plan v1.1 §4 v13 backfills through the whole chain from v9 ([R4.1-02]): playlist portable
+     * identity ([R4-01]), song_counters ([R7-12]), folders.effectiveFlags recursive vs
+     * non-recursive and MAIN-only ([R18.10-03], [R4-03]/[R4-04]), lyrics copied per source, and
+     * daily_stats rebuilt from events with no global rows ([R14-20]).
+     */
+    @Test
+    fun v9MigratesToV13BackfillingPlaylistIdentityCountersEffectiveFlagsLyricsAndStats() {
+        helper.createDatabase(dbName, 9).use { db ->
+            db.execSQL("INSERT INTO roots (id, type, treeUri, enabled, sortOrder, watch) VALUES (1, 'MAIN', '$MAIN_TREE', 1, 0, 1)")
+            db.execSQL("INSERT INTO roots (id, type, treeUri, enabled, sortOrder, watch) VALUES (2, 'INSTRUMENTAL', '$INST_TREE', 1, 1, 1)")
+            insertFolder(db, id = 1, rootId = 1, relPath = "", flags = 0)
+            insertFolder(db, id = 2, rootId = 1, relPath = "Private", flags = 16, parentId = 1)
+            insertFolder(db, id = 3, rootId = 1, relPath = "Private/Sub", flags = 0, parentId = 2)
+            insertFolder(db, id = 4, rootId = 1, relPath = "Shuffle", flags = 1, parentId = 1)
+            insertFolder(db, id = 5, rootId = 1, relPath = "Shuffle/Child", flags = 0, parentId = 4)
+            insertFolder(db, id = 6, rootId = 2, relPath = "Inst", flags = 16)
+            db.execSQL("UPDATE folders SET flagsRecursive = 16 WHERE id IN (2, 6)")
+
+            insertSong(db, id = 1, folderId = 3, fileName = "A.flac", docUri = doc("Private/Sub/A.flac"))
+            // No resolvable identity: opaque docUri, no folder.
+            insertSong(db, id = 2, folderId = 98, fileName = "Gone.flac", docUri = "content://com.example.cloud/document/zz")
+
+            db.execSQL("INSERT INTO playlists (id, name, createdAt, updatedAt) VALUES (1, 'P', 0, 0)")
+            db.execSQL("INSERT INTO playlist_items (id, playlistId, songId, relPath, position) VALUES (1, 1, 1, 'A.flac', 0)")
+            db.execSQL("INSERT INTO playlist_items (id, playlistId, songId, relPath, position) VALUES (2, 1, 2, 'Gone.flac', 1)")
+            db.execSQL("INSERT INTO playlist_items (id, playlistId, songId, relPath, position) VALUES (3, 1, NULL, 'x/Missing.flac', 2)")
+
+            // song 1: counted, legacy skip (skippedAtMs, NULL endReason), uncounted non-skip; song 2: counted.
+            for ((songId, startedAt, completed, skippedAt) in listOf(
+                listOf(1L, 1_000L, 1L, null), listOf(1L, 2_000L, 0L, 500L), listOf(1L, 3_000L, 0L, null), listOf(2L, 4_000L, 1L, null),
+            )) {
+                db.execSQL(
+                    "INSERT INTO play_events (songId, startedAt, msListened, completed, skippedAtMs, variantMode, stemsAltered, " +
+                        "tempoAtPlay, pitchAtPlay) VALUES ($songId, $startedAt, 100, $completed, $skippedAt, 'MAIN', 0, 1, 0)",
+                )
+            }
+            db.execSQL("INSERT INTO lyrics (songId, source, synced, body, offsetMs) VALUES (1, 'LRC', 1, '[00:01.00]hi', 250)")
+            db.execSQL("INSERT INTO lyrics (songId, source, synced, body, offsetMs) VALUES (2, 'RETIRED', 0, 'plain', 0)")
+            db.execSQL("INSERT INTO daily_stats (date, songId, plays, msListened, skips) VALUES ('2020-01-01', NULL, 9, 9, 9)")
+            db.execSQL("INSERT INTO daily_stats (date, songId, plays, msListened, skips) VALUES ('2020-01-01', 1, 9, 9, 9)")
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, AppDatabase.VERSION, true, *AppMigrations.ALL)
+
+        db.query("SELECT id, rootId, relPath, cueTrackNo FROM playlist_items ORDER BY id").use {
+            val rows = buildList {
+                while (it.moveToNext()) add(listOf(it.getLong(0), if (it.isNull(1)) null else it.getLong(1), it.getString(2), it.getInt(3)))
+            }
+            assertThat(rows).containsExactly(
+                listOf(1L, 1L, "Private/Sub/A.flac", 0),
+                listOf(2L, null, "Gone.flac", 0),
+                listOf(3L, null, "x/Missing.flac", 0),
+            ).inOrder()
+        }
+        db.query("SELECT kind FROM playlists").use { it.moveToFirst(); assertThat(it.getString(0)).isEqualTo("USER") }
+
+        db.query("SELECT songId, playCount, skipCount, firstPlayedAt, lastPlayedAt FROM song_counters ORDER BY songId").use {
+            val rows = buildList { while (it.moveToNext()) add(List(5) { i -> it.getLong(i) }) }
+            assertThat(rows).containsExactly(listOf(1L, 1L, 1L, 1_000L, 3_000L), listOf(2L, 1L, 0L, 4_000L, 4_000L)).inOrder()
+        }
+
+        db.query("SELECT id, effectiveFlags FROM folders ORDER BY id").use {
+            val flags = buildMap { while (it.moveToNext()) put(it.getLong(0), it.getInt(1)) }
+            assertThat(flags).containsExactly(
+                1L, 0, // root
+                2L, 16, // own recursive PRIVATE
+                3L, 16, // inherited from the recursive ancestor
+                4L, 1, // own non-recursive EXCL_SHUFFLE
+                5L, 0, // non-recursive covers only the folder's direct files
+                6L, 0, // INSTRUMENTAL root: flags apply only under MAIN roots
+            )
+        }
+
+        db.query("SELECT songId, source, synced, body, offsetMs, userSelected, sourceMtime FROM lyrics ORDER BY songId").use {
+            it.moveToFirst()
+            assertThat(listOf(it.getLong(0), it.getString(1), it.getInt(2), it.getString(3), it.getLong(4), it.getInt(5)))
+                .containsExactly(1L, "LRC", 1, "[00:01.00]hi", 250L, 0).inOrder()
+            assertThat(it.isNull(6)).isTrue()
+            it.moveToNext()
+            assertThat(it.getString(1)).isEqualTo("ONLINE") // unknown source coerced, row kept
+        }
+
+        db.query("SELECT songId, SUM(plays), SUM(skips), COUNT(*) FROM daily_stats GROUP BY songId ORDER BY songId").use {
+            val rows = buildList { while (it.moveToNext()) add(List(3) { i -> it.getLong(i) }) }
+            assertThat(rows).containsExactly(listOf(1L, 1L, 1L), listOf(2L, 1L, 0L)).inOrder()
+        }
+        db.query("SELECT COUNT(*) FROM daily_stats WHERE dateLocal = '2020-01-01'").use {
+            it.moveToFirst(); assertThat(it.getInt(0)).isEqualTo(0) // stale rows (global and per song) rebuilt
+        }
+        db.close()
+    }
+
+    /**
+     * §14 [R14-11]/[R14-20]: daily_stats rows bucket by each event's own local date
+     * (startedAt + tzOffsetMin), with skip = effective endReason SKIP and not completed; FTS
+     * content-sync triggers and songs_fts are gone; health rows gain detectedAt = createdAt.
+     */
+    @Test
+    fun v12MigratesToV13BucketingDailyStatsByEventLocalDateAndDroppingSongsfts() {
+        fun utc(iso: String) = java.time.Instant.parse(iso).toEpochMilli()
+        helper.createDatabase(dbName, 12).use { db ->
+            assertThat(triggerNames(db)).isNotEmpty() // the v12 content-sync triggers exist
+            fun event(startedAt: Long, tz: Int, completed: Int, endReason: String?, ms: Long, msInst: Long = 0, practiceMs: Long = 0) =
+                db.execSQL(
+                    "INSERT INTO play_events (songId, startedAt, msListened, completed, variantMode, stemsAltered, tempoAtPlay, " +
+                        "pitchAtPlay, eventUuid, tzOffsetMin, msInst, msStems, endReason, practice, practiceMs) VALUES " +
+                        "(7, $startedAt, $ms, $completed, 'MAIN', 0, 1, 0, '${java.util.UUID.randomUUID()}', $tz, $msInst, 0, " +
+                        (endReason?.let { "'$it'" } ?: "NULL") + ", ${if (practiceMs > 0) 1 else 0}, $practiceMs)",
+                )
+            event(utc("2026-03-01T23:30:00Z"), tz = 60, completed = 1, endReason = "NATURAL", ms = 1_000, msInst = 100) // local 03-02
+            event(utc("2026-03-02T00:30:00Z"), tz = -120, completed = 0, endReason = "SKIP", ms = 200) // local 03-01
+            event(utc("2026-03-01T12:00:00Z"), tz = 0, completed = 1, endReason = "STOP", ms = 3_000, practiceMs = 50)
+            event(utc("2026-03-01T13:00:00Z"), tz = 0, completed = 1, endReason = "SKIP", ms = 10) // counted: not a skip
+            db.execSQL("INSERT INTO daily_stats (date, songId, plays, msListened, skips) VALUES ('2026-03-01', NULL, 99, 99, 99)")
+            db.execSQL("INSERT INTO daily_stats (date, songId, plays, msListened, skips) VALUES ('2026-03-01', 7, 99, 99, 99)")
+            db.execSQL(
+                "INSERT INTO library_health_issues (type, docUri, relPath, rootId, songId, ignored, createdAt) " +
+                    "VALUES ('DECODE_FAILURE', 'd', 'r', 1, NULL, 0, 1234)",
+            )
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, AppDatabase.VERSION, true, *AppMigrations.ALL)
+
+        db.query(
+            "SELECT dateLocal, songId, plays, msListened, skips, msInst, msStems, practiceMs FROM daily_stats ORDER BY dateLocal",
+        ).use {
+            val rows = buildList {
+                while (it.moveToNext()) add(listOf<Any>(it.getString(0)) + List(7) { i -> it.getLong(i + 1) })
+            }
+            assertThat(rows).containsExactly(
+                listOf("2026-03-01", 7L, 2L, 3_210L, 1L, 0L, 0L, 50L),
+                listOf("2026-03-02", 7L, 1L, 1_000L, 0L, 100L, 0L, 0L),
+            ).inOrder()
+        }
+        db.query("SELECT playCount, skipCount, firstPlayedAt, lastPlayedAt FROM song_counters WHERE songId = 7").use {
+            it.moveToFirst()
+            assertThat(List(4) { i -> it.getLong(i) })
+                .containsExactly(3L, 1L, utc("2026-03-01T12:00:00Z"), utc("2026-03-02T00:30:00Z")).inOrder()
+        }
+        db.query("SELECT detail, detectedAt FROM library_health_issues").use {
+            it.moveToFirst(); assertThat(it.isNull(0)).isTrue(); assertThat(it.getLong(1)).isEqualTo(1234)
+        }
+        assertThat(MigrationSupport.tableExists(db, "songs_fts")).isFalse()
+        assertThat(MigrationSupport.tableExists(db, Migration12To13.LEGACY_TAG_BACKUPS)).isFalse() // no rows to park
+        assertThat(triggerNames(db)).isEmpty()
+        db.query("SELECT COUNT(*) FROM search_index").use { it.moveToFirst(); assertThat(it.getInt(0)).isEqualTo(0) }
+        db.close()
+    }
+
+    /**
+     * §4 tag_backups (v13): BLOB rows are parked by the migration and moved to files by the
+     * one-shot [TagBackupRelocator], keeping the file identity of the song ([R4-02]: none lost).
+     */
+    @Test
+    fun v12TagBackupBlobsAreParkedByTheMigrationAndRelocatedToFiles(): Unit = runBlocking {
+        val blob = byteArrayOf(1, 2, 3, 4)
+        helper.createDatabase(dbName, 12).use { db ->
+            db.execSQL(
+                "INSERT INTO songs (id, folderId, normKey, fileName, docUri, durationMs, isCueChild, isCueSource, rating, " +
+                    "favorite, addedAt, fileMtime, fileSize, missing, rootId, relPath, cueTrackNo, excluded, ratingSource) " +
+                    "VALUES (5, 1, 'k', 'S.flac', 'doc', 0, 0, 0, 0, 0, 0, 777, 4096, 0, 1, 'Artist/S.flac', 0, 0, 'TAG')",
+            )
+            db.insert(
+                "tag_backups", SQLiteDatabase.CONFLICT_ABORT,
+                ContentValues().apply { put("songId", 5L); put("originalTagBlob", blob); put("createdAt", 42L) },
+            )
+            db.insert(
+                "tag_backups", SQLiteDatabase.CONFLICT_ABORT,
+                ContentValues().apply { put("songId", 6L); put("originalTagBlob", byteArrayOf(9)); put("createdAt", 43L) },
+            )
+        }
+        // The parked table is not a Room entity until the relocator drops it.
+        helper.runMigrationsAndValidate(dbName, AppDatabase.VERSION, false, *AppMigrations.ALL).use { db ->
+            db.query("SELECT COUNT(*) FROM ${Migration12To13.LEGACY_TAG_BACKUPS}").use {
+                it.moveToFirst(); assertThat(it.getInt(0)).isEqualTo(2)
+            }
+            db.query("SELECT COUNT(*) FROM tag_backups").use { it.moveToFirst(); assertThat(it.getInt(0)).isEqualTo(0) }
+        }
+
+        val room = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .addMigrations(*AppMigrations.REGISTERED)
+            .allowMainThreadQueries()
+            .build()
+        val dir = java.io.File(context.cacheDir, "tag-backup-test").apply { deleteRecursively() }
+        try {
+            val files = TagBackupFiles(dir)
+            val relocator = TagBackupRelocator(room, files)
+            assertThat(relocator.relocateIfNeeded()).isEqualTo(2)
+            assertThat(relocator.relocateIfNeeded()).isEqualTo(0)
+            assertThat(MigrationSupport.tableExists(room.openHelper.writableDatabase, Migration12To13.LEGACY_TAG_BACKUPS)).isFalse()
+
+            val row = room.tagBackupDao().get(5)!!
+            assertThat(listOf(row.rootId, row.relPath, row.fileSize, row.fileMtime, row.createdAt, row.sizeBytes))
+                .containsExactly(1L, "Artist/S.flac", 4096L, 777L, 42L, 4L).inOrder()
+            assertThat(row.blobPath).startsWith("${TagBackupFiles.DIR_NAME}/")
+            assertThat(files.read(row.blobPath)).isEqualTo(blob)
+            assertThat(row.sha256).isEqualTo(TagBackupFiles.sha256Hex(blob))
+            // A backup whose song is gone keeps its blob, with no identity.
+            val orphan = room.tagBackupDao().get(6)!!
+            assertThat(orphan.rootId).isNull()
+            assertThat(files.read(orphan.blobPath)).isEqualTo(byteArrayOf(9))
+        } finally {
+            room.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun triggerNames(db: SupportSQLiteDatabase): List<String> =
+        db.query("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'room_fts_content_sync_%'").use {
+            buildList { while (it.moveToNext()) add(it.getString(0)) }
+        }
+
     // --- helpers ---------------------------------------------------------------------------
+
+    /** Stand-in for core:data's SearchIndexMaintainer.rebuildAll (lowercase in place of SearchText.fold). */
+    private suspend fun indexAll(room: AppDatabase) {
+        val dao = room.searchIndexDao()
+        dao.deleteAll()
+        dao.insertAll(
+            dao.sourcesPage(0, Int.MAX_VALUE).map { s ->
+                SearchIndexEntry(
+                    songId = s.id, title = s.title?.lowercase(), artist = s.artist?.lowercase(),
+                    albumArtist = s.albumArtist?.lowercase(), album = s.album?.lowercase(), genre = s.genre?.lowercase(),
+                    composer = s.composer?.lowercase(), comment = s.comment?.lowercase(),
+                    fileName = s.fileName.lowercase(), relPath = s.relPath?.lowercase(),
+                )
+            },
+        )
+    }
+
+    private suspend fun searchTitles(room: AppDatabase, ftsQuery: String): List<String?> {
+        val ids = room.searchDao().searchSongIds(ftsQuery)
+        return room.searchDao().getResolvedByIds(ids).sortedBy { it.id }.map { it.title }
+    }
 
     /** Builds a DB at user_version 3 from a reconstructed schema JSON (the helper's asset folder holds only one 3.json). */
     private fun createFromFixture(resource: String): SupportSQLiteDatabase {

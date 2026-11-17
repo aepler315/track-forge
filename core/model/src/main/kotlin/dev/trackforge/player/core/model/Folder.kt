@@ -12,7 +12,7 @@ import androidx.room.PrimaryKey
  */
 @Entity(
     tableName = "folders",
-    indices = [Index(value = ["rootId", "relPath"], unique = true), Index("parentId")],
+    indices = [Index(value = ["rootId", "relPath"], unique = true), Index("parentId"), Index("effectiveFlags")],
 )
 data class Folder(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -26,4 +26,10 @@ data class Folder(
     /** Tag fields disabled by this folder's mask (and unconditionally inherited by its descendants); empty = all fields enabled (§5/§19.1 default). */
     val disabledTagFields: Set<TagMaskField> = emptySet(),
     val compilationMode: CompilationMode = CompilationMode.AUTO,
+    /**
+     * §4 / §18.10 [R18.10-03] materialized effective flags (v13): own [flags] OR any ancestor's
+     * `flags and flagsRecursive` ([R4-03]), MAIN roots only ([R4-04]). Computed by
+     * Migration12To13; kept current on rule edits and new folders by the scanner (M2-B2).
+     */
+    val effectiveFlags: Int = 0,
 )

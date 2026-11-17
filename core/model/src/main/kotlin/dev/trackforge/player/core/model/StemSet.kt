@@ -13,4 +13,8 @@ data class StemSet(
     val dirRelPath: String,
     /** §4 [R4-01] portable identity: owning (STEMS) root; [dirRelPath] is relative to it. Null = not resolved yet. */
     val rootId: Long? = null,
+    /** §5 [R5-53] set-level alignment offset (v13, populated in M3). */
+    val offsetSamples: Long? = null,
+    val offsetSource: OffsetSource? = null,
+    val offsetConfidence: Float? = null,
 )
