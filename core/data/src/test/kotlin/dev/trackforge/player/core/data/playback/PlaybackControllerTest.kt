@@ -1670,6 +1670,43 @@ class PlaybackControllerTest {
         assertThat(r.engine.state.value.isPlaying).isTrue()
     }
 
+    @Test
+    fun `auto-continue after an excluded song tapped in all songs carries on after it`() = runTest {
+        val folders = listOf(
+            Folder(id = 1, rootId = 1, relPath = "ok"),
+            Folder(id = 2, rootId = 1, relPath = "skip", flags = FolderFlag.EXCL_SHUFFLE.bit),
+        )
+        val r = rig(track(1), track(2), track(3, folderId = 2), track(4), folders = folders)
+        r.controller.playSong(3, contextType = PlaybackContext.ALL_SONGS)
+        r.run()
+        r.advance(10_400)
+        assertThat(r.currentSongId).isEqualTo(4L)
+    }
+
+    @Test
+    fun `reshuffle on wrap keeps every context song in each repeat cycle`() = runTest {
+        val r = rig(track(1), track(2), track(3), track(4))
+        r.controller.playSongIds(listOf(1, 2, 3, 4), contextType = PlaybackContext.FOLDER, contextId = "1")
+        r.run()
+        r.controller.setShuffleMode(ShuffleMode.SONGS)
+        r.controller.setRepeatMode(RepeatMode.QUEUE)
+        r.run()
+        // Several wraps: the reshuffle moves the context start row, and the loop must still cover
+        // all four rows (no song falls out and gets re-supplied by auto-continue as a new row).
+        repeat(8) {
+            val played = mutableSetOf(r.currentSongId!!)
+            repeat(3) {
+                r.controller.skipToNext()
+                r.run()
+                played += r.currentSongId!!
+            }
+            assertThat(played).containsExactly(1L, 2L, 3L, 4L)
+            assertThat(r.controller.session.value.queue).hasSize(4)
+            r.controller.skipToNext() // wrap (reshuffles)
+            r.run()
+        }
+    }
+
     /** Engine whose next-lane open always fails silently (like NativeAudioEngine's caught errors). */
     private class NoNextLaneEngine(private val sim: SimulatedAudioEngine) : AudioEngine by sim {
         var prepareNextCalls = 0

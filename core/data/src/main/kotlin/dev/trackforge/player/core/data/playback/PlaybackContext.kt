@@ -107,8 +107,9 @@ object PlaybackContext {
         songs: List<Song>,
         folders: List<Folder>,
         listIds: List<Long>? = null,
+        honorExclusions: Boolean = honorsShuffleExclusions(type),
     ): List<Long> {
-        val allowed = ShuffleOrder.withoutExcluded(songs, folders, honorExclusions = honorsShuffleExclusions(type))
+        val allowed = ShuffleOrder.withoutExcluded(songs, folders, honorExclusions = honorExclusions)
         return when (type) {
             ALL_SONGS -> LibraryBrowse.orderedTracks(allowed).map { it.id }
             ALBUM -> {

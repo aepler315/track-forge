@@ -1215,7 +1215,7 @@ class PlaybackController @Inject constructor(
             ?.let { entries[it].song.id }
             ?: entries.getOrNull(index)?.song?.id
         val nextId = if (state.shuffleMode == ShuffleMode.OFF) {
-            PlaybackContext.nextId(pool, cursorSongId ?: -1L)
+            nextInContextOrder(state, pool, cursorSongId)
         } else {
             val seed = contextStore.seed() ?: Random.nextLong().also { contextStore.setSeed(it) }
             val order = ShuffleOrder.seededOrder(pool, librarySongsNow(), state.shuffleMode, seed)
@@ -1227,6 +1227,23 @@ class PlaybackController @Inject constructor(
             pickAvoidingRecent(candidates, pool.size)
         } ?: return null
         return songById(nextId)?.takeIf { !it.missing }
+    }
+
+    /**
+     * R9-04: the pool song after the cursor in context order. A cursor outside the filtered pool
+     * (e.g. an EXCL_SHUFFLE song tapped in all-songs/search) is located in the unfiltered context
+     * order, so auto-continue carries on after it instead of restarting at the top.
+     */
+    private suspend fun nextInContextOrder(state: PlaybackState, pool: List<Long>, cursorSongId: Long?): Long? {
+        if (cursorSongId == null || cursorSongId in pool) return PlaybackContext.nextId(pool, cursorSongId ?: -1L)
+        val type = state.contextType ?: return pool.firstOrNull()
+        val id = state.contextId.orEmpty()
+        val listIds = if (PlaybackContext.isCompactListId(id)) contextStore.listFor(id) ?: emptyList() else null
+        val full = PlaybackContext.pool(type, id, librarySongsNow(), libraryFoldersNow(), listIds, honorExclusions = false)
+        val at = full.indexOf(cursorSongId)
+        if (at < 0) return pool.firstOrNull()
+        val inPool = pool.toHashSet()
+        return full.subList(at + 1, full.size).firstOrNull { it in inPool }
     }
 
     private fun pickAvoidingRecent(candidates: List<Long>, poolSize: Int): Long? {
@@ -1297,6 +1314,9 @@ class PlaybackController @Inject constructor(
         queueRepository.reorderAll(ordered.map { it.queueItem.id })
         contextStore.setSeed(Random.nextLong())
         val reordered = queueRepository.observeQueueWithSongs().first()
+        // The loop's first row changed; keep the context start pointing at it so later wraps
+        // (and shuffled auto-continue's "queued since start" set) still cover the whole loop.
+        reordered.getOrNull(head.size)?.let { contextStore.setContextStartItemId(it.queueItem.id) }
         val first = resolvePlayableIndex(reordered, head.size, state)
         return reordered.getOrNull(first)?.let { NextTarget.Row(it, wrapsQueue = true) }
     }
