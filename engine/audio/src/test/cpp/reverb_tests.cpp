@@ -338,6 +338,36 @@ void SizeChangeKeepsRt60() {
     CHECK(std::fabs(live.DecayGain() - fresh.DecayGain()) < 1e-6f);
 }
 
+/** Non-finite parameters clamp into range; the output stays finite. */
+void NonFiniteParamsClamp() {
+    const float nan = std::nanf("");
+    PlateReverb rv;
+    ReverbParams r = FromPreset(kPresets[0]);
+    r.size = nan;
+    r.decaySec = nan;
+    r.dampingHz = nan;
+    r.damping = nan;
+    r.diffusion = nan;
+    r.wet = nan;
+    r.dry = nan;
+    r.preDelayMs = nan;
+    r.wetLowCutHz = INFINITY;
+    rv.Configure(r, 48000);
+    CHECK(rv.Params().size == PlateReverb::kMinSize);
+    CHECK(std::isfinite(rv.Params().decaySec));
+    CHECK(std::isfinite(rv.Params().dampingHz));
+    CHECK(rv.Params().wetLowCutHz == 1000.f);
+    std::vector<float> buf(512 * 2);
+    Pink pink;
+    bool finite = true;
+    for (int i = 0; i < 50; ++i) {
+        for (auto& v : buf) v = pink.Next() * 0.3f;
+        rv.Process(buf.data(), 512, 2);
+        for (float v : buf) finite = finite && std::isfinite(v);
+    }
+    CHECK(finite);
+}
+
 void NoAllocation() {
     PlateReverb rv;
     ReverbParams r = FromPreset(kPresets[4]);
@@ -366,6 +396,7 @@ int main() {
     Smoothing();
     FlushClears();
     SizeChangeKeepsRt60();
+    NonFiniteParamsClamp();
     NoAllocation();
     std::printf("reverb checks: failures=%d\n", failures);
     return failures ? 1 : 0;

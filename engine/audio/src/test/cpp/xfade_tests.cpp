@@ -118,6 +118,35 @@ void CrossfadeUsesEachSongsTempo() {
     ::close(b);
 }
 
+/** B faster than A (A 0.5×, B 2×): front B pulls 4× A's source frames per buffer. */
+void CrossfadeIntoFasterSong() {
+    auto& e = Engine::Instance();
+    const int a = ConstantFixture("xq_a.wav", kRate * 2);
+    const int b = ConstantFixture("xq_b.wav", kRate * 3);
+    DspConfigure(Plain(0.f, 0.5f));
+    CHECK(e.PrepareFd(a, "xq_a", 2000, 0));
+    e.Play();
+    Wait(120);
+    Render(2400);
+    CHECK(e.PrepareNextFd(b, "xq_b", 3000, 0));
+    DspConfigureNext(Plain(0.f, 2.f));
+    Wait(150);
+    e.BeginTransition(200);
+    const auto xf = Render(kRate / 5 + 256);
+    CHECK(e.TransitionComplete());
+    const int64_t pos = e.PositionMs();
+    std::printf("crossfade into 2x: incoming position %lld ms after a 200 ms fade\n", static_cast<long long>(pos));
+    CHECK(pos >= 370 && pos <= 440);
+    bool finite = true;
+    for (float v : xf) finite = finite && std::isfinite(v) && std::fabs(v) <= 1.f;
+    CHECK(finite);
+    e.ClearTransitionComplete();
+    e.Release();
+    DspConfigure(Plain());
+    ::close(a);
+    ::close(b);
+}
+
 /** R8.3-02: at a gapless join B's trim applies as a step exactly at the boundary sample. */
 void GaplessStepsAtBoundary() {
     auto& e = Engine::Instance();
@@ -242,6 +271,7 @@ int main() {
     oboe::nativeRate = kRate;
     CrossfadeKeepsPerSongGain();
     CrossfadeUsesEachSongsTempo();
+    CrossfadeIntoFasterSong();
     GaplessStepsAtBoundary();
     HardSkipAdoptsNextParams();
     StemQueueTransitions();

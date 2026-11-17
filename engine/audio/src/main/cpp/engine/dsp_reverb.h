@@ -331,10 +331,11 @@ private:
         return n < 1 ? 1 : n;
     }
 
-    static float Clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+    /** NaN-safe: a NaN from JNI or a stored preset lands on [lo] instead of poisoning the tank. */
+    static float Clamp(float v, float lo, float hi) { return !(v >= lo) ? lo : (v > hi ? hi : v); }
 
     static float ResolveDampingHz(const ReverbParams& p) {
-        if (p.dampingHz > 0.f) return p.dampingHz;
+        if (p.dampingHz > 0.f) return p.dampingHz;  // NaN falls through to the legacy value
         const float d = Clamp(p.damping, 0.f, 1.f);
         return 20000.f * std::pow(0.05f, d);  // R12-07 legacy migration
     }

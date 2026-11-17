@@ -63,12 +63,11 @@ void MixEqualPower(float* a, const float* b, int frames, int channels, int64_t p
 /**
  * R8.3-06: flush denormals to zero on the audio thread (FPCR.FZ on AArch64,
  * FPSCR.FZ on ARMv7, FTZ|DAZ on x86), so a decaying reverb tail or filter state
- * never drops into slow subnormal arithmetic. Once per thread; no syscalls.
+ * never drops into slow subnormal arithmetic. Set on every callback (a few
+ * cycles, no syscalls): a once-per-thread guard would need a thread_local, which
+ * below API 29 is emulated TLS and allocates on first access in the callback.
  */
 void EnableFlushToZero() {
-    static thread_local bool done = false;
-    if (done) return;
-    done = true;
 #if defined(__aarch64__)
     uint64_t fpcr;
     asm volatile("mrs %0, fpcr" : "=r"(fpcr));
@@ -826,7 +825,9 @@ public:
             } else if (has_n && next_) {
                 next_->PullInterleaved(scratch_c_.data(), srcNext, channels);
             } else {
-                std::memset(scratch_c_.data(), 0, mixSamples * sizeof(float));
+                // Front B may read srcNext (> srcFrames when B is faster) frames of it.
+                std::memset(scratch_c_.data(), 0,
+                            static_cast<size_t>(std::max(srcFrames, srcNext)) * static_cast<size_t>(channels) * sizeof(float));
             }
 
             int64_t pos = xfade_pos_frames_.load(std::memory_order_relaxed);
