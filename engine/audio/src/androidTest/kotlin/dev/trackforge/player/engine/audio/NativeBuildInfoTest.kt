@@ -23,7 +23,7 @@ class NativeBuildInfoTest {
 
     @Test
     fun fastAndBalancedResamplingRunTheSoxrSimdEngine() {
-        // R2-17: Fast (QQ) and Balanced (MQ) must use cr32s (NEON on ARM, SSE on x86_64).
+        // R2-17: Fast (soxr LQ) and Balanced (soxr HQ, 20-bit; R8.6-08, BN-267) must use cr32s (NEON on ARM, SSE on x86_64).
         assertThat(NativeBuildInfo.soxrEngine(NativeBuildInfo.ResamplerQuality.FAST)).isEqualTo("cr32s")
         assertThat(NativeBuildInfo.soxrEngine(NativeBuildInfo.ResamplerQuality.BALANCED)).isEqualTo("cr32s")
     }

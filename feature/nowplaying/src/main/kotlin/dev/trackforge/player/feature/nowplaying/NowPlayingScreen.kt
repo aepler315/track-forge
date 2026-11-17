@@ -98,6 +98,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -237,26 +238,39 @@ fun NowPlayingScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    // R18.4-02 art swipe prev/next, R18.4-10 swipe-up queue peek (BN-265).
-                    .pointerInput(gestures, swipeThresholdPx) {
-                        var dx = 0f
-                        var dy = 0f
-                        detectDragGestures(
-                            onDragStart = { dx = 0f; dy = 0f },
-                            onDragEnd = {
-                                when (NowPlayingChrome.classifyDrag(dx, dy, swipeThresholdPx, gestures)) {
-                                    ArtDrag.NEXT -> viewModel.skipToNext()
-                                    ArtDrag.PREVIOUS -> viewModel.skipToPrevious()
-                                    ArtDrag.QUEUE_PEEK -> showQueuePeek = true
-                                    ArtDrag.NONE -> Unit
+                    // R18.4-02 art swipe prev/next, R18.4-10 swipe-up queue peek (BN-265). With both
+                    // off no drag detector is installed, so the column scrolls; with swipe alone only
+                    // horizontal drags are taken.
+                    .then(
+                        if (!gestures.swipe && !gestures.queuePeek) {
+                            Modifier
+                        } else {
+                            Modifier.pointerInput(gestures, swipeThresholdPx) {
+                                var dx = 0f
+                                var dy = 0f
+                                val onEnd = {
+                                    when (NowPlayingChrome.classifyDrag(dx, dy, swipeThresholdPx, gestures)) {
+                                        ArtDrag.NEXT -> viewModel.skipToNext()
+                                        ArtDrag.PREVIOUS -> viewModel.skipToPrevious()
+                                        ArtDrag.QUEUE_PEEK -> showQueuePeek = true
+                                        ArtDrag.NONE -> Unit
+                                    }
                                 }
-                            },
-                        ) { change, amount ->
-                            if (gestures.swipe || gestures.queuePeek) change.consume()
-                            dx += amount.x
-                            dy += amount.y
-                        }
-                    }
+                                if (gestures.queuePeek) {
+                                    detectDragGestures(onDragStart = { dx = 0f; dy = 0f }, onDragEnd = onEnd) { change, amount ->
+                                        change.consume()
+                                        dx += amount.x
+                                        dy += amount.y
+                                    }
+                                } else {
+                                    detectHorizontalDragGestures(onDragStart = { dx = 0f; dy = 0f }, onDragEnd = onEnd) { change, amount ->
+                                        change.consume()
+                                        dx += amount
+                                    }
+                                }
+                            }
+                        },
+                    )
                     // R18.4-02 double-tap action and long-press quick menu.
                     .pointerInput(gestures) {
                         detectTapGestures(

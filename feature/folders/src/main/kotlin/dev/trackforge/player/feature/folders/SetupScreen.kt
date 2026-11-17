@@ -2,6 +2,7 @@ package dev.trackforge.player.feature.folders
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -56,10 +57,13 @@ fun SetupScreen(
     val hasMain by viewModel.hasMainRoot.collectAsState()
     val summary by viewModel.summary.collectAsState()
     var pendingType by remember { mutableStateOf(RootType.MAIN) }
+    // A tree that already had a persisted grant (an existing root) keeps it when its preview is cancelled.
+    var pendingWasGranted by remember { mutableStateOf(false) }
 
     val grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
+            pendingWasGranted = context.contentResolver.persistedUriPermissions.any { it.uri == uri }
             val granted = runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, grantFlags)
             }.isSuccess
@@ -73,13 +77,19 @@ fun SetupScreen(
     }
     fun cancelPending() {
         val uri = viewModel.cancelPending() ?: return
-        runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), grantFlags) }
+        if (!pendingWasGranted) {
+            runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), grantFlags) }
+        }
     }
     // R18.0-01: Skip, close and Done all count as "setup completed" (no auto-open next launch).
     val leave = {
         cancelPending()
         viewModel.markCompleted()
         onExit()
+    }
+    // System back: drop a pending pick first, otherwise leave like Skip (BN-262).
+    BackHandler {
+        if (flow.pending != null) cancelPending() else leave()
     }
 
     Scaffold(
