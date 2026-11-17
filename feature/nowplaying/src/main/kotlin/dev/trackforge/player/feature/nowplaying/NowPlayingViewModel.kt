@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -138,11 +139,16 @@ class NowPlayingViewModel @Inject constructor(
             .launchIn(viewModelScope)
     }
 
+    // The per-song flows (Room queries, settings, lyrics, waveform) are built once per song.
+    // Keying them on the whole session restarted all of them on every position tick, which on
+    // tf35 re-ran a failing ALAC waveform decode about twice a second (BN-283). Session-only
+    // fields (position, play state, queue context) are combined in at the end.
     val uiState: StateFlow<NowPlayingUiState> = presentation.phone
-        .flatMapLatest { session ->
-            val song = session.currentSong
+        .map { it.currentSong }
+        .distinctUntilChanged()
+        .flatMapLatest { song ->
             if (song == null) {
-                flowOf(session.toUiState(
+                presentation.phone.map { session -> session.toUiState(
                     variantMode = VariantMode.MAIN,
                     hasInstrumental = false,
                     hasStems = false,
@@ -161,7 +167,7 @@ class NowPlayingViewModel @Inject constructor(
                     waveform = WaveformView(),
                     pendingLoopA = null,
                     pendingLoopB = null,
-                ))
+                ) }
             } else {
                 val stemsFlow = libraryRepository.observeStemSet(song.id).flatMapLatest { set ->
                     if (set == null) flowOf(emptyList()) else libraryRepository.observeStems(set.id)
@@ -231,13 +237,17 @@ class NowPlayingViewModel @Inject constructor(
                         rg = ReplayGain.parseMode(rg) != ReplayGain.Mode.Off,
                     )
                 }
-                val base = combine(
+                val songExtras = combine(
                     libraryFlow,
                     practiceFlow,
                     playbackController.speedTrainer,
                     waveformRepository.observe(song),
                     pendingFlow,
-                ) { lib, practice, trainer, wave, pending ->
+                ) { lib, practice, trainer, wave, pending -> SongExtras(lib, practice, trainer, wave, pending) }
+                // Only this song's sessions: a newer song is handled by the next flatMapLatest.
+                val songSessions = presentation.phone.filter { it.currentSong?.id == song.id }
+                val base = combine(songSessions, songExtras) { session, extras ->
+                    val (lib, practice, trainer, wave, pending) = extras
                     session.toUiState(
                         variantMode = session.playbackState.variantMode,
                         hasInstrumental = lib.hasInstrumental,
@@ -656,6 +666,14 @@ class NowPlayingViewModel @Inject constructor(
         val stemProfiles: List<StemProfile>,
         val activeProfileId: Long?,
         val stemsAltered: Boolean,
+    )
+
+    private data class SongExtras(
+        val lib: LibrarySubState,
+        val practice: PracticeSubState,
+        val trainer: SpeedTrainerSnapshot,
+        val wave: WaveformView,
+        val pending: Pair<Long?, Long?>,
     )
 
     private data class PracticeSubState(
