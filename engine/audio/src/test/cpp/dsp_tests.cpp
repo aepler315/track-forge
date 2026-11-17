@@ -3,11 +3,28 @@
 #include "dsp_bus.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <new>
 #include <vector>
 
 using namespace trackforge;
+
+// Allocation counter for the "callback" sections of a test (thread-local flag).
+static thread_local bool countAllocations = false;
+static std::atomic<int> allocations{0};
+void* operator new(std::size_t n) {
+    if (countAllocations) ++allocations;
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void* operator new[](std::size_t n) { return ::operator new(n); }
+void operator delete[](void* p) noexcept { ::operator delete(p); }
+void operator delete[](void* p, std::size_t) noexcept { ::operator delete(p); }
 
 namespace {
 
@@ -500,9 +517,270 @@ void TestCancelOvertakesPendingConfigureNext() {
     CHECK_NEAR(bus.FrontGain(1), 0.5, 1e-6);
 }
 
+/** Runs [body] as the audio thread would: realtime flag set, allocations counted. */
+template <class F> void AsCallback(F body) {
+    RealtimeScope realtime;
+    countAllocations = true;
+    body();
+    countAllocations = false;
+}
+
+// R8.1-01: a crossfade promotion and a cancel mid-crossfade swap a pre-cleared
+// spare in; the released front is cleared off the callback, never on it.
+void TestSpareFrontSwappedInOffThreadClear() {
+    DspBus bus;
+    DspParams cur = Plain();
+    cur.stretch.tempoRatio = 0.8f;  // stretcher live, so a reset would be real work
+    Configure(bus, cur);
+    DspParams nxt = Plain();
+    nxt.trimDb = -6.0206f;
+    nxt.stretch.tempoRatio = 1.25f;
+    bus.ConfigureNext(nxt);
+    std::vector<float> in(static_cast<size_t>(kBlock) * 4, 0.25f), a(in.size()), b(in.size());
+    const int64_t resetsBefore = callbackFrontResets.load();
+    const int64_t workBefore = callbackBlockingWork.load();
+    allocations = 0;
+    AsCallback([&] {
+        for (int i = 0; i < 8; ++i) {
+            const int src = bus.SourceFramesFor(kBlock);
+            const int srcB = bus.SourceFramesForNext(kBlock);
+            bus.ProcessFront(0, in.data(), src, a.data(), kBlock, 2);
+            bus.ProcessFront(1, in.data(), srcB, b.data(), kBlock, 2);
+        }
+        bus.PromoteNext(/*crossfade=*/true, 0);
+    });
+    CHECK(allocations == 0);
+    CHECK(callbackFrontResets.load() == resetsBefore);  // no stretcher memset on the callback
+    CHECK(callbackBlockingWork.load() == workBefore);
+    CHECK(bus.HasDirtyFront());                           // the outgoing front awaits its clear
+    CHECK_NEAR(bus.FrontGain(0), 0.5, 1e-6);              // B carries on as the current song
+    CHECK_NEAR(bus.FrontGain(1), 1.0, 1e-6);              // the clean spare is front B
+    CHECK(bus.ServiceSpareFronts() == 1);                 // off the callback
+    CHECK(!bus.HasDirtyFront());
+
+    // Cancel mid-crossfade: front B is released dirty, the spare replaces it.
+    bus.ConfigureNext(nxt);
+    AsCallback([&] {
+        const int srcB0 = (bus.SourceFramesFor(kBlock), bus.SourceFramesForNext(kBlock));
+        bus.ProcessFront(1, in.data(), srcB0, b.data(), kBlock, 2);
+    });
+    bus.CancelNext();
+    AsCallback([&] { bus.SourceFramesFor(kBlock); });
+    CHECK(allocations == 0);
+    CHECK(callbackFrontResets.load() == resetsBefore);
+    CHECK(!bus.NextConfigured());
+    CHECK(bus.HasDirtyFront());
+    CHECK(bus.ServiceSpareFronts() == 1);
+
+    // Back-to-back: a promotion before the clearing thread ran leaves front B
+    // dirty. A ConfigureNext then waits for it, B renders silent if asked (never
+    // touching the dirty front), and PrepareNextFront (control thread) clears it.
+    bus.ConfigureNext(nxt);
+    AsCallback([&] {
+        const int srcB1 = (bus.SourceFramesFor(kBlock), bus.SourceFramesForNext(kBlock));
+        bus.ProcessFront(1, in.data(), srcB1, b.data(), kBlock, 2);
+        bus.PromoteNext(true, 0);   // released front: dirty
+    });
+    CHECK(bus.ServiceSpareFronts() == 1);
+    AsCallback([&] {
+        bus.SourceFramesFor(kBlock);
+        bus.SourceFramesForNext(kBlock);
+        bus.ProcessFront(1, in.data(), kBlock, b.data(), kBlock, 2);
+        bus.PromoteNext(true, 0);   // second promotion: its spare is clean, the new one dirty
+    });
+    DspParams third = Plain();
+    third.trimDb = -12.0412f;
+    bus.ConfigureNext(third);
+    AsCallback([&] { bus.SourceFramesFor(kBlock); });
+    CHECK(bus.NextConfigured());
+    const int64_t missesBefore = bus.SpareFrontMisses();
+    // A third promotion with no clear in between: front B is the dirty one.
+    AsCallback([&] { bus.ProcessFront(1, in.data(), kBlock, b.data(), kBlock, 2); bus.PromoteNext(true, 0); });
+    bus.ConfigureNext(third);
+    AsCallback([&] {
+        bus.SourceFramesFor(kBlock);
+        bus.ProcessFront(1, in.data(), kBlock, b.data(), kBlock, 2);
+    });
+    CHECK(bus.SpareFrontMisses() == missesBefore + 1);
+    CHECK(PeakAbs(b) == 0.f);
+    bus.PrepareNextFront();
+    AsCallback([&] { bus.SourceFramesFor(kBlock); });  // the pending ConfigureNext lands now
+    CHECK_NEAR(bus.FrontGain(1), 0.25, 1e-6);
+    CHECK(allocations == 0);
+    CHECK(callbackFrontResets.load() == resetsBefore);
+    bus.ServiceSpareFronts();
+    CHECK(!bus.HasDirtyFront());
+}
+
+// R8.1-01 skip-mashing race: a crossfade completes (outgoing front dirty, the
+// maintenance thread has not run), the next crossfade goes live, then the host
+// cancels it and starts another before any callback consumed the cancel. The
+// cancel must not rotate a dirty spare into front B, and a promotion must never
+// make a dirty front the current one (the callback would process it while the
+// clearing thread writes to it).
+void TestCancelThenBeginNeverAdoptsDirtySpare() {
+    DspBus bus;
+    Configure(bus, Plain());
+    DspParams b = Plain();
+    b.trimDb = -6.0206f;
+    bus.ConfigureNext(b);
+    std::vector<float> in(static_cast<size_t>(kBlock) * 4, 0.25f), out(in.size());
+    const int64_t missesBefore = bus.SpareFrontMisses();
+    allocations = 0;
+    AsCallback([&] {
+        bus.SourceFramesFor(kBlock);
+        bus.ProcessFront(1, in.data(), bus.SourceFramesForNext(kBlock), out.data(), kBlock, 2);
+        bus.PromoteNext(/*crossfade=*/true, 0);  // A released dirty, no clear yet
+    });
+    CHECK(bus.HasDirtyFront());
+    DspParams c = Plain();
+    c.trimDb = -12.0412f;
+    bus.ConfigureNext(c);
+    AsCallback([&] {
+        bus.SourceFramesFor(kBlock);
+        bus.ProcessFront(1, in.data(), bus.SourceFramesForNext(kBlock), out.data(), kBlock, 2);  // C live
+    });
+    // Control thread, between two callbacks: cancel C, then begin D (gate held).
+    bus.CancelNext();
+    bus.PrepareNextFront();
+    DspParams d = Plain();
+    d.trimDb = -18.0618f;
+    bus.ConfigureNext(d);
+    AsCallback([&] {
+        bus.SourceFramesFor(kBlock);  // consumes the cancel, then D's ConfigureNext
+        bus.ProcessFront(1, in.data(), bus.SourceFramesForNext(kBlock), out.data(), kBlock, 2);
+    });
+    CHECK(bus.SpareFrontMisses() == missesBefore);  // D's crossfade sounded
+    CHECK(PeakAbs(out) > 0.f);
+    CHECK_NEAR(bus.FrontGain(1), 0.125, 1e-6);
+    AsCallback([&] { bus.PromoteNext(true, 0); });
+    CHECK(bus.ActiveFrontClean());
+    CHECK_NEAR(bus.FrontGain(0), 0.125, 1e-6);  // D carries on as the current song
+    CHECK(allocations == 0);
+
+    // Defence in depth: even if front B is dirty at a crossfade promotion, the
+    // current front stays clean (the promotion degrades to a step and is counted).
+    bus.ServiceSpareFronts();
+    bus.ConfigureNext(c);
+    AsCallback([&] {
+        bus.SourceFramesFor(kBlock);
+        bus.ProcessFront(1, in.data(), bus.SourceFramesForNext(kBlock), out.data(), kBlock, 2);
+        bus.PromoteNext(true, 0);  // released dirty
+        bus.PromoteNext(true, 0);  // back-to-back, no clear and no PrepareNextFront
+        bus.PromoteNext(true, 0);  // front B is dirty here
+    });
+    CHECK(bus.ActiveFrontClean());
+    bus.ServiceSpareFronts();
+    CHECK(!bus.HasDirtyFront());
+}
+
+/** Steady low shelf +6 dB (DC gain ≈ 2) for the swap tests. */
+DspParams ShelfOn(uint32_t gen) {
+    DspParams p = Plain();
+    p.eqEnabled = true;
+    p.eqBandCount = 1;
+    p.eqBands[0].type = EqBandType::LowShelf;
+    p.eqBands[0].freqHz = 500.f;
+    p.eqBands[0].gainDb = 6.f;
+    p.eqBands[0].q = 0.707f;
+    p.eqBands[0].enabled = true;
+    p.eqSwapGen = gen;
+    return p;
+}
+
+std::vector<float> RunBlocks(DspBus& bus, float level, int blocks) {
+    std::vector<float> in(static_cast<size_t>(kBlock) * 2, level), out;
+    std::vector<float> buf(in.size());
+    for (int i = 0; i < blocks; ++i) {
+        const int src = bus.SourceFramesFor(kBlock);
+        bus.Process(in.data(), src, buf.data(), kBlock, 2);
+        out.insert(out.end(), buf.begin(), buf.end());
+    }
+    return out;
+}
+
+// R12-15: a structural swap (eqSwapGen bumped) crossfades the old chain (its own
+// state) into the new one over 20 ms, equal-power, allocation-free; then the new
+// chain alone, back to the bit-exact bypass when it is flat.
+void TestEqSwapCrossfadesChains() {
+    DspBus bus;
+    Configure(bus, ShelfOn(1));
+    const float x = 0.25f;
+    const auto settle = RunBlocks(bus, x, 400);  // ~2 s: the shelf is at steady state on DC
+    const float c = settle[settle.size() - 2];
+    CHECK_NEAR(c, x * std::pow(10.f, 6.f / 20.f), 2e-3);
+
+    DspParams flat = Plain();
+    flat.eqSwapGen = 2;  // A/B onto a flat slot
+    bus.Configure(flat);
+    std::vector<float> pre(static_cast<size_t>(kBlock) * 2, x), post(pre.size());
+    std::vector<float> out(static_cast<size_t>(kBlock) * 8);  // 4 blocks > the 960-frame fade
+    allocations = 0;
+    AsCallback([&] {
+        for (int i = 0; i < 4; ++i) {
+            const int src = bus.SourceFramesFor(kBlock);
+            bus.Process(pre.data(), src, out.data() + static_cast<size_t>(i) * kBlock * 2, kBlock, 2);
+        }
+    });
+    CHECK(allocations == 0);
+    const int fade = kRate / 50;  // 20 ms
+    int bad = 0;
+    for (int k = 0; k < fade; ++k) {
+        const float a = static_cast<float>(k) / static_cast<float>(fade) * 1.5707963f;
+        const float want = c * std::cos(a) + x * std::sin(a);
+        if (std::fabs(out[static_cast<size_t>(k) * 2] - want) > 2e-5f) ++bad;
+    }
+    std::printf("eq swap: %d of %d frames off the equal-power old/new curve\n", bad, fade);
+    CHECK(bad == 0);
+    bool exact = true;
+    for (int k = fade; k < kBlock * 4; ++k) exact = exact && out[static_cast<size_t>(k) * 2] == x;
+    CHECK(exact);  // the new (flat) chain alone after the fade
+    AsCallback([&] {
+        const int src = bus.SourceFramesFor(kBlock);
+        bus.Process(pre.data(), src, post.data(), kBlock, 2);
+    });
+    CHECK(allocations == 0);
+    CHECK(bus.IsUnity());
+
+    // Without a gen bump the same change is a coefficient ramp (no crossfade):
+    // the first sample after the change is still the old steady value.
+    Configure(bus, ShelfOn(2));  // same gen: shelf ramps in from flat
+    const auto ramp = RunBlocks(bus, x, 2);
+    CHECK(ramp[0] < x + 0.01f);
+
+    // A swap that arrives mid-fade is held and starts when the first fade ends.
+    RunBlocks(bus, x, 400);
+    DspParams flat3 = Plain();
+    flat3.eqSwapGen = 3;
+    bus.Configure(flat3);
+    const auto first = RunBlocks(bus, x, 2);            // 512 frames into a 960-frame fade
+    bus.Configure(ShelfOn(4));                          // second swap, mid-fade
+    const auto rest = RunBlocks(bus, x, 2);             // frames 512..1023
+    int heldBad = 0;
+    for (int k = 0; k < fade; ++k) {
+        const float a = static_cast<float>(k) / static_cast<float>(fade) * 1.5707963f;
+        const float want = c * std::cos(a) + x * std::sin(a);
+        const float got = k < 512 ? first[static_cast<size_t>(k) * 2] : rest[static_cast<size_t>(k - 512) * 2];
+        if (std::fabs(got - want) > 2e-5f) ++heldBad;
+    }
+    CHECK(heldBad == 0);  // the first fade ran to completion undisturbed
+    const auto later = RunBlocks(bus, x, 400);
+    CHECK_NEAR(later[later.size() - 2], c, 2e-3);  // the held swap landed (shelf back)
+    CHECK(!bus.IsUnity());
+
+    // A swap whose new chain is identical to the old one does not fade.
+    const auto before = RunBlocks(bus, x, 1);
+    bus.Configure(ShelfOn(5));
+    const auto same = RunBlocks(bus, x, 1);
+    CHECK_NEAR(same[0], before[before.size() - 2], 1e-6);
+}
+
 }  // namespace
 
 int main() {
+    TestSpareFrontSwappedInOffThreadClear();
+    TestCancelThenBeginNeverAdoptsDirtySpare();
+    TestEqSwapCrossfadesChains();
     TestDiscontinuityKeepsEqStopClearsIt();
     TestDualFrontEndsKeepPerSongGain();
     TestGaplessStepAtSplitFrame();

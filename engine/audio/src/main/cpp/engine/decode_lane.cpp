@@ -159,6 +159,7 @@ bool DecodeLane::Open(int fd, const char* uri, int64_t duration_ms, int64_t star
     duration_ms_.store(duration_ms < 0 ? 0 : duration_ms, std::memory_order_release);
     decode_failed_.store(false, std::memory_order_release);
     eos_.store(false, std::memory_order_release);
+    sounded_.store(false, std::memory_order_release);
     consumed_frames_.store(0, std::memory_order_release);
     ring_->clear();
     seek_generation_.store(0); seek_ack_.store(0);
@@ -327,6 +328,7 @@ void DecodeLane::Release() {
     backend_ = Backend::None;
     open_.store(false, std::memory_order_release);
     eos_.store(false, std::memory_order_release);
+    sounded_.store(false, std::memory_order_release);
     decode_failed_.store(false, std::memory_order_release);
     consumed_frames_.store(0, std::memory_order_release);
     duration_ms_.store(0, std::memory_order_release);
@@ -340,6 +342,7 @@ size_t DecodeLane::PullInterleaved(float* out, int frames, int channels) {
     RealtimeGate::Read read(consume_gate_);
     if (!read || SeekPending()) { std::memset(out, 0, want * sizeof(float)); return 0; }
     const size_t got = ring_->pop(out, want);
+    if (got > 0 && !sounded_.load(std::memory_order_relaxed)) sounded_.store(true, std::memory_order_release);
     if (got < want) {
         std::memset(out + got, 0, (want - got) * sizeof(float));
     }

@@ -76,6 +76,12 @@ public:
     /** Same, for the pre-opened next lane(s). */
     void SetNextWindowEndMs(int64_t end_ms);
 
+    /**
+     * Host tests only: make the pre-opened next lane(s) report not-ready, as if
+     * their decode had fallen behind, to exercise the R8.3-05 hold at a gapless join.
+     */
+    void StallNextLaneForTest(bool stalled);
+
     /** Drop a pre-opened next lane (e.g. queue edited). */
     void CancelNext();
 

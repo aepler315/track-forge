@@ -12,6 +12,14 @@ inline thread_local bool realtimeThread = false;
 inline std::atomic<int64_t> callbackCount{0}, callbackMaxNs{0}, callbackUnderruns{0}, callbackBlockingWork{0};
 // Callbacks that output silence because a control-thread publication held the gate.
 inline std::atomic<int64_t> callbackGateSkips{0};
+// Callbacks held silent at a gapless join because the incoming lane was not ready
+// (R8.3-05): the transport clock did not advance. Also counted in callbackUnderruns.
+inline std::atomic<int64_t> callbackJoinUnderruns{0};
+// SongFrontEnd stretch resets run on the audio thread (§8.10 discontinuity/Stop
+// only; a crossfade promotion or cancel never resets on the callback, R8.1-01).
+inline std::atomic<int64_t> callbackFrontResets{0};
+// Window-end changes that re-decoded a lane which had not sounded yet (diagnostic).
+inline std::atomic<int64_t> windowRedecodes{0};
 inline void NonRealtimeWork() { if (realtimeThread) callbackBlockingWork.fetch_add(1, std::memory_order_relaxed); }
 class RealtimeScope {
     std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();

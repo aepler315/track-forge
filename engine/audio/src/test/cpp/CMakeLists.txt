@@ -77,3 +77,11 @@ add_test(NAME format_matrix COMMAND format_matrix_tests)
 add_executable(tag_logic_tests tag_logic_tests.cpp ../../main/cpp/tags/tag_logic.cpp)
 target_include_directories(tag_logic_tests PRIVATE ../../main/cpp/tags)
 add_test(NAME tag_logic COMMAND tag_logic_tests)
+
+# R8.3-05 hold at a gapless join; BN-082 frame-exact stem join.
+tf_engine_test(join_tests join_tests.cpp)
+add_test(NAME gapless_join COMMAND join_tests)
+
+# Window end vs has-sounded; R21.3-30 cue child N -> N+1 continuity (BN-099).
+tf_engine_test(window_tests window_tests.cpp)
+add_test(NAME play_window COMMAND window_tests)
