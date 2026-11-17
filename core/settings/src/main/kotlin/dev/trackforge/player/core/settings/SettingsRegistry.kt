@@ -395,8 +395,15 @@ object SettingsRegistry {
                 key = "audio.bufferSize",
                 title = "Buffer size",
                 default = "auto",
-                options = listOf(opt("auto", "Auto"), opt("manual", "Manual frame sizes")),
-                keywords = listOf("buffer", "frames"),
+                // §19.4: Auto (= 2× burst or the framework default) · 1 / 2 / 4 / 8 bursts (BN-263).
+                options = listOf(
+                    opt("auto", "Auto"),
+                    opt("1x", "1 burst"),
+                    opt("2x", "2 bursts"),
+                    opt("4x", "4 bursts"),
+                    opt("8x", "8 bursts"),
+                ),
+                keywords = listOf("buffer", "frames", "burst"),
             )
             dropdown(
                 key = "audio.replayGainMode",

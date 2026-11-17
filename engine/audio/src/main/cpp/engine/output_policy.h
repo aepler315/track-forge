@@ -19,7 +19,10 @@ struct OutputConfig {
     int perfMode = kPerfAuto;
     /** R8.6-07 / BN-032: 0 auto (= float32), 16, 24 (integer), 32 (= float32). */
     int bitDepth = 0;
-    /** 0 = auto (2× burst in low-latency mode, framework default otherwise); else frames. */
+    /**
+     * 0 = auto (2× burst in low-latency mode, framework default otherwise); > 0 frames;
+     * < 0 = that many bursts (BN-263, resolved at stream open by RoundBufferFrames).
+     */
     int bufferFrames = 0;
     /** R8.6-08: 0 fast, 1 balanced, 2 audiophile. */
     int resamplerQuality = 1;
@@ -109,10 +112,15 @@ inline int AlternateRate(int failed, const OutputConfig& cfg) {
     return best;
 }
 
-/** Manual buffer size rounded up to a burst multiple and clamped to capacity (R8.6-02). */
+/**
+ * Manual buffer size rounded up to a burst multiple and clamped to capacity (R8.6-02). 0 = auto;
+ * a negative request is that many bursts (§19.4 "1 / 2 / 4 / 8 bursts", BN-263) — the burst is
+ * only known once the stream is open, so the host cannot convert it to frames itself.
+ */
 inline int RoundBufferFrames(int requested, int burst, int capacity) {
-    if (requested <= 0) return 0;
+    if (requested == 0) return 0;
     if (burst <= 0) burst = 1;
+    if (requested < 0) requested = (requested < -64 ? 64 : -requested) * burst;
     int frames = ((requested + burst - 1) / burst) * burst;
     if (capacity > 0 && frames > capacity) frames = (capacity / burst) * burst;
     if (frames < burst) frames = burst;

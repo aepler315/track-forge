@@ -6,9 +6,11 @@ import dev.trackforge.player.core.data.playback.AudioEngine
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
+import dev.trackforge.player.engine.audio.OutputConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,6 +26,12 @@ import javax.inject.Singleton
  *
  * Also owns live re-evaluation of the sample-rate policy (global `audio.sampleRate`, profile
  * overrides, device-rule bindings): the stream is rebuilt only when the forced rate changes.
+ *
+ * §19.4 stream options (BN-263): AAudio performance mode, bit depth, buffer size and resampler
+ * quality reach the engine through [AudioEngine.configureOutput], together with the same forced
+ * rate [rebuild] uses, so the engine's deferred-reopen check (R8.6-06) agrees with the rebuilt
+ * stream. A changed option reopens the stream at the next pause/seek/prepare boundary (R8.6-02);
+ * resampler quality applies to the lanes at once (R8.6-08).
  */
 @Singleton
 class OutputRouteController @Inject constructor(
@@ -41,6 +49,7 @@ class OutputRouteController @Inject constructor(
     private val applyLock = Mutex()
     private var appliedRateHz: Int? = null
     private var hasAppliedRate = false
+    private var appliedOutput: OutputConfig? = null
 
     fun start() {
         if (started) return
@@ -72,6 +81,11 @@ class OutputRouteController @Inject constructor(
                 .drop(1)
                 .collect { onSampleRatePolicyMaybeChanged() }
         }
+        scope.launch {
+            combine(STREAM_KEYS.map { settings.observeValue(it) }) { values -> values.toList() }
+                .drop(1)
+                .collect { onStreamOptionsChanged() }
+        }
         dspSettingsObserver.start()
         Timber.d("OutputRouteController started")
     }
@@ -95,15 +109,41 @@ class OutputRouteController @Inject constructor(
             profile.mono,
         )
         playback.reapplyDsp()
-        rebuild(dspBuilder.sampleRatePolicyHz(profile))
+        val hz = dspBuilder.sampleRatePolicyHz(profile)
+        applyOutputConfig(hz)
+        rebuild(hz)
     }
 
     private suspend fun onSampleRatePolicyMaybeChanged() = applyLock.withLock {
         val profile = profiles.resolveActive(monitor.deviceKey.value)
         val hz = dspBuilder.sampleRatePolicyHz(profile)
+        applyOutputConfig(hz)
         if (hasAppliedRate && hz == appliedRateHz) return@withLock
         Timber.i("Sample-rate policy changed → %s", hz ?: "match source")
         rebuild(hz)
+    }
+
+    private suspend fun onStreamOptionsChanged() = applyLock.withLock {
+        applyOutputConfig(appliedRateHz)
+    }
+
+    /** Pushes the §19.4 stream options with [forcedHz] when they differ from the last push. */
+    private suspend fun applyOutputConfig(forcedHz: Int?) {
+        val config = OutputConfig.fromSettings(
+            performanceMode = settings.observeValue(SettingsKeys.AAUDIO_PERF_MODE).first(),
+            bitDepth = settings.observeValue(SettingsKeys.BIT_DEPTH).first(),
+            bufferSize = settings.observeValue(SettingsKeys.BUFFER_SIZE).first(),
+            resamplerQuality = settings.observeValue(SettingsKeys.RESAMPLER_QUALITY).first(),
+            forcedRateHz = forcedHz ?: 0,
+        )
+        if (config == appliedOutput) return
+        Timber.i("Output config %s", config)
+        try {
+            audioEngine.configureOutput(config)
+        } catch (t: Throwable) {
+            Timber.e(t, "configureOutput failed")
+        }
+        appliedOutput = config
     }
 
     private fun rebuild(forcedHz: Int?) {
@@ -122,5 +162,15 @@ class OutputRouteController @Inject constructor(
         // fires on any write) would retry the rebuild. The next route change retries anyway.
         appliedRateHz = forcedHz
         hasAppliedRate = true
+    }
+
+    companion object {
+        /** §19.4 stream option keys observed for [AudioEngine.configureOutput]. */
+        val STREAM_KEYS: List<String> = listOf(
+            SettingsKeys.AAUDIO_PERF_MODE,
+            SettingsKeys.BIT_DEPTH,
+            SettingsKeys.BUFFER_SIZE,
+            SettingsKeys.RESAMPLER_QUALITY,
+        )
     }
 }

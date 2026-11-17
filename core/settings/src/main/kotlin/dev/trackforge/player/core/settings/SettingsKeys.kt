@@ -23,6 +23,12 @@ object SettingsKeys {
     const val ACTIVE_STEM_PROFILE_ID = "variants.activeStemProfileId"
     const val ENTER_STEMS_STATE = "variants.enterStemsState"
 
+    /** §19.4 stream options, applied through the engine's output config (§8.6, BN-263). */
+    const val AAUDIO_PERF_MODE = "audio.aaudioPerfMode"
+    const val BIT_DEPTH = "audio.bitDepth"
+    const val BUFFER_SIZE = "audio.bufferSize"
+    const val RESAMPLER_QUALITY = "audio.resamplerQuality"
+
     /** §18.0 [R18.0-01] internal: "true" once Setup was finished or skipped (BN-262). */
     const val SETUP_COMPLETED = "setup.completed"
 

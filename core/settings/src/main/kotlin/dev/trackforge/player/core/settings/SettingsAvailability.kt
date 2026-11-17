@@ -28,10 +28,7 @@ internal object SettingsAvailability {
         put("variants.faderOrder", M3)
         put("variants.soloMode", M3)
         // 19.3 Playback & Queue
-        // 19.4 Audio Engine (no engine consumer for these stream options yet)
-        put("audio.aaudioPerfMode", M1)
-        put("audio.resamplerQuality", M1)
-        put("audio.bufferSize", M1)
+        // 19.4 Audio Engine: the stream options are consumed by OutputRouteController (BN-263)
         // 19.5 EQ & Reverb
         // 19.6 Practice
         put("practice.tempoFineStep", M3)
@@ -108,10 +105,10 @@ internal object SettingsAvailability {
         put("advanced.logging", M1)
         put("advanced.exportLogs", M1)
         put("advanced.experimental", M1)
-        put("advanced.batteryOptimization", M1)
+        // §18.0 [R18.0-06]: the battery helper serves opt-in connect-autoplay (§17, M2) and
+        // scheduled backup (§19.14, M4); nothing in M1 needs it (BN-264).
+        put("advanced.batteryOptimization", M2)
         put("advanced.midi", DEFERRED)
-        // 19.16 About & licenses (BN-015)
-        put("about.ffmpegNotice", M1)
-        put("about.licenses", M1)
+        // 19.16 About & licenses: both rows open LicensesScreen (BN-195), so they are available.
     }
 }

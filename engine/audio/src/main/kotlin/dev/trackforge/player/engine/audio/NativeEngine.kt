@@ -451,7 +451,10 @@ data class OutputConfig(
     val performanceMode: PerformanceMode = PerformanceMode.Auto,
     /** 0 = auto (float32), 16, 24 (integer, API 31+), 32 = 32-bit float (BN-032). */
     val bitDepth: Int = 0,
-    /** 0 = auto (2× burst in low-latency mode, framework default otherwise); else frames. */
+    /**
+     * 0 = auto (2× burst in low-latency mode, framework default otherwise); > 0 frames; < 0 = that
+     * many bursts, resolved natively at stream open (§19.4 Buffer size, BN-263).
+     */
     val bufferFrames: Int = 0,
     val resamplerQuality: ResamplerQuality = ResamplerQuality.Balanced,
     /** Resolved forced rate: profile override > global forced rate (R8.6-05). 0 = match source. */
@@ -463,7 +466,8 @@ data class OutputConfig(
         /**
          * Map the §19.4 settings values (`audio.aaudioPerfMode`, `audio.bitDepth`,
          * `audio.bufferSize`, `audio.resamplerQuality`) onto an engine config.
-         * [bufferSize] accepts "auto" or a frame count.
+         * [bufferSize] accepts "auto", "<n>x" (n bursts, the §19.4 options 1x/2x/4x/8x → -n)
+         * or a frame count.
          */
         fun fromSettings(
             performanceMode: String?,
@@ -480,12 +484,19 @@ data class OutputConfig(
                 "32f", "32" -> 32
                 else -> 0
             },
-            bufferFrames = bufferSize?.toIntOrNull()?.coerceIn(0, 16384) ?: 0,
+            bufferFrames = bufferFrames(bufferSize),
             resamplerQuality = ResamplerQuality.fromSetting(resamplerQuality),
             forcedRateHz = forcedRateHz.coerceAtLeast(0),
             supportedRates = supportedRates.filter { it > 0 }.distinct().take(16),
         )
     }
+}
+
+/** §19.4 Buffer size → [OutputConfig.bufferFrames]: n bursts as -n, frames as is, else auto. */
+private fun bufferFrames(raw: String?): Int {
+    val value = raw?.trim().orEmpty()
+    if (value.endsWith("x")) return -(value.dropLast(1).toIntOrNull()?.coerceIn(1, 64) ?: return 0)
+    return value.toIntOrNull()?.coerceIn(0, 16384) ?: 0
 }
 
 /** Negotiated output stream parameters (R8.6-10 tech readout). */
