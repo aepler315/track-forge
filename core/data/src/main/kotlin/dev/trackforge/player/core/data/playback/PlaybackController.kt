@@ -2069,7 +2069,21 @@ class PlaybackController @Inject constructor(
         }
         val practice = practiceStore.effective.value?.takeIf { it.songId == song.id }
             ?: currentPractice(song.id)
-        return dspBuilder.build(song, profile, practice)
+        return dspBuilder.build(song, profile, practice, albumContext = albumContextFor(song))
+    }
+
+    /**
+     * §8.8 R8.8-01 Smart ReplayGain context of [song], from a fresh queue read so a re-apply
+     * (settings / route change) recomputes it rather than reusing a stale value.
+     */
+    private suspend fun albumContextFor(song: Song): Boolean {
+        val entries = queueRepository.observeQueueWithSongs().first()
+        val songs = entries.map { it.song }
+        val state = queueRepository.observePlaybackState().first()
+        val currentIndex = entries.indexOfFirst { it.queueItem.id == state.currentQueueItemId }
+        val index = ReplayGainContext.rowOf(song.id, songs, currentIndex)
+        val previous = if (index < 0) songs.getOrNull(currentIndex) else null
+        return ReplayGainContext.isAlbumContext(song, state.contextType, songs, index, previous)
     }
 
     private suspend fun memoryOn(): Boolean = practiceStore.memoryOn()

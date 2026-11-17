@@ -2126,6 +2126,42 @@ class PlaybackControllerTest {
         collector.cancel()
     }
 
+    private fun rgSong(id: Long, album: String) =
+        sampleSong(id, 30_000).copy(album = album, rgTrackGain = -3f, rgAlbumGain = -6f)
+
+    @Test
+    fun `smart replaygain uses album gain when the adjacent queue row shares the album`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val controller = controller(queue, engine, scope)
+        queue.seedSongs(rgSong(1, "Album"), rgSong(2, "Album"))
+
+        controller.playSongIds(listOf(1L, 2L))
+        scope.runCurrent()
+
+        assertThat(engine.lastDsp?.rgGainDb).isEqualTo(-6f)
+    }
+
+    @Test
+    fun `smart replaygain uses track gain when neighbours are from other albums`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val controller = controller(queue, engine, scope)
+        queue.seedSongs(rgSong(1, "Album"), rgSong(3, "Other"))
+
+        controller.playSongIds(listOf(1L, 3L))
+        scope.runCurrent()
+        assertThat(engine.lastDsp?.rgGainDb).isEqualTo(-3f)
+
+        // An album playback context is an album context whatever the neighbours.
+        controller.playSongIds(listOf(3L), contextType = PlaybackContext.ALBUM, contextId = "x")
+        scope.runCurrent()
+        assertThat(controller.session.value.currentEntry?.song?.id).isEqualTo(3L)
+        assertThat(engine.lastDsp?.rgGainDb).isEqualTo(-6f)
+    }
+
     @Test
     fun `missing selection releases previous audio instead of relabeling it`() = runTest {
         val scope = TestScope(StandardTestDispatcher())
