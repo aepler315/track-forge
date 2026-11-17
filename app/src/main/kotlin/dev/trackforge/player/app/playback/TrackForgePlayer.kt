@@ -133,6 +133,12 @@ class TrackForgePlayer(
                     .add(Player.COMMAND_PREPARE)
                     .add(Player.COMMAND_SET_REPEAT_MODE)
                     .add(Player.COMMAND_SET_SHUFFLE_MODE)
+                    // BN-105: the Bluetooth stack wants stop / rewind / fast-forward among the
+                    // base actions (emulator log: "base actions not supported ... expected at
+                    // least= 7f"). Seek back/forward land in handleSeek as positioned seeks.
+                    .add(Player.COMMAND_STOP)
+                    .add(Player.COMMAND_SEEK_BACK)
+                    .add(Player.COMMAND_SEEK_FORWARD)
                     .build(),
             )
             .setPlayWhenReady(session.playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)

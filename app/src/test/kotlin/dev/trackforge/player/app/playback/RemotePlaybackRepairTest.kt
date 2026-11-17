@@ -2,6 +2,7 @@ package dev.trackforge.player.app.playback
 
 import android.os.Looper
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import com.google.common.truth.Truth.assertThat
@@ -32,8 +33,38 @@ class RemotePlaybackRepairTest {
         val controller = mockk<MediaSession.ControllerInfo> {
             every { isTrusted } returns false
         }
-        val result = service.LibraryCallback().onConnect(mockk(), controller)
+        val session = mockk<MediaSession> { every { isMediaNotificationController(controller) } returns false }
+        val result = service.LibraryCallback().onConnect(session, controller)
         assertThat(result.isAccepted).isFalse()
+    }
+
+    /** BN-104: Media3's own notification controller must connect, or the service never goes foreground. */
+    @Test fun acceptsMedia3NotificationControllerEvenWhenNotTrusted() {
+        val service = PlaybackService()
+        val controller = mockk<MediaSession.ControllerInfo> { every { isTrusted } returns false }
+        val session = mockk<MediaSession>(relaxed = true) { every { isMediaNotificationController(controller) } returns true }
+        assertThat(service.LibraryCallback().onConnect(session, controller).isAccepted).isTrue()
+    }
+
+    /** BN-105: the Bluetooth stack (AVRCP/MCP) wants stop, rewind and fast-forward among the base actions. */
+    @Test fun remotePlayerAdvertisesBluetoothBaseTransportCommands() {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        val current=QueueEntry(QueueItem(10,1,0,QueueItemSource.APPEND),song(1,1))
+        val sessions=MutableStateFlow(PlaybackSession(currentEntry=current,queue=listOf(current),isPlaying=true))
+        val settings=mockk<SettingsRepository> { every { observeValue(any()) } returns flowOf("true") }
+        val controller=mockk<PlaybackController>(relaxed=true) { every { session } returns sessions;every { engineError } returns MutableStateFlow(null) }
+        val library=mockk<LibraryRepository> { every { observeAllFolders() } returns flowOf(listOf(Folder(id=1,rootId=1,relPath="Public"))) }
+        val privacy=mockk<PrivacyController> { every { state } returns MutableStateFlow(PrivacyState(revealed=true)) }
+        val player=TrackForgePlayer(controller,scope,settings,privacy,library,PlaybackPresentation(controller,library,privacy,scope))
+        try {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            listOf(Player.COMMAND_STOP, Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD).forEach {
+                assertThat(player.isCommandAvailable(it)).isTrue()
+            }
+            player.stop()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            verify { controller.stop() }
+        } finally { player.release();scope.cancel() }
     }
 
     @Test fun voiceAndBrowseResolveOnlyPublicPlayableIdentities() {
