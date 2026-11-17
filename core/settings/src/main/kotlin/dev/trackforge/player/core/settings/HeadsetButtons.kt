@@ -86,6 +86,20 @@ class HeadsetClickDecoder(
         }
     }
 
+    /**
+     * Earliest time at which [onLongTick] or [onWindowTick] can fire, or null when nothing is
+     * pending (§21.2: the caller schedules one-shot callbacks instead of polling).
+     */
+    fun nextDeadline(): Long? {
+        val longAt = downAt?.takeIf { !longFired }?.let { it + longPressMs }
+        val window = windowDeadline
+        return when {
+            longAt == null -> window
+            window == null -> longAt
+            else -> minOf(longAt, window)
+        }
+    }
+
     fun actionFor(gesture: HeadsetGesture, single: String, double: String, triple: String, long: String): HeadsetAction =
         when (gesture) {
             HeadsetGesture.SINGLE -> HeadsetAction.parse(single, HeadsetAction.PLAY_PAUSE)

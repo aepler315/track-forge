@@ -79,13 +79,21 @@ class PlaybackService : MediaLibraryService() {
     private var layoutJob: Job? = null
     private val headset = HeadsetClickDecoder()
     private val headsetHandler = Handler(Looper.getMainLooper())
+    /** One-shot decoder deadline callback; never polls while idle (§21.2). */
     private val headsetTicker = object : Runnable {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
             headset.onLongTick(now)?.let { fireHeadset(it) }
             headset.onWindowTick(now)?.let { fireHeadset(it) }
-            headsetHandler.postDelayed(this, 50)
+            scheduleHeadsetDeadline()
         }
+    }
+
+    private fun scheduleHeadsetDeadline() {
+        headsetHandler.removeCallbacks(headsetTicker)
+        val deadline = headset.nextDeadline() ?: return
+        val delayMs = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        headsetHandler.postDelayed(headsetTicker, delayMs)
     }
 
     override fun onCreate() {
@@ -109,7 +117,6 @@ class PlaybackService : MediaLibraryService() {
         mediaSession = MediaLibrarySession.Builder(this, player, LibraryCallback())
             .setSessionActivity(sessionActivity)
             .build()
-        headsetHandler.post(headsetTicker)
         layoutJob = applicationScope.launch {
             combine(
                 settings.observeValue(SettingsKeys.NOTIFICATION_SLOT_1),
@@ -223,6 +230,7 @@ class PlaybackService : MediaLibraryService() {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0) return true
             val now = SystemClock.elapsedRealtime()
             headset.onKey(event.action == KeyEvent.ACTION_DOWN, now)?.let { fireHeadset(it) }
+            scheduleHeadsetDeadline()
             return true
         }
 
