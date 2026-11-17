@@ -79,7 +79,7 @@ object NativeEngine {
     /**
      * §19.4 / §8.6 output configuration (performance mode, bit depth, buffer size,
      * resampler quality, resolved forced rate and the routed sink's rates). Stream-shape
-     * changes rebuild an open stream with position and play state preserved.
+     * changes are adopted at the next prepare or start from pause, never mid-play (BN-036).
      */
     fun configureOutput(config: OutputConfig) = nativeConfigureOutput(
         config.performanceMode.ordinal,

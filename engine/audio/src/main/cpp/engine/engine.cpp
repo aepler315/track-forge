@@ -139,7 +139,7 @@ public:
 
         // §8.6: a hard prepare is a discontinuity — adopt the policy rate for this source.
         desired_sample_rate_ = ChooseOutputRate(primary_->SourceSampleRate(), output_config_);
-        if (stream_ && stream_requested_rate_ != desired_sample_rate_) {
+        if (StreamShapeStaleUnlocked()) {
             CloseStreamUnlocked();
         }
 
@@ -1161,7 +1161,7 @@ private:
         if (!valid) ClearStemsUnlocked();
 
         desired_sample_rate_ = ChooseOutputRate(first_rate, output_config_);
-        if (stream_ && stream_requested_rate_ != desired_sample_rate_) {
+        if (StreamShapeStaleUnlocked()) {
             CloseStreamUnlocked();
         }
         if (sample_rate_ > 0) {
@@ -1397,6 +1397,7 @@ private:
         }
         stream_requested_rate_ = desired_sample_rate_;
         stream_requested_perf_ = perf;
+        stream_shape_ = output_config_;
         sample_rate_ = stream_->getSampleRate() > 0 ? stream_->getSampleRate() : desired_sample_rate_;
         channel_count_ = stream_->getChannelCount() > 0 ? stream_->getChannelCount() : kChannelCount;
         // Read back what was actually negotiated; convert only to that format.
@@ -1441,6 +1442,15 @@ private:
         return true;
     }
 
+    /**
+     * At a prepare (explicit track selection, a discontinuity): the open stream no
+     * longer matches the rate chosen for the new source or the configured shape.
+     */
+    bool StreamShapeStaleUnlocked() const {
+        if (!stream_) return false;
+        return stream_requested_rate_ != desired_sample_rate_ || !output_config_.SameStreamShape(stream_shape_);
+    }
+
     /** Source rate of the current graph (primary lane or first stem), 0 when unknown. */
     int CurrentSourceRateUnlocked() const {
         if (has_primary_.load(std::memory_order_acquire) && primary_) return primary_->SourceSampleRate();
@@ -1454,6 +1464,7 @@ private:
     bool StreamNeedsReopenUnlocked() const {
         if (!stream_) return false;
         if (ChooseOutputRate(CurrentSourceRateUnlocked(), output_config_) != stream_requested_rate_) return true;
+        if (!output_config_.SameStreamShape(stream_shape_)) return true;  // deferred ConfigureOutput
         // Compare with what was requested, not granted: a device that grants None
         // (shared AAudio, OpenSL ES on API 26) must not reopen on every resume.
         return output_config_.perfMode == OutputConfig::kPerfAuto &&
@@ -1487,16 +1498,16 @@ private:
 
 public:
     /**
-     * §19.4 / §8.6 output configuration. Resampler quality goes to every lane; a
-     * change to the stream shape (perf mode, format, buffer, rate policy) rebuilds
-     * an open stream with position and play state preserved.
+     * §19.4 / §8.6 output configuration. Resampler quality goes to every lane at
+     * once. A change to the stream shape (perf mode, format, buffer, rate policy)
+     * never reopens the stream mid-play (R8.6-06, R8.6-02): it is adopted at the
+     * next discontinuity, i.e. a prepare or a start from stopped/paused (BN-036).
      */
     void ConfigureOutput(const OutputConfig& cfg) {
         std::lock_guard<std::mutex> lock(mutex_);
         OutputConfig next = cfg;
         if (next.supportedRateCount < 0) next.supportedRateCount = 0;
         if (next.supportedRateCount > OutputConfig::kMaxRates) next.supportedRateCount = OutputConfig::kMaxRates;
-        const bool reshape = !next.SameStreamShape(output_config_);
         const bool quality = next.resamplerQuality != output_config_.resamplerQuality;
         output_config_ = next;
         if (quality) {
@@ -1504,9 +1515,6 @@ public:
             // touches a resampler, so no realtime gate is needed (or wanted: a worker
             // waiting for ring space must not be starved of the consumer).
             ApplyLaneQualityUnlocked();
-        }
-        if (reshape && stream_) {
-            RebuildStreamLocked(0, false, position_ms_.load(std::memory_order_acquire));
         }
     }
 
@@ -1601,6 +1609,7 @@ private:
     int32_t desired_sample_rate_ = 48000;
     int32_t stream_requested_rate_ = 0;
     OutputConfig output_config_{};
+    OutputConfig stream_shape_{};          // output_config_ the open stream was built from
     int stream_bits_ = 0;                 // delivered integer bits, 0 = float
     size_t stream_bytes_per_sample_ = sizeof(float);
     oboe::PerformanceMode stream_perf_ = oboe::PerformanceMode::None;            // granted

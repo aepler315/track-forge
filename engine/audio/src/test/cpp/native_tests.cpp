@@ -170,11 +170,17 @@ int main() {
    CHECK(pcm[0]==4000); CHECK(pcm[1]==4000);  // 4000/32768 float → exact I16
 
    // Forced 96 kHz on a sink listing 48/96 kHz whose 96 kHz open fails → retry at 48 kHz.
+   // A settings change never reopens mid-play (R8.6-06): it lands at the next start.
    OutputConfig forced; forced.forcedRateHz=96000; forced.supportedRates[0]=48000; forced.supportedRates[1]=96000; forced.supportedRateCount=2;
-   oboe::failRates={96000}; e.ConfigureOutput(forced); oboe::failRates.clear();
+   oboe::failRates={96000};
+   { const int before=oboe::opens; e.ConfigureOutput(forced); CHECK(oboe::opens==before); }
+   e.GetOutputInfo(info); CHECK(info[0]==48000); CHECK(info[1]==16); CHECK(e.IsPlaying());
+   e.Pause(); e.Play(); oboe::failRates.clear();
    e.GetOutputInfo(info); CHECK(info[0]==48000); CHECK(info[1]==0); CHECK(e.IsPlaying());
+   { const int before=oboe::opens; e.Pause(); e.Play(); CHECK(oboe::opens==before); }  // no reopen loop after the fallback
    forced.supportedRates[0]=44100; e.ConfigureOutput(forced);
-   e.GetOutputInfo(info); CHECK(info[0]==96000);
+   e.GetOutputInfo(info); CHECK(info[0]==48000);
+   e.Pause(); e.Play(); e.GetOutputInfo(info); CHECK(info[0]==96000);
 
    // Auto perf mode switches to LowLatency for the metronome, only at a start-from-pause.
    e.SetLoop(0,0); DspSetPracticeOverlay(0,true,120.f,4,4,0,0.5f,0);
