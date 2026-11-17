@@ -23,7 +23,6 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -48,6 +47,7 @@ import androidx.navigation.navigation
 import androidx.navigation.NavDestination.Companion.hierarchy
 import dagger.hilt.android.AndroidEntryPoint
 import dev.trackforge.player.app.shortcuts.LauncherShortcuts
+import dev.trackforge.player.app.ui.TrackForgeTheme
 import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.privacy.PrivacyController
@@ -112,7 +112,7 @@ class MainActivity : FragmentActivity() {
                     incomingShortcut.value = null
                 }
             }
-            MaterialTheme {
+            TrackForgeTheme(settingsRepository) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     TrackForgeNavHost(
                         settings = settingsRepository,
@@ -304,10 +304,18 @@ private fun TrackForgeNavHost(
                 NowPlayingScreen(
                     onOpenContext = { route -> go(route) },
                     onMinimize = ::close,
+                    onOpenQueue = { open(TopLevelDestination.Queue.route) },
+                    onOpenEq = { open(EQ_ROUTE) },
                 )
             }
             composable("practice-player") {
-                NowPlayingScreen(onOpenContext = { go(it) }, onMinimize = ::close, openPractice = true)
+                NowPlayingScreen(
+                    onOpenContext = { go(it) },
+                    onMinimize = ::close,
+                    openPractice = true,
+                    onOpenQueue = { open(TopLevelDestination.Queue.route) },
+                    onOpenEq = { open(EQ_ROUTE) },
+                )
             }
             composable(TopLevelDestination.Settings.route) {
                 SettingsScreen(onBack = ::close, onRunSetup = { open(SETUP_ROUTE) })
@@ -319,9 +327,14 @@ private fun TrackForgeNavHost(
             composable(LIBRARY_HEALTH_ROUTE) {
                 SettingsScreen(onBack = ::close, initialEditorKey = "library.health")
             }
+            // R18.4-07: the Now Playing secondary row's EQ button opens the band editor.
+            composable(EQ_ROUTE) {
+                SettingsScreen(onBack = ::close, initialEditorKey = "eq.bandEditor")
+            }
         }
     }
 }
 
 private const val SETUP_ROUTE = "setup"
 private const val LIBRARY_HEALTH_ROUTE = "settings/library-health"
+private const val EQ_ROUTE = "settings/eq"

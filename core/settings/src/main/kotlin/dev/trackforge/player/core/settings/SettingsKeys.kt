@@ -29,6 +29,22 @@ object SettingsKeys {
     const val BUFFER_SIZE = "audio.bufferSize"
     const val RESAMPLER_QUALITY = "audio.resamplerQuality"
 
+    /** §19.8 / §18.8 theming (BN-265). */
+    const val THEME = "ui.theme"
+    const val AMOLED = "ui.amoled"
+    const val DYNAMIC_COLOR = "ui.dynamicColor"
+
+    /** §19.8 / §18.4 Now Playing rows and art gestures, §18.9 haptics (BN-265). */
+    const val NP_SECONDARY_ROW = "ui.npSecondaryRow"
+    const val NP_QUEUE_PEEK = "ui.npQueuePeek"
+    const val GESTURE_ART_SWIPE = "ui.gestureArtSwipe"
+    const val GESTURE_DOUBLE_TAP = "ui.gestureDoubleTap"
+    const val GESTURE_LONG_PRESS_MENU = "ui.gestureLongPressMenu"
+    const val HAPTICS = "ui.haptics"
+
+    /** §19.15 Advanced (BN-266). */
+    const val LOGGING = "advanced.logging"
+
     /** §18.0 [R18.0-01] internal: "true" once Setup was finished or skipped (BN-262). */
     const val SETUP_COMPLETED = "setup.completed"
 
