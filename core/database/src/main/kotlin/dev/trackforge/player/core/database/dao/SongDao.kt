@@ -79,10 +79,14 @@ interface SongDao {
     )
     suspend fun getByRootForScan(rootId: Long): List<Song>
 
+    /**
+     * Songs of soft-disabled roots (R5-21: kept and hidden) are left out, so they never win a
+     * duplicate-main collision against, or capture variants/stems of, an enabled root (BN-075).
+     */
     @Query(
         "SELECT id, normKey, missing, " +
             "COALESCE(rootId, (SELECT f.rootId FROM folders f WHERE f.id = songs.folderId)) AS rootId " +
-            "FROM songs ORDER BY id",
+            "FROM songs WHERE $SONG_ROOT_ENABLED ORDER BY id",
     )
     suspend fun getKeyIndex(): List<SongKeyRow>
 

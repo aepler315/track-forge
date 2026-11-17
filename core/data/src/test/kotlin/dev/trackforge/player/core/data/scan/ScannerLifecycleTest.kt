@@ -159,6 +159,27 @@ class ScannerLifecycleTest {
     }
 
     @Test
+    fun `songs of a removed (soft-disabled) root never block or capture a new root's files`() = runBlocking<Unit> {
+        val oldRoot = mainRoot(treeUri = "old")
+        val layout = { base: String ->
+            mapOf(
+                base to listOf(dir("$base/A", "A")),
+                "$base/A" to listOf(file("$base/A/One.flac", "One.flac"), file("$base/A/Two.flac", "Two.flac")),
+            )
+        }
+        db.scanner(FakeFileTreeSource(layout("old"))).scanAll()
+        // LibraryRepository.removeRoot is exactly this soft-disable (R5-21).
+        db.rootDao().setEnabled(oldRoot, false)
+
+        mainRoot(treeUri = "new", sortOrder = 1)
+        db.scanner(FakeFileTreeSource(layout("new"))).scanAll(ScanMode.QUICK)
+
+        val visible = db.songDao().observeAll().first()
+        assertThat(visible.map { it.docUri }).containsExactly("new/A/One.flac", "new/A/Two.flac")
+        assertThat(db.libraryHealthDao().getAll().filter { it.type == HealthIssueType.DUPLICATE_MAIN }).isEmpty()
+    }
+
+    @Test
     fun `scan-on-launch throttle uses the newest lastSeenAt`() {
         val now = 10_000_000L
         assertThat(LibraryScanTriggers.shouldScanOnLaunch(null, now)).isTrue()
