@@ -25,6 +25,14 @@ target_compile_definitions(dsp_tests PRIVATE TF_HAVE_STRETCH=1)
 target_include_directories(dsp_tests PRIVATE ../../main/cpp/third_party/signalsmith-stretch ../../main/cpp/third_party/signalsmith-stretch/include)
 add_test(NAME dsp_bus COMMAND dsp_tests)
 
+# R21.3-04 DSP correctness: EQ magnitude vs the analytic biquad at 44.1/48/96 kHz,
+# TPDF dither statistics / noise floor / seeding / ceiling, zipper-free changes.
+add_executable(dsp_correctness_tests dsp_correctness_tests.cpp ${ENGINE}/dsp_bus.cpp)
+target_include_directories(dsp_correctness_tests PRIVATE stubs ${ENGINE})
+target_compile_definitions(dsp_correctness_tests PRIVATE TF_HAVE_STRETCH=1)
+target_include_directories(dsp_correctness_tests PRIVATE ../../main/cpp/third_party/signalsmith-stretch ../../main/cpp/third_party/signalsmith-stretch/include)
+add_test(NAME dsp_correctness COMMAND dsp_correctness_tests)
+
 # DecodeLane buffering (§8.3 rate-scaled rings) on WAV fixtures.
 add_executable(lane_tests lane_tests.cpp ${ENGINE}/decode_lane.cpp ${ENGINE}/lane_resampler.cpp)
 target_include_directories(lane_tests PRIVATE stubs ${ENGINE})
