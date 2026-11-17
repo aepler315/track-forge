@@ -96,7 +96,7 @@ internal data class TreeWalk(
     val rootExcluded: Boolean,
     /**
      * §5 [R5-19]: directories pruned by a rule (dot-directory, ignore glob, `.nomedia`); nothing
-     * below them was listed, so a known file under one is treated as rule-excluded, not missing.
+     * below them was listed, so a known file under one is treated as rule-excluded, not missing (BN-077).
      */
     val excludedDirs: Set<String> = emptySet(),
     /** Files that were listed but dropped by an ignore glob. */

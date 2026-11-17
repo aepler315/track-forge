@@ -476,7 +476,7 @@ class FolderScanner @Inject constructor(
         // Reconciliation (§5 R5-17): this root enumerated successfully, so anything it holds that
         // this scan did not see is missing — unless a scanner rule dropped it, which makes it
         // excluded instead (R5-19: hidden, absent from Health, user data kept). Rows are kept,
-        // never deleted (R5-20). Rows already missing (BN-067) are reclassified too.
+        // never deleted (R5-20). Rows already missing (BN-067) are reclassified too (BN-077).
         val unseen = existingRows.filter { it.id !in seenIds }
         val (ruled, gone) = unseen.partition { row ->
             val relPath = row.relPath
@@ -1122,7 +1122,7 @@ class FolderScanner @Inject constructor(
         private val byRelPath = rows.associateByTo(HashMap()) { it.relPath }
         private val byId = rows.associateByTo(HashMap()) { it.id }
 
-        /** §4 folder_rules by relPath: a regenerated folder row starts with its stored rule. */
+        /** §4 folder_rules by relPath: a regenerated folder row starts with its stored rule (BN-080). */
         private val rulesByRelPath = rules.orEmpty().associateBy { it.relPath }
 
         fun all(): List<Folder> = byId.values.toList()
