@@ -16,7 +16,11 @@ import dev.trackforge.player.core.data.playback.NativeAudioEngine
 import dev.trackforge.player.core.data.scan.FileTreeSource
 import dev.trackforge.player.core.data.scan.TagLibTagExtractor
 import dev.trackforge.player.core.data.scan.SafFileTreeSource
+import dev.trackforge.player.core.data.scan.BroadcastVolumeMountSource
+import dev.trackforge.player.core.data.scan.DefaultRootRecovery
 import dev.trackforge.player.core.data.scan.RootAccess
+import dev.trackforge.player.core.data.scan.RootRecovery
+import dev.trackforge.player.core.data.scan.VolumeMountSource
 import dev.trackforge.player.core.data.scan.RoomScanTransactionRunner
 import dev.trackforge.player.core.data.scan.SafRootAccess
 import dev.trackforge.player.core.data.scan.ScanTransactionRunner
@@ -70,6 +74,12 @@ abstract class DataModule {
 
     @Binds
     abstract fun bindRootAccess(impl: SafRootAccess): RootAccess
+
+    @Binds
+    abstract fun bindRootRecovery(impl: DefaultRootRecovery): RootRecovery
+
+    @Binds
+    abstract fun bindVolumeMountSource(impl: BroadcastVolumeMountSource): VolumeMountSource
 
     @Binds
     abstract fun bindScanTransactionRunner(impl: RoomScanTransactionRunner): ScanTransactionRunner

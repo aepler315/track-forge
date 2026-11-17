@@ -36,6 +36,7 @@ import dev.trackforge.player.core.data.output.OutputProfileStore
 import dev.trackforge.player.core.data.output.PlaybackDspBuilder
 import dev.trackforge.player.core.data.stats.ListenEndReason
 import dev.trackforge.player.core.data.stats.ListenRecorder
+import dev.trackforge.player.core.data.scan.RootRecovery
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
 import io.mockk.clearMocks
@@ -69,6 +70,7 @@ class PlaybackControllerTest {
         settings: FakeSettingsRepository = FakeSettingsRepository(),
         practice: PracticeRepository? = null,
         listenRecorder: ListenRecorder = mockk(relaxed = true),
+        rootRecovery: RootRecovery = RootRecovery.None,
     ): PlaybackController {
         val eq = EqPresetStore(settings)
         val reverb = ReverbPresetStore(settings)
@@ -86,7 +88,7 @@ class PlaybackControllerTest {
         }
         return PlaybackController(
             queue, library, engine, settings, dsp, profiles, route, silence, practiceRepo,
-            listenRecorder, scope,
+            listenRecorder, scope, rootRecovery,
         )
     }
 
@@ -2160,6 +2162,118 @@ class PlaybackControllerTest {
         scope.runCurrent()
         assertThat(controller.session.value.currentEntry?.song?.id).isEqualTo(3L)
         assertThat(engine.lastDsp?.rgGainDb).isEqualTo(-6f)
+    }
+
+    private fun unmountedRoot7(availability: dev.trackforge.player.core.model.RootAvailability =
+        dev.trackforge.player.core.model.RootAvailability.UNMOUNTED) = listOf(
+        dev.trackforge.player.core.model.Root(
+            id = 7,
+            type = dev.trackforge.player.core.model.RootType.MAIN,
+            treeUri = "sd",
+            availability = availability,
+        ),
+        dev.trackforge.player.core.model.Root(id = 8, type = dev.trackforge.player.core.model.RootType.MAIN, treeUri = "int"),
+    )
+
+    @Test
+    fun `a card that is readable again is recovered at prepare instead of skipped`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val library = FakeLibraryRepository()
+        library.roots.value = unmountedRoot7()
+        val probed = mutableListOf<Set<Long>?>()
+        val recovery = object : RootRecovery {
+            override suspend fun recover(rootIds: Set<Long>?): Set<Long> {
+                probed += rootIds
+                library.roots.value = unmountedRoot7(dev.trackforge.player.core.model.RootAvailability.OK)
+                return setOf(7L)
+            }
+        }
+        val controller = controller(queue, engine, scope, library, rootRecovery = recovery)
+        val notices = mutableListOf<String>()
+        val collector = scope.launch { controller.notices.collect { notices += it } }
+        queue.seedSongs(
+            sampleSong(1, 30_000, uri = "content://sd/1").copy(rootId = 7),
+            sampleSong(2, 30_000, uri = "content://int/2").copy(rootId = 8),
+        )
+        scope.runCurrent()
+
+        controller.playSongIds(listOf(1L, 2L))
+        scope.runCurrent()
+
+        assertThat(probed).containsExactly(setOf(7L))
+        assertThat(controller.session.value.currentEntry?.song?.id).isEqualTo(1L)
+        assertThat(engine.state.value.preparedUri).isEqualTo("content://sd/1")
+        assertThat(notices).isEmpty()
+        collector.cancel()
+    }
+
+    /** A persisted session whose current row (song 1, root 7) was saved at 42 s. */
+    private suspend fun FakeQueueRepository.restoredSession() {
+        seedSongs(
+            sampleSong(1, 60_000, uri = "content://sd/1").copy(rootId = 7),
+            sampleSong(2, 60_000, uri = "content://int/2").copy(rootId = 8),
+        )
+        val current = startContext(listOf(1L, 2L))!!
+        setPosition(current, 42_000L)
+    }
+
+    @Test
+    fun `cold start keeps a restored row on an unmounted card in place and shows it unavailable`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        queue.restoredSession()
+        val restoredId = queue.observePlaybackState().first().currentQueueItemId
+        val engine = SimulatedAudioEngine(scope)
+        val library = FakeLibraryRepository()
+        library.roots.value = unmountedRoot7()
+        val controller = controller(queue, engine, scope, library)
+        val notices = mutableListOf<String>()
+        val collector = scope.launch { controller.notices.collect { notices += it } }
+
+        scope.runCurrent()
+
+        val session = controller.session.value
+        assertThat(session.playbackState.currentQueueItemId).isEqualTo(restoredId)
+        assertThat(session.playbackState.positionMs).isEqualTo(42_000L)
+        assertThat(session.currentUnavailable).isEqualTo(dev.trackforge.player.core.data.SongAvailability.Reason.ROOT_UNAVAILABLE)
+        assertThat(engine.state.value.preparedUri).isNull()
+        assertThat(engine.state.value.error).isNull()
+        assertThat(notices).isEmpty()
+
+        // The card comes back: the held row is prepared, still paused, at its saved position.
+        library.roots.value = unmountedRoot7(dev.trackforge.player.core.model.RootAvailability.OK)
+        scope.runCurrent()
+        assertThat(engine.state.value.preparedUri).isEqualTo("content://sd/1")
+        assertThat(engine.state.value.positionMs).isEqualTo(42_000L)
+        assertThat(engine.state.value.isPlaying).isFalse()
+        assertThat(controller.session.value.currentUnavailable).isNull()
+        collector.cancel()
+    }
+
+    @Test
+    fun `pressing play on a held restored row skips it with a toast`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        queue.restoredSession()
+        val engine = SimulatedAudioEngine(scope)
+        val library = FakeLibraryRepository()
+        library.roots.value = unmountedRoot7()
+        val controller = controller(queue, engine, scope, library)
+        val notices = mutableListOf<String>()
+        val collector = scope.launch { controller.notices.collect { notices += it } }
+        scope.runCurrent()
+        assertThat(controller.session.value.currentUnavailable).isNotNull()
+
+        controller.play()
+        scope.runCurrent()
+
+        assertThat(controller.session.value.currentEntry?.song?.id).isEqualTo(2L)
+        assertThat(engine.state.value.preparedUri).isEqualTo("content://int/2")
+        assertThat(controller.session.value.currentUnavailable).isNull()
+        assertThat(notices).containsExactly("Skipped \"Song 1\": its storage is not available.")
+        collector.cancel()
     }
 
     @Test
