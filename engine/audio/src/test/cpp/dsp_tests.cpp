@@ -3,11 +3,28 @@
 #include "dsp_bus.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <new>
 #include <vector>
 
 using namespace trackforge;
+
+// Allocation counter for the "callback" sections of a test (thread-local flag).
+static thread_local bool countAllocations = false;
+static std::atomic<int> allocations{0};
+void* operator new(std::size_t n) {
+    if (countAllocations) ++allocations;
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void* operator new[](std::size_t n) { return ::operator new(n); }
+void operator delete[](void* p) noexcept { ::operator delete(p); }
+void operator delete[](void* p, std::size_t) noexcept { ::operator delete(p); }
 
 namespace {
 
@@ -500,9 +517,105 @@ void TestCancelOvertakesPendingConfigureNext() {
     CHECK_NEAR(bus.FrontGain(1), 0.5, 1e-6);
 }
 
+/** Runs [body] as the audio thread would: realtime flag set, allocations counted. */
+template <class F> void AsCallback(F body) {
+    RealtimeScope realtime;
+    countAllocations = true;
+    body();
+    countAllocations = false;
+}
+
+// R8.1-01: a crossfade promotion and a cancel mid-crossfade swap a pre-cleared
+// spare in; the released front is cleared off the callback, never on it.
+void TestSpareFrontSwappedInOffThreadClear() {
+    DspBus bus;
+    DspParams cur = Plain();
+    cur.stretch.tempoRatio = 0.8f;  // stretcher live, so a reset would be real work
+    Configure(bus, cur);
+    DspParams nxt = Plain();
+    nxt.trimDb = -6.0206f;
+    nxt.stretch.tempoRatio = 1.25f;
+    bus.ConfigureNext(nxt);
+    std::vector<float> in(static_cast<size_t>(kBlock) * 4, 0.25f), a(in.size()), b(in.size());
+    const int64_t resetsBefore = callbackFrontResets.load();
+    const int64_t workBefore = callbackBlockingWork.load();
+    allocations = 0;
+    AsCallback([&] {
+        for (int i = 0; i < 8; ++i) {
+            const int src = bus.SourceFramesFor(kBlock);
+            const int srcB = bus.SourceFramesForNext(kBlock);
+            bus.ProcessFront(0, in.data(), src, a.data(), kBlock, 2);
+            bus.ProcessFront(1, in.data(), srcB, b.data(), kBlock, 2);
+        }
+        bus.PromoteNext(/*crossfade=*/true, 0);
+    });
+    CHECK(allocations == 0);
+    CHECK(callbackFrontResets.load() == resetsBefore);  // no stretcher memset on the callback
+    CHECK(callbackBlockingWork.load() == workBefore);
+    CHECK(bus.HasDirtyFront());                           // the outgoing front awaits its clear
+    CHECK_NEAR(bus.FrontGain(0), 0.5, 1e-6);              // B carries on as the current song
+    CHECK_NEAR(bus.FrontGain(1), 1.0, 1e-6);              // the clean spare is front B
+    CHECK(bus.ServiceSpareFronts() == 1);                 // off the callback
+    CHECK(!bus.HasDirtyFront());
+
+    // Cancel mid-crossfade: front B is released dirty, the spare replaces it.
+    bus.ConfigureNext(nxt);
+    AsCallback([&] {
+        const int srcB0 = (bus.SourceFramesFor(kBlock), bus.SourceFramesForNext(kBlock));
+        bus.ProcessFront(1, in.data(), srcB0, b.data(), kBlock, 2);
+    });
+    bus.CancelNext();
+    AsCallback([&] { bus.SourceFramesFor(kBlock); });
+    CHECK(allocations == 0);
+    CHECK(callbackFrontResets.load() == resetsBefore);
+    CHECK(!bus.NextConfigured());
+    CHECK(bus.HasDirtyFront());
+    CHECK(bus.ServiceSpareFronts() == 1);
+
+    // Back-to-back: a promotion before the clearing thread ran leaves front B
+    // dirty. A ConfigureNext then waits for it, B renders silent if asked (never
+    // touching the dirty front), and PrepareNextFront (control thread) clears it.
+    bus.ConfigureNext(nxt);
+    AsCallback([&] {
+        const int srcB1 = (bus.SourceFramesFor(kBlock), bus.SourceFramesForNext(kBlock));
+        bus.ProcessFront(1, in.data(), srcB1, b.data(), kBlock, 2);
+        bus.PromoteNext(true, 0);   // released front: dirty
+    });
+    CHECK(bus.ServiceSpareFronts() == 1);
+    AsCallback([&] {
+        bus.SourceFramesFor(kBlock);
+        bus.SourceFramesForNext(kBlock);
+        bus.ProcessFront(1, in.data(), kBlock, b.data(), kBlock, 2);
+        bus.PromoteNext(true, 0);   // second promotion: its spare is clean, the new one dirty
+    });
+    DspParams third = Plain();
+    third.trimDb = -12.0412f;
+    bus.ConfigureNext(third);
+    AsCallback([&] { bus.SourceFramesFor(kBlock); });
+    CHECK(bus.NextConfigured());
+    const int64_t missesBefore = bus.SpareFrontMisses();
+    // A third promotion with no clear in between: front B is the dirty one.
+    AsCallback([&] { bus.ProcessFront(1, in.data(), kBlock, b.data(), kBlock, 2); bus.PromoteNext(true, 0); });
+    bus.ConfigureNext(third);
+    AsCallback([&] {
+        bus.SourceFramesFor(kBlock);
+        bus.ProcessFront(1, in.data(), kBlock, b.data(), kBlock, 2);
+    });
+    CHECK(bus.SpareFrontMisses() == missesBefore + 1);
+    CHECK(PeakAbs(b) == 0.f);
+    bus.PrepareNextFront();
+    AsCallback([&] { bus.SourceFramesFor(kBlock); });  // the pending ConfigureNext lands now
+    CHECK_NEAR(bus.FrontGain(1), 0.25, 1e-6);
+    CHECK(allocations == 0);
+    CHECK(callbackFrontResets.load() == resetsBefore);
+    bus.ServiceSpareFronts();
+    CHECK(!bus.HasDirtyFront());
+}
+
 }  // namespace
 
 int main() {
+    TestSpareFrontSwappedInOffThreadClear();
     TestDiscontinuityKeepsEqStopClearsIt();
     TestDualFrontEndsKeepPerSongGain();
     TestGaplessStepAtSplitFrame();

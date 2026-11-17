@@ -106,7 +106,19 @@ void SongFrontEnd::SetIso(int iso, int rampSamples) {
     }
 }
 
-void SongFrontEnd::Reset() { stretch_.Reset(); }
+void SongFrontEnd::Reset() {
+    if (realtimeThread) callbackFrontResets.fetch_add(1, std::memory_order_relaxed);
+    stretch_.Reset();
+}
+
+void SongFrontEnd::Clear() {
+    NonRealtimeWork();  // counted as forbidden work if it ever runs on the callback
+    stretch_.Reset();
+    preGain_.Snap(1.f);
+    isoL_.Snap(1.f);
+    isoR_.Snap(1.f);
+    stepPending_ = false;
+}
 
 bool SongFrontEnd::TargetUnity() const {
     const float g = stepPending_ ? stepGain_ : preGain_.target;
@@ -196,12 +208,18 @@ void DspBus::ApplyPending() {
     if (cancelGen != seenCancelGen_) {
         seenCancelGen_ = cancelGen;
         nextConfigured_ = false;
+        nextApplyPending_ = false;
         if (nextLive_) {
-            // Dropped mid-crossfade: the spare must not carry B's ramp/stretch history.
-            fronts_[1 - active_].Reset();
+            // Dropped mid-crossfade (R8.1-01): B's front is released dirty and the
+            // pre-cleared spare takes its place; the clear runs off the callback.
+            ReleaseFront(next_);
+            const int released = next_;
+            next_ = spare_;
+            spare_ = released;
             nextLive_ = false;
         }
     }
+    AdoptPendingNext();
     NextMsg upcoming;
     if (pendingNext_.Consume(upcoming) && upcoming.gen == cancelGen) ApplyNext(upcoming.params);
     DspParams next;
@@ -218,8 +236,8 @@ void DspBus::ApplyPending() {
             const DspParams current = params_;
             ApplyConfig(current, /*snap=*/true);
         }
-        fronts_[0].Reset();
-        fronts_[1].Reset();
+        fronts_[active_].Reset();
+        if (FrontClean(next_)) fronts_[next_].Reset();
         ClearLimiter();
         reverb_.Stop();
         for (auto& band : eq_) band.reset();
@@ -228,8 +246,8 @@ void DspBus::ApplyPending() {
     if (discontinuity_.exchange(false, std::memory_order_acq_rel)) {
         // §8.10 user jump / hard skip: stretch reset, limiter cleared, reverb
         // flushed with a 30 ms fade; EQ state is kept.
-        fronts_[0].Reset();
-        fronts_[1].Reset();
+        fronts_[active_].Reset();
+        if (FrontClean(next_)) fronts_[next_].Reset();
         ClearLimiter();
         reverb_.Flush();
     }
@@ -252,14 +270,49 @@ int DspBus::RampSamples() const {
 }
 
 void DspBus::SetIsoTargets(int iso, int samples) {
-    fronts_[0].SetIso(iso, samples);
-    fronts_[1].SetIso(iso, samples);
+    // A dirty front belongs to the clearing thread; it takes the iso on adoption.
+    fronts_[active_].SetIso(iso, samples);
+    if (FrontClean(next_)) fronts_[next_].SetIso(iso, samples);
+}
+
+bool DspBus::HasDirtyFront() const {
+    for (int i = 0; i < kFronts; ++i) if (!FrontClean(i)) return true;
+    return false;
+}
+
+int DspBus::ServiceSpareFronts() {
+    int cleared = 0;
+    for (int i = 0; i < kFronts; ++i) {
+        if (FrontClean(i)) continue;
+        fronts_[i].Clear();
+        frontDirty_[i].store(false, std::memory_order_release);
+        ++cleared;
+    }
+    return cleared;
+}
+
+void DspBus::PrepareNextFront() {
+    if (FrontClean(next_)) return;
+    fronts_[next_].Clear();
+    frontDirty_[next_].store(false, std::memory_order_release);
+}
+
+void DspBus::AdoptPendingNext() {
+    // A ConfigureNext that met a dirty front B lands once the front is clean.
+    if (nextApplyPending_ && FrontClean(next_)) {
+        nextApplyPending_ = false;
+        ApplyNext(nextParams_);
+    }
 }
 
 void DspBus::ApplyNext(const DspParams& p) {
     nextParams_ = p;
     nextConfigured_ = true;
-    SongFrontEnd& f = fronts_[1 - active_];
+    if (!FrontClean(next_)) {
+        nextApplyPending_ = true;
+        return;
+    }
+    SongFrontEnd& f = fronts_[next_];
     // A front already sounding in a crossfade ramps; a spare one steps.
     f.Apply(p, nextLive_ ? RampSamples() : 0);
     if (!nextLive_) f.SetIso(params_.channelIso, 0);
@@ -271,7 +324,8 @@ void DspBus::PublishUnity() {
 }
 
 int DspBus::SourceFramesForNext(int outFrames) {
-    SongFrontEnd& f = fronts_[1 - active_];
+    if (!FrontClean(next_)) return outFrames;  // not reached: PrepareNextFront runs first
+    SongFrontEnd& f = fronts_[next_];
     if (!nextConfigured_) {
         // No ConfigureNext from the host: the incoming song inherits the current
         // front-end parameters (pre-dual-bus behaviour).
@@ -285,8 +339,16 @@ int DspBus::SourceFramesForNext(int outFrames) {
 
 void DspBus::ProcessFront(int slot, const float* in, int inFrames, float* out, int outFrames, int channels) {
     if (outFrames <= 0 || channels <= 0) return;
-    if (slot != 0) nextLive_ = true;
-    fronts_[slot == 0 ? active_ : 1 - active_].Process(in, inFrames, out, outFrames, channels);
+    if (slot != 0) {
+        if (!FrontClean(next_)) {
+            // Never touch a front the clearing thread owns: B renders silent.
+            spareMisses_.fetch_add(1, std::memory_order_relaxed);
+            std::memset(out, 0, static_cast<size_t>(outFrames) * static_cast<size_t>(channels) * sizeof(float));
+            return;
+        }
+        nextLive_ = true;
+    }
+    fronts_[slot == 0 ? active_ : next_].Process(in, inFrames, out, outFrames, channels);
 }
 
 void DspBus::PromoteNext(bool crossfade, int splitFrame) {
@@ -296,13 +358,19 @@ void DspBus::PromoteNext(bool crossfade, int splitFrame) {
     // the step), exactly as the next buffer boundary would.
     ApplyPending();
     if (crossfade) {
-        // Front B carries on as the current song; A is cleared as the spare (R8.1-01).
-        fronts_[active_].Reset();
-        active_ = 1 - active_;
+        // Front B carries on as the current song (R8.1-01). The outgoing front is
+        // released dirty and cleared off the callback; the pre-cleared spare
+        // becomes front B. Only indices change here: no memset, no allocation.
+        const int released = active_;
+        active_ = next_;
+        next_ = spare_;
+        spare_ = released;
+        ReleaseFront(released);
     } else if (nextConfigured_) {
         fronts_[active_].ScheduleStep(nextParams_, splitFrame);
     }
     nextConfigured_ = false;
+    nextApplyPending_ = false;
     nextLive_ = false;
     PublishUnity();
 }
@@ -384,8 +452,9 @@ void DspBus::SetSampleRate(int sampleRate) {
     if (params_.sampleRate == sampleRate) return;
     params_.sampleRate = sampleRate;
     RetargetEq(/*snap=*/true);
-    fronts_[0].SetSampleRate(sampleRate);
-    fronts_[1].SetSampleRate(sampleRate);
+    // All three, spare included, so adopting a spare never re-plans the stretcher
+    // (an allocation) on the callback. Serialized with ServiceSpareFronts.
+    for (auto& f : fronts_) f.SetSampleRate(sampleRate);
     reverb_.SetSampleRate(sampleRate);
     RebuildLimiterDelay();
 }

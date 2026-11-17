@@ -243,6 +243,7 @@ public:
         if (frames < 1) frames = 1;
         xfade_total_frames_.store(frames, std::memory_order_release);
         xfade_pos_frames_.store(0, std::memory_order_release);
+        DspBus::Instance().PrepareNextFront();  // gate held: front B is clean before it sounds
         next_->Start();
         xfade_active_.store(true, std::memory_order_release);
         ended_.store(false, std::memory_order_release);
@@ -1130,6 +1131,13 @@ private:
                     RebuildStreamLocked(0, false, position_ms_.load(std::memory_order_acquire));
                 }
             }
+            // R8.1-01: clear front ends the callback released at a crossfade
+            // promotion or cancel. Under mutex_ (serialized with SetSampleRate and
+            // PrepareNextFront), never under the gate: the callback keeps running.
+            if (DspBus::Instance().HasDirtyFront()) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                DspBus::Instance().ServiceSpareFronts();
+            }
             if (retirement_pending_.load(std::memory_order_acquire)) {
                 std::unique_ptr<DecodeLane> retired;
                 std::unique_ptr<DecodeLane> retiredStems[kMaxStemLanes];
@@ -1459,6 +1467,7 @@ private:
         if (frames < 1) frames = 1;
         xfade_total_frames_.store(frames, std::memory_order_release);
         xfade_pos_frames_.store(0, std::memory_order_release);
+        DspBus::Instance().PrepareNextFront();  // gate held: front B is clean before it sounds
         StartIncomingStemsUnlocked();
         stem_transition_.store(true, std::memory_order_release);
         variant_swap_active_.store(true, std::memory_order_release);
