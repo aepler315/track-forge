@@ -1352,9 +1352,18 @@ class PlaybackController @Inject constructor(
         )
     }
 
+    /**
+     * Re-applies DSP for the current song with its live practice state (route change and
+     * live settings changes, §12 R12-24 / §19.4). No-op when nothing is loaded.
+     */
+    suspend fun reapplyDsp() {
+        val song = session.value.currentSong ?: return
+        applyDspForSong(song)
+    }
+
     private suspend fun applyDspForSong(song: Song) {
         val profile = try {
-            profileStore.resolve(routeMonitor.deviceKey.value)
+            profileStore.resolveActive(routeMonitor.deviceKey.value)
         } catch (_: Throwable) {
             null
         }

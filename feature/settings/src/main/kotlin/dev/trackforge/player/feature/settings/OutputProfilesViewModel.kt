@@ -89,7 +89,6 @@ class OutputProfilesViewModel @Inject constructor(
                 displayName = profile.displayName.trim().ifBlank { profile.deviceKey },
                 eqPresetId = profile.eqPresetId?.trim()?.ifBlank { null },
                 reverbPresetId = profile.reverbPresetId?.trim()?.ifBlank { null },
-                volumePreset = profile.volumePreset?.coerceIn(0f, 1f),
                 rgPreampOffsetDb = profile.rgPreampOffsetDb.coerceIn(-12f, 12f),
                 balance = profile.balance.coerceIn(-1f, 1f),
                 width = profile.width.coerceIn(0f, 2f),

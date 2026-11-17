@@ -235,33 +235,15 @@ private fun ProfileEditorScreen(
                 checked = profile.mono,
                 onCheckedChange = { v -> onChange { it.copy(mono = v) } },
             )
-            SwitchRow(
-                title = "Limiter",
-                checked = profile.limiterOn,
-                onCheckedChange = { v -> onChange { it.copy(limiterOn = v) } },
+            LimiterModeDropdown(
+                value = profile.limiterOn,
+                onChange = { v -> onChange { it.copy(limiterOn = v) } },
             )
-
-            // --- Volume preset (optional) ---
-            val volumeEnabled = profile.volumePreset != null
-            SwitchRow(
-                title = "Volume preset",
-                checked = volumeEnabled,
-                onCheckedChange = { enabled ->
-                    onChange {
-                        it.copy(volumePreset = if (enabled) (it.volumePreset ?: 1f) else null)
-                    }
-                },
+            Text(
+                text = "Volume is not part of a profile: set a per-device volume in Per-device rules.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (volumeEnabled) {
-                FloatSliderRow(
-                    title = "Preset level",
-                    value = profile.volumePreset ?: 1f,
-                    valueRange = 0f..1f,
-                    step = 0.01f,
-                    format = { "${(it * 100f).roundToInt()}%" },
-                    onChange = { v -> onChange { it.copy(volumePreset = v) } },
-                )
-            }
 
             // --- Sample rate override ---
             SampleRateDropdown(
@@ -399,6 +381,44 @@ private fun SampleRateDropdown(
     }
 }
 
+/** §19.4 Output profiles limiter: Follow global · On · Off (null = follow `audio.limiter`). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LimiterModeDropdown(
+    value: Boolean?,
+    onChange: (Boolean?) -> Unit,
+) {
+    val options = listOf(null to "Follow global", true to "On", false to "Off")
+    var expanded by remember { mutableStateOf(false) }
+    val label = options.first { it.first == value }.second
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text("Limiter", style = MaterialTheme.typography.bodyLarge)
+        ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+            OutlinedTextField(
+                value = label,
+                onValueChange = {},
+                readOnly = true,
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                modifier = Modifier
+                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+            )
+            ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { (mode, text) ->
+                    DropdownMenuItem(
+                        text = { Text(text) },
+                        onClick = {
+                            onChange(mode)
+                            expanded = false
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EqPresetDropdown(
@@ -409,7 +429,7 @@ private fun EqPresetDropdown(
     PresetIdDropdown(
         title = "EQ preset",
         hint = "Bound preset applies on this route even if global EQ is off",
-        noneLabel = "None (use global / working EQ)",
+        noneLabel = "Follow global",
         selectedId = selectedId,
         options = presets.map { it.id to it.name },
         onChange = onChange,
@@ -426,7 +446,7 @@ private fun ReverbPresetDropdown(
     PresetIdDropdown(
         title = "Reverb preset",
         hint = "Bound preset applies on this route even if global reverb is off",
-        noneLabel = "None (use global / working reverb)",
+        noneLabel = "Follow global",
         selectedId = selectedId,
         options = presets.map { it.id to it.name },
         onChange = onChange,
@@ -556,20 +576,18 @@ private fun buildProfileSummary(profile: OutputProfile): String = buildString {
         bits += String.format("RG %+.1f dB", profile.rgPreampOffsetDb)
     }
     if (profile.mono) bits += "mono"
-    if (!profile.limiterOn) bits += "limiter off"
+    when (profile.limiterOn) {
+        true -> bits += "limiter on"
+        false -> bits += "limiter off"
+        null -> Unit
+    }
     if (profile.balance != 0f) bits += "bal"
     if (profile.width != 1f) bits += "width ${String.format("%.1f", profile.width)}"
     profile.sampleRateOverride?.let { bits += "${it / 1000} kHz" }
-    profile.volumePreset?.let { bits += "vol ${(it * 100).roundToInt()}%" }
     if (bits.isNotEmpty()) {
         append(" · ")
         append(bits.joinToString(", "))
     }
 }
 
-private fun isBuiltInKey(deviceKey: String): Boolean {
-    val key = deviceKey.uppercase()
-    return key == OutputProfile.KEY_SPEAKER ||
-        key == OutputProfile.KEY_WIRED ||
-        key == OutputProfile.KEY_USB
-}
+private fun isBuiltInKey(deviceKey: String): Boolean = OutputProfile.isBuiltInKey(deviceKey)
