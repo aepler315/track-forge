@@ -73,6 +73,24 @@ class LicenseInventoryTest {
     }
 
     @Test
+    fun `FFmpeg notice shows the vendored builds' full configure flags and no build-machine path (BN-250)`() {
+        val prebuilts = File("../../engine/audio/src/main/cpp/third_party/ffmpeg/prebuilts")
+        for (abi in listOf("arm64-v8a", "armeabi-v7a", "x86_64")) {
+            val configure = File(prebuilts, "$abi/FFMPEG_BUILD.txt").readLines()
+                .single { it.startsWith("configure=") }.removePrefix("configure=")
+            val text = FfmpegNotice.text("LGPL version 2.1 or later", configure, "7.1.1")
+            assertThat(text).contains("Configure line of this build:\n$configure\n")
+            assertThat(text).contains("--disable-gpl")
+            assertThat(text).contains("--disable-nonfree")
+            assertThat(text).contains("--enable-decoder='flac,alac,mp3")
+            assertThat(text).contains("--cc=")
+            for (hostPath in listOf("/mnt/", "/home/", "/Users/", "C:/", "--prefix=", "--sysroot=")) {
+                assertThat(text).doesNotContain(hostPath)
+            }
+        }
+    }
+
+    @Test
     fun `FFmpeg notice says so when the library is not loaded`() {
         val text = FfmpegNotice.text(null, null, null)
         assertThat(text).contains("not available (FFmpeg is not loaded on this device)")

@@ -191,9 +191,9 @@ nativeGates {
     licenseTextRoot.set(rootProject.layout.projectDirectory.dir("feature/settings/src/main/assets/licenses"))
     thirdPartyDir.set(rootProject.layout.projectDirectory.dir("engine/audio/src/main/cpp/third_party"))
     soxrPrebuilts.set(rootProject.layout.projectDirectory.dir("engine/audio/src/main/cpp/third_party/soxr/prebuilts"))
-    // BN-194: these prebuilts were linked without a GNU build ID (TagLib with --build-id=none,
-    // FFmpeg by its own link line). Drop each name once its prebuilt is rebuilt with one.
-    buildIdExempt.set(setOf("libffmpeg.so", "libtag.so"))
+    // Every packaged library must carry a GNU build ID. BN-250 rebuilt FFmpeg and TagLib with
+    // --build-id=sha1 and emptied this list (it held both under BN-194); keep it empty.
+    buildIdExempt.set(emptySet())
 }
 
 // The gate rules have JVM unit tests in the build-logic included build. Run them with the app's

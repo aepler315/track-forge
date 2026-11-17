@@ -1,0 +1,15 @@
+# Written by build_android_lgpl.sh (BN-250). configure= is FFMPEG_CONFIGURATION verbatim.
+ffmpeg.version=7.1.1
+ffmpeg.sha256=733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+ndk=28.2.13676358
+clang=Android (13624864, +pgo, +bolt, +lto, +mlgo, based on r530567e) clang version 19.0.1 (https://android.googlesource.com/toolchain/llvm-project 97a699bf4812a18fb657c2779f5296a4ab2694d2)
+host.make=GNU Make 4.4.1
+host.cc=cc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+host.os=Linux 6.18.33.1-microsoft-standard-WSL2
+abi=arm64-v8a
+api=26
+license=LGPL version 2.1 or later
+amalgamation.ldflags=-shared -Wl,-soname,libffmpeg.so -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384 -Wl,--whole-archive libavformat.a libavcodec.a libswresample.a libavutil.a -Wl,--no-whole-archive -lm -llog
+strip=llvm-strip --strip-unneeded
+build_id=cd7dfebf306bab3c03d2f94bc9ccf218b5a10581
+configure=--target-os=android --arch=aarch64 --cpu=armv8-a --enable-cross-compile --cc=aarch64-linux-android26-clang --cxx=aarch64-linux-android26-clang++ --ar=llvm-ar --nm=llvm-nm --ranlib=llvm-ranlib --strip=llvm-strip --extra-cflags='-O3 -fPIC' --extra-ldflags= --extra-libs=-lm --disable-gpl --disable-nonfree --disable-debug --disable-doc --disable-programs --disable-avdevice --disable-avfilter --disable-swscale --disable-postproc --disable-network --disable-iconv --disable-zlib --disable-bzlib --disable-lzma --disable-sdl2 --disable-xlib --disable-everything --enable-avcodec --enable-avformat --enable-avutil --enable-swresample --enable-protocol='file,fd,pipe' --enable-demuxer='flac,mp3,ogg,mov,wav,aiff,ape,wv,dsf,iff,mpegts,aac' --enable-parser='aac,flac,mpegaudio,vorbis,opus,ac3' --enable-decoder='flac,alac,mp3,mp3float,aac,aac_fixed,vorbis,opus,ape,wavpack' --enable-decoder='pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be' --enable-decoder='pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,pcm_u8,pcm_s8' --enable-decoder='pcm_s24le_planar,pcm_s32le_planar,pcm_s16le_planar,pcm_f32le_planar' --enable-decoder='dsd_lsbf,dsd_msbf,dsd_lsbf_planar,dsd_msbf_planar' --enable-bsf='aac_adtstoasc,mp3_header_decompress' --enable-static --disable-shared --enable-pic --disable-asm --disable-x86asm

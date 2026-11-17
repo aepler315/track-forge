@@ -67,23 +67,85 @@ class VendoredArtifactsTest {
     }
 
     @Test
-    fun `vendored 64-bit prebuilts are 16 KB aligned and the 4 KB armeabi-v7a FFmpeg would fail`() {
+    fun `vendored prebuilts are 16 KB aligned, stripped and all carry a GNU build ID`() {
         val tool = readelf()
         assumeTrue(tool != null, "NDK 28.2.13676358 llvm-readelf not installed")
-        val libs = abis.filter { it in Rules.ABIS_64_BIT }.flatMap { abi ->
+        val libs = abis.flatMap { abi ->
             listOf("ffmpeg/prebuilts/$abi/libffmpeg.so", "soxr/prebuilts/$abi/libsoxr.so", "taglib/prebuilts/$abi/libtag.so").map {
                 val f = File(thirdParty, it)
-                PackagedLib(abi, f.name, elf(tool!!, f), f.length())
+                Triple(PackagedLib(abi, f.name, elf(tool!!, f), f.length()), f, abi)
             }
         }
-        assertThat(Rules.pageAlignment(libs)).isEmpty()
-        assertThat(libs.filter { it.name == Rules.SOXR }.map { it.elf.buildId }).doesNotContain(null)
+        assertThat(Rules.pageAlignment(libs.map { it.first })).isEmpty()
+        // BN-250: since the FFmpeg/TagLib rebuild every ABI, armeabi-v7a included, links 16 KB pages.
+        for ((lib, _, _) in libs) assertThat(lib.elf.loadAlignments.distinct()).containsExactly(Rules.PAGE_16K)
+        // BN-250 emptied nativeGates.buildIdExempt: no vendored library may lack a build ID, and the
+        // NDK-free reader used by the symbols archive agrees with llvm-readelf.
+        assertThat(Rules.buildIds(libs.map { it.first }, exempt = emptySet())).isEmpty()
+        for ((lib, file, _) in libs) assertThat(ElfBuildId.read(file.readBytes())).isEqualTo(lib.elf.buildId)
+        assertThat(Rules.stripped(libs.map { it.first })).isEmpty()
 
-        // Negative control: the real armeabi-v7a libffmpeg.so has 4 KB LOAD segments; were it a
-        // 64-bit library the gate must reject it.
-        val v7 = elf(tool!!, File(thirdParty, "ffmpeg/prebuilts/armeabi-v7a/libffmpeg.so"))
-        assertThat(v7.loadAlignments).contains(0x1000L)
-        assertThat(Rules.pageAlignment(listOf(PackagedLib("arm64-v8a", Rules.FFMPEG, v7, 0)))).isNotEmpty()
+        // Negative control: a 4 KB LOAD segment on a 64-bit ABI must be rejected.
+        val fourK = ElfReport(true, listOf(0x1000L, 0x1000L), emptyList(), emptyList(), null, null)
+        assertThat(Rules.pageAlignment(listOf(PackagedLib("arm64-v8a", Rules.FFMPEG, fourK, 0)))).isNotEmpty()
+    }
+
+    private fun record(file: File): Map<String, String> = file.readLines().filter { '=' in it && !it.startsWith("#") }
+        .associate { it.substringBefore('=') to it.substringAfter('=') }
+
+    private val hostPathMarkers = listOf("/mnt/", "/home/", "/Users/", "C:/", "C:\\", "midi-music")
+
+    @Test
+    fun `FFmpeg build records match the shipped libraries and carry no host path (BN-250)`() {
+        for (abi in abis) {
+            val dir = File(thirdParty, "ffmpeg/prebuilts/$abi")
+            val bytes = File(dir, "libffmpeg.so").readBytes()
+            val strings = printableStrings(bytes)
+            val rec = record(File(dir, "FFMPEG_BUILD.txt"))
+            // The record's configure= is the line avutil_configuration() returns from this library.
+            assertThat(rec["configure"]).isEqualTo(Rules.ffmpegConfigureLine(strings))
+            assertThat(Rules.configureHostPaths(rec.getValue("configure"))).isEmpty()
+            assertThat(rec["build_id"]).isEqualTo(ElfBuildId.read(bytes))
+            assertThat(rec["abi"]).isEqualTo(abi)
+            assertThat(rec["ndk"]).isEqualTo("28.2.13676358")
+            assertThat(rec["license"]).isEqualTo(Rules.FFMPEG_LGPL)
+            // No build-machine path anywhere in the shipped bytes (configure line, __FILE__, ...).
+            assertThat(strings.filter { s -> hostPathMarkers.any { it in s } }).isEmpty()
+        }
+    }
+
+    @Test
+    fun `TagLib build records match the shipped libraries (BN-250)`() {
+        for (abi in abis) {
+            val dir = File(thirdParty, "taglib/prebuilts/$abi")
+            val bytes = File(dir, "libtag.so").readBytes()
+            val rec = record(File(dir, "TAGLIB_BUILD.txt"))
+            assertThat(rec["build_id"]).isEqualTo(ElfBuildId.read(bytes))
+            assertThat(rec["abi"]).isEqualTo(abi)
+            assertThat(rec["ldflags"]).contains("--build-id=sha1")
+            assertThat(printableStrings(bytes).filter { s -> hostPathMarkers.any { it in s } }).isEmpty()
+        }
+    }
+
+    @Test
+    fun `unstripped symbol copies, where present, match the vendored build IDs (BN-250)`() {
+        val entries = listOf("ffmpeg" to Rules.FFMPEG, "taglib" to Rules.TAGLIB).flatMap { (dir, so) ->
+            abis.map { abi ->
+                val unstripped = File(thirdParty, "$dir/symbols/$abi/$so")
+                PrebuiltSymbols.Entry(
+                    abi,
+                    so,
+                    ElfBuildId.read(File(thirdParty, "$dir/prebuilts/$abi/$so").readBytes()),
+                    unstripped.takeIf { it.isFile }?.let { ElfBuildId.read(it.readBytes()) },
+                    unstripped.isFile,
+                )
+            }
+        }
+        // Every vendored library has a build ID even where no unstripped copy exists (CI).
+        assertThat(entries.map { it.strippedId }).doesNotContain(null)
+        val present = entries.filter { it.unstrippedPresent }
+        assumeTrue(present.isNotEmpty(), "no unstripped copies in this checkout (they are git-ignored)")
+        assertThat(PrebuiltSymbols.verify(present)).isEmpty()
     }
 
     @Test

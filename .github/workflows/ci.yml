@@ -1,7 +1,7 @@
 # TrackForge CI (plan v1.1 §21.3 / §21.4, gap test-ci-and-native-harness, BN-084 / BN-161).
-# Runs on every push and pull request. Needs no secrets: debug builds only, no signing, no uploads
-# beyond test/lint reports kept as workflow artifacts. Recommended required checks (a repository
-# setting the owner applies): docs/ci.md.
+# Runs on every push and pull request. Needs no secrets: debug builds plus the unsigned release
+# APKs the release native gates read (BN-250), no signing, no uploads on success (failure-only
+# reports, BN-180). Recommended required checks (a repository setting the owner applies): docs/ci.md.
 name: CI
 
 on:
@@ -100,11 +100,16 @@ jobs:
 
       # JDK 17 also runs the native host suite through the Gradle task that `check` uses, so the
       # wiring itself is exercised in CI (required there: missing tools fail instead of skipping).
-      - name: Unit tests, debug APK and lint
+      # It also builds the unsigned release APKs and runs the release native gates (R21.3-48,
+      # R21.3-49, R21.1-11; BN-250): 16 KB alignment, stripping, build IDs with no exemptions,
+      # ABIs, soxr SIMD, size budgets, FFmpeg LGPL-only with no host paths, inventory. Only one
+      # leg runs them because the R8 release build is the slowest step; nothing is uploaded.
+      - name: Unit tests, debug APK, lint (+ release native gates on JDK 17)
         run: |
           extra=()
           if [[ "${{ matrix.java }}" == "17" ]]; then
             extra+=(":engine:audio:nativeHostTests" "-PrequireNativeHostTests=true")
+            extra+=(":app:verifyReleaseNativeAlignment" ":app:verifyReleaseNativePackaging" ":app:verifyReleaseLicences")
           fi
           ./gradlew testDebugUnitTest :app:assembleDebug lintDebug "${extra[@]}" \
             -Ptrackforge.ccache=true --continue --stacktrace
@@ -128,6 +133,7 @@ jobs:
             **/build/reports/lint-results-*.html
             **/build/intermediates/lint_intermediate_text_report/
             engine/audio/build/native-host-tests/*/Testing/
+            app/build/reports/native-gates/
           if-no-files-found: ignore
           retention-days: 14
 

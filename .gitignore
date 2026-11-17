@@ -36,6 +36,9 @@ diagnostics-*.exit
 /engine/audio/src/main/cpp/third_party/soxr/.build/
 /engine/audio/src/main/cpp/third_party/taglib/.src/
 /engine/audio/src/main/cpp/third_party/taglib/.build/
+# Unstripped prebuilt copies (BN-250): ~43 MB, archived by :app:packagePrebuiltNativeSymbols
+/engine/audio/src/main/cpp/third_party/ffmpeg/symbols/
+/engine/audio/src/main/cpp/third_party/taglib/symbols/
 /.cache/
 
 # Local AI-agent tooling state (session notes, worktree copies)

@@ -1,24 +1,26 @@
 #!/usr/bin/env bash
-# Stage NDK + FFmpeg source from Windows-downloaded cache into WSL home / project.
+# Stage the Linux NDK from the repository's git-ignored download cache
+# (<repo>/.cache/ffmpeg-build, or $FFMPEG_BUILD_CACHE) into the WSL home, for hosts where the
+# NTFS-extracted NDK cannot be executed. Then build with
+#   ANDROID_NDK=<printed path> bash run_build_from_cache.sh
 set -euo pipefail
 
-CACHE="/mnt/c/Users/aeple/Development/midi-music/track-forge/.cache/ffmpeg-build"
-FFDIR="/mnt/c/Users/aeple/Development/midi-music/track-forge/engine/audio/src/main/cpp/third_party/ffmpeg"
+FFDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "${FFDIR}/../../../../../../.." && pwd)"
+CACHE="${FFMPEG_BUILD_CACHE:-${REPO}/.cache/ffmpeg-build}"
 NDK_ROOT="${HOME}/android/ndk/28.2.13676358"
 
-mkdir -p "${HOME}/android/ndk" "${FFDIR}/.src"
+mkdir -p "${HOME}/android/ndk"
 
 if [[ ! -d "${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64" ]]; then
   echo "Extracting NDK from cache (this takes a few minutes)..."
-  cd /tmp
-  rm -rf android-ndk-r28c
-  unzip -q "${CACHE}/android-ndk-r28c-linux.zip"
+  tmp="$(mktemp -d)"
+  unzip -q "${CACHE}/android-ndk-r28c-linux.zip" -d "${tmp}"
   rm -rf "${NDK_ROOT}"
-  mv android-ndk-r28c "${NDK_ROOT}"
+  mv "${tmp}/android-ndk-r28c" "${NDK_ROOT}"
+  rmdir "${tmp}"
 fi
 
 ls "${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin" | head -3
-
-cp -f "${CACHE}/ffmpeg-7.1.1.tar.xz" "${FFDIR}/.src/ffmpeg-7.1.1.tar.xz"
 echo "export ANDROID_NDK=${NDK_ROOT}"
 echo "STAGED_OK"

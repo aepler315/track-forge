@@ -178,6 +178,13 @@ object Rules {
                 for (needed in listOf("--disable-gpl", "--disable-nonfree")) {
                     if (needed !in flags) add("$abi/$FFMPEG: configure line lacks $needed (RB-01)")
                 }
+                val hostPaths = configureHostPaths(configure)
+                if (hostPaths.isNotEmpty()) {
+                    add(
+                        "$abi/$FFMPEG: configure line carries ${hostPaths.size} host-absolute path(s), e.g. " +
+                            "${hostPaths.take(2).joinToString()}; the licence screen shows this line (BN-250)",
+                    )
+                }
             }
         }
     }
@@ -185,6 +192,17 @@ object Rules {
     /** The FFMPEG_CONFIGURATION string compiled into libavutil. */
     fun ffmpegConfigureLine(strings: Set<String>): String? =
         strings.filter { it.startsWith("--") && "--target-os=" in it }.maxByOrNull { it.length }
+
+    // A path value right after `=`, a quote or whitespace (optionally behind -I/-L/-B/--sysroot=):
+    // POSIX absolute (/x...) or a Windows drive (C:\ or C:/).
+    private val HOST_PATH = Regex("""(?<=[=\s'"])(?:-[ILB])?(/[^\s'"]+|[A-Za-z]:[\\/][^\s'"]*)""")
+
+    /**
+     * Host-absolute paths in an FFmpeg configure line (BN-250). The line is shown verbatim on the
+     * licence notices screen, so it must name tools by bare name and carry no build-machine path.
+     */
+    fun configureHostPaths(configure: String): List<String> =
+        HOST_PATH.findAll(configure).map { it.value }.distinct().toList()
 
     // ---- R2-10 / R2-11 / R19.16-02: inventory -------------------------------------------
 
