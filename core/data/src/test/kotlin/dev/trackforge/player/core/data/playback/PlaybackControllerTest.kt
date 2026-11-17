@@ -1729,6 +1729,48 @@ class PlaybackControllerTest {
         assertThat(r.engine.state.value.isPlaying).isTrue()
     }
 
+    private fun Rig.withUnmountedRoot7() {
+        library.roots.value = listOf(
+            dev.trackforge.player.core.model.Root(
+                id = 7,
+                type = dev.trackforge.player.core.model.RootType.MAIN,
+                treeUri = "sd",
+                availability = dev.trackforge.player.core.model.RootAvailability.UNMOUNTED,
+            ),
+            dev.trackforge.player.core.model.Root(id = 8, type = dev.trackforge.player.core.model.RootType.MAIN, treeUri = "int"),
+        )
+        run()
+    }
+
+    @Test
+    fun `tapping an unavailable song in all songs skips to the next playable context song with a toast`() = runTest {
+        val r = rig(track(1).copy(rootId = 8), track(2).copy(rootId = 7), track(3).copy(rootId = 8))
+        r.withUnmountedRoot7()
+        val notices = mutableListOf<String>()
+        val collector = r.scope.launch { r.controller.notices.collect { notices += it } }
+
+        r.controller.playSong(2, contextType = PlaybackContext.ALL_SONGS)
+        r.run()
+
+        assertThat(r.currentSongId).isEqualTo(3L)
+        assertThat(r.engine.state.value.preparedUri).isEqualTo("content://t3")
+        assertThat(notices).containsExactly("Skipped \"Song 2\": its storage is not available.")
+        collector.cancel()
+    }
+
+    @Test
+    fun `auto-continue passes over songs of an unavailable root`() = runTest {
+        val r = rig(track(1).copy(rootId = 8), track(2).copy(rootId = 7), track(3).copy(rootId = 8))
+        r.withUnmountedRoot7()
+
+        r.controller.playSong(1, contextType = PlaybackContext.ALL_SONGS)
+        r.run()
+        r.advance(10_400)
+
+        assertThat(r.currentSongId).isEqualTo(3L)
+        assertThat(r.engine.state.value.isPlaying).isTrue()
+    }
+
     @Test
     fun `auto-continue after an excluded song tapped in all songs carries on after it`() = runTest {
         val folders = listOf(

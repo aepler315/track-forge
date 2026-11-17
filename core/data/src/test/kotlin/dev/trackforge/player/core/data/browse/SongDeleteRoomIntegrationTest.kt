@@ -53,6 +53,7 @@ class SongDeleteRoomIntegrationTest {
                     return true
                 }
             },
+            songTagValueDao = db.songTagValueDao(),
         )
     }
 
@@ -69,6 +70,10 @@ class SongDeleteRoomIntegrationTest {
         val setId = db.stemSetDao().upsert(StemSet(songId = songId, dirDocUri = "stems", dirRelPath = "Keep"))
         db.stemDao().upsertAll(listOf(Stem(stemSetId = setId, rawName = "Bass", docUri = "stems/Bass.flac")))
         db.savedMixDao().upsert(SavedMix(songId = songId, mix = "{}"))
+        db.songTagValueDao().replaceForSong(
+            songId,
+            listOf(dev.trackforge.player.core.model.SongTagValue(songId, dev.trackforge.player.core.model.TagValueField.ARTIST, 0, "Artist")),
+        )
 
         assertThat(repository.deleteSongFile(songId)).isTrue()
         assertThat(deleted).containsExactly("doc://Keep.flac")
@@ -76,6 +81,7 @@ class SongDeleteRoomIntegrationTest {
         assertThat(db.variantDao().getBySong(songId)).isEmpty()
         assertThat(db.stemSetDao().getBySong(songId)).isNull()
         assertThat(db.savedMixDao().get(songId)).isNull()
+        assertThat(db.songTagValueDao().getForSong(songId)).isEmpty()
     }
 
     @Test

@@ -73,6 +73,27 @@ class StatsRepositoryRoomIntegrationTest {
     }
 
     @Test
+    fun `events record a unique uuid, the end reason and the local offset`() = runBlocking<Unit> {
+        val songId = insertSong("Tune.flac", durationMs = 200_000)
+        repository.recordPlayEvent(
+            PlayEventRequest(songId = songId, startedAt = 1_000, msListened = 5_000, skippedAtMs = 5_000,
+                endReason = dev.trackforge.player.core.model.PlayEndReason.SKIP),
+        )
+        repository.recordPlayEvent(
+            PlayEventRequest(songId = songId, startedAt = 2_000, msListened = 200_000,
+                endReason = dev.trackforge.player.core.model.PlayEndReason.NATURAL),
+        )
+
+        val events = repository.observeEventsForSong(songId).first().sortedBy { it.startedAt }
+        assertThat(events.map { it.endReason }).containsExactly(
+            dev.trackforge.player.core.model.PlayEndReason.SKIP,
+            dev.trackforge.player.core.model.PlayEndReason.NATURAL,
+        ).inOrder()
+        assertThat(events.map { it.eventUuid }.toSet()).hasSize(2)
+        assertThat(events.first().tzOffsetMin).isEqualTo(java.util.TimeZone.getDefault().getOffset(1_000L) / 60_000)
+    }
+
+    @Test
     fun `counting thresholds are read from settings, not hardcoded`() = runBlocking {
         val songId = insertSong("Tune.flac", durationMs = 200_000)
         settings.setStatsCountThresholdPercent(90)

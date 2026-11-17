@@ -1196,7 +1196,7 @@ class PlaybackController @Inject constructor(
         }
     }
 
-    private data class PoolKey(val type: String, val id: String, val eligible: Set<Long>?)
+    private data class PoolKey(val type: String, val id: String, val eligible: Set<Long>?, val unavailableRoots: Set<Long>)
 
     /**
      * Single next() resolution (§9.3): the following queue row (missing-variant skip applied), else
@@ -1845,11 +1845,17 @@ class PlaybackController @Inject constructor(
         val type = state.contextType ?: return emptyList()
         val id = state.contextId.orEmpty()
         val eligible = if (type == PlaybackContext.ALL_SONGS) globalEligible ?: restoredEligible() else null
-        val key = PoolKey(type, id, eligible)
+        val unavailable = unavailableRoots.value
+        val key = PoolKey(type, id, eligible, unavailable)
         poolCache?.let { (k, v) -> if (k == key) return v }
         val listIds = if (PlaybackContext.isCompactListId(id)) contextStore.listFor(id) ?: emptyList() else null
         var pool = PlaybackContext.pool(type, id, librarySongsNow(), libraryFoldersNow(), listIds)
         if (eligible != null) pool = pool.filter { it in eligible }
+        // §5 R5-05: songs of an unreachable root are never an auto-continue target.
+        if (unavailable.isNotEmpty()) {
+            val unreachable = SongAvailability.unavailableSongIds(librarySongsNow(), unavailable, libraryFoldersNow())
+            if (unreachable.isNotEmpty()) pool = pool.filter { it !in unreachable }
+        }
         poolCache = key to pool
         return pool
     }
@@ -2104,10 +2110,13 @@ class PlaybackController @Inject constructor(
     private suspend fun prepareEntry(entry: QueueEntry, displayStartMs: Long, explicitStart: Boolean = true) {
         val song = entry.song
         stopTrainerIfSongChanged(song.id)
-        val unplayable = unplayableReason(song)
+        // Fresh root read (once per prepare, not per tick): a cold start can prepare the restored
+        // item before the hot availability flow has emitted.
+        val unavailableNow = libraryRepository.observeUnavailableRootIds().first()
+        val unplayable = unplayableReason(song, unavailableNow)
         if (unplayable != null) {
             // §5 R5-05 / R5-20: skip forward to the next playable row with a toast.
-            if (skipUnplayable(entry, unplayable)) return
+            if (skipUnplayable(entry, unplayable, unavailableNow)) return
             // Nothing playable after it: surface the error instead of a silent no-op (§3.4).
             playWhenReady.value = false
             audioEngine.rejectPreparation(
@@ -2203,8 +2212,7 @@ class PlaybackController @Inject constructor(
     }
 
     /** Why [song] cannot be opened now (missing / rule-excluded, or its root unreachable), else null. */
-    private fun unplayableReason(song: Song): SongAvailability.Reason? {
-        val unavailable = unavailableRoots.value
+    private fun unplayableReason(song: Song, unavailable: Set<Long> = unavailableRoots.value): SongAvailability.Reason? {
         val folderRoots = if (song.rootId == null && unavailable.isNotEmpty()) {
             SongAvailability.folderRoots(libraryFolders)
         } else {
@@ -2215,10 +2223,15 @@ class PlaybackController @Inject constructor(
 
     /**
      * §5 R5-05 / R5-20: the current row cannot be opened. Moves to the next playable row
-     * (wrapping only under repeat-queue, at most one pass) and posts a toast. False when no
-     * row is playable; the caller then stops with an engine error.
+     * (wrapping only under repeat-queue, at most one pass), else to the context's auto-continue
+     * target (a tapped song has no queue rows after it), and posts a toast. False when nothing
+     * is playable; the caller then stops with an engine error.
      */
-    private suspend fun skipUnplayable(entry: QueueEntry, reason: SongAvailability.Reason): Boolean {
+    private suspend fun skipUnplayable(
+        entry: QueueEntry,
+        reason: SongAvailability.Reason,
+        unavailable: Set<Long>,
+    ): Boolean {
         val label = entry.song.title ?: entry.song.fileName
         val why = when (reason) {
             SongAvailability.Reason.MISSING -> "the file is missing"
@@ -2226,7 +2239,8 @@ class PlaybackController @Inject constructor(
         }
         val entries = queueRepository.observeQueueWithSongs().first()
         val index = entries.indexOfFirst { it.queueItem.id == entry.queueItem.id }
-        val repeatQueue = queueRepository.observePlaybackState().first().repeatMode == RepeatMode.QUEUE
+        val state = queueRepository.observePlaybackState().first()
+        val repeatQueue = state.repeatMode == RepeatMode.QUEUE
         if (index >= 0) {
             var i = index
             repeat(entries.size - 1) {
@@ -2235,12 +2249,19 @@ class PlaybackController @Inject constructor(
                     if (!repeatQueue) return@repeat
                     i = 0
                 }
-                if (i < entries.size && unplayableReason(entries[i].song) == null) {
+                if (i < entries.size && unplayableReason(entries[i].song, unavailable) == null) {
                     _notices.tryEmit("Skipped \"$label\": $why.")
                     nextPrepareAutomatic = true
                     queueRepository.setCurrentItem(entries[i].queueItem.id, 0L)
                     return true
                 }
+            }
+            val auto = resolveAutoContinue(entries, state, index)
+            if (auto != null && unplayableReason(auto, unavailable) == null) {
+                _notices.tryEmit("Skipped \"$label\": $why.")
+                nextPrepareAutomatic = true
+                queueRepository.setCurrentItem(materialiseAuto(auto.id), 0L)
+                return true
             }
         }
         _notices.tryEmit("Can't play \"$label\": $why.")

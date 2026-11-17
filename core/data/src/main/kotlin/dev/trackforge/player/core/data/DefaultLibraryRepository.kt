@@ -19,6 +19,7 @@ import dev.trackforge.player.core.model.CompilationMode
 import dev.trackforge.player.core.model.FolderRule
 import dev.trackforge.player.core.model.TagMaskJson
 import dev.trackforge.player.core.database.dao.FolderRuleDao
+import dev.trackforge.player.core.database.dao.SongTagValueDao
 import dev.trackforge.player.core.data.scan.RootAccess
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootAvailability
@@ -51,6 +52,8 @@ class DefaultLibraryRepository @Inject constructor(
     private val rootAccess: RootAccess = RootAccess.AlwaysAvailable,
     /** §4 folder_rules: every folder-rule edit is written through (null in fake-DAO tests). */
     private val folderRuleDao: FolderRuleDao? = null,
+    /** §4 song_tag_values have no foreign key: purged songs drop their rows here (null in tests). */
+    private val songTagValueDao: SongTagValueDao? = null,
 ) : LibraryRepository {
     override fun observeRoots(): Flow<List<Root>> = rootDao.observeAll()
     override fun observeFoldersInRoot(rootId: Long): Flow<List<Folder>> = folderDao.observeByRoot(rootId)
@@ -151,6 +154,7 @@ class DefaultLibraryRepository @Inject constructor(
             }
             savedMixDao.delete(id)
         }
+        songTagValueDao?.deleteForSongs(songIds)
         songDao.deleteByIds(songIds)
     }
 
