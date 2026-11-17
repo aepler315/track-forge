@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
 import com.google.common.truth.Truth.assertThat
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,6 +33,10 @@ class MainActivitySmokeTest {
 
     @get:Rule
     val compose = createAndroidComposeRule<MainActivity>()
+
+    /** A fresh database opens Setup first (R18.0-01, BN-262); these tests drive the shell. */
+    @Before
+    fun leaveSetup() = compose.skipSetupIfShown()
 
     @Test
     fun launch_rendersPrimaryNavigationAndLibraryViews() {

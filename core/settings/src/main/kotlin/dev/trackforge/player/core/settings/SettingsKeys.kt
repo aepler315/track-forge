@@ -23,6 +23,9 @@ object SettingsKeys {
     const val ACTIVE_STEM_PROFILE_ID = "variants.activeStemProfileId"
     const val ENTER_STEMS_STATE = "variants.enterStemsState"
 
+    /** §18.0 [R18.0-01] internal: "true" once Setup was finished or skipped (BN-262). */
+    const val SETUP_COMPLETED = "setup.completed"
+
     const val PRACTICE_MEMORY = "practice.memory"
     const val FORMANT_PRESERVE = "practice.formantPreserve"
     const val SPEED_TRAINER_DEFAULTS = "practice.speedTrainerDefaults"

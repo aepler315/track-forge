@@ -89,6 +89,8 @@ class LibraryPlaybackFlowTest {
         instFile = writeWav(File(dir, "The Black (Instrumental).wav"))
         clearLibrary()
         seed()
+        // The launch saw an empty database and may have opened Setup (R18.0-01, BN-262).
+        compose.skipSetupIfShown()
     }
 
     @After

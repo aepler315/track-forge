@@ -48,9 +48,11 @@ import androidx.navigation.navigation
 import androidx.navigation.NavDestination.Companion.hierarchy
 import dagger.hilt.android.AndroidEntryPoint
 import dev.trackforge.player.app.shortcuts.LauncherShortcuts
+import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import dev.trackforge.player.core.settings.LibraryTabs
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
@@ -58,6 +60,7 @@ import dev.trackforge.player.feature.browse.AlbumsScreen
 import dev.trackforge.player.feature.browse.ArtistsScreen
 import dev.trackforge.player.feature.folders.FolderBrowseScreen
 import dev.trackforge.player.feature.folders.MusicRootsScreen
+import dev.trackforge.player.feature.folders.SetupFlow
 import dev.trackforge.player.feature.folders.SetupScreen
 import dev.trackforge.player.feature.nowplaying.MiniPlayerBar
 import dev.trackforge.player.feature.nowplaying.NowPlayingScreen
@@ -77,6 +80,8 @@ class MainActivity : FragmentActivity() {
     @Inject lateinit var launcherShortcuts: LauncherShortcuts
 
     @Inject lateinit var playbackController: PlaybackController
+
+    @Inject lateinit var libraryRepository: LibraryRepository
 
     private val incomingShortcut = MutableStateFlow<String?>(null)
 
@@ -111,6 +116,8 @@ class MainActivity : FragmentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     TrackForgeNavHost(
                         settings = settingsRepository,
+                        library = libraryRepository,
+                        launchedFromShortcut = remember { shortcutId != null },
                         openSearch = shortcutId == LauncherShortcuts.ID_SEARCH,
                         onSearchOpened = { incomingShortcut.value = null },
                     )
@@ -148,6 +155,8 @@ private enum class TopLevelDestination(val route: String, val label: String) {
 @Composable
 private fun TrackForgeNavHost(
     settings: SettingsRepository,
+    library: LibraryRepository,
+    launchedFromShortcut: Boolean = false,
     openSearch: Boolean = false,
     onSearchOpened: () -> Unit = {},
 ) {
@@ -203,6 +212,18 @@ private fun TrackForgeNavHost(
 
     fun open(route: String) { navController.navigate(route) { launchSingleTop = true } }
     fun close() { navController.popBackStack() }
+
+    // §18.0 [R18.0-01] (BN-262): first launch with no enabled MAIN root opens Setup, once per
+    // process (saved across configuration changes), decided from the database's first real
+    // emission, and never over a launcher-shortcut intent.
+    var setupChecked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (setupChecked || launchedFromShortcut) return@LaunchedEffect
+        setupChecked = true
+        val roots = library.observeRoots().first()
+        val completed = settings.observeValue(SettingsKeys.SETUP_COMPLETED).first()
+        if (SetupFlow.shouldAutoOpen(roots, completed)) open(SETUP_ROUTE)
+    }
     val onAddMusic = { open(TopLevelDestination.MusicFolders.route) }
 
     val selectedRoute = if (onNowPlaying) lastLibraryRoute else currentRoute

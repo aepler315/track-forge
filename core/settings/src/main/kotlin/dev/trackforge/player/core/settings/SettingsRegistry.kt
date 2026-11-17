@@ -16,6 +16,7 @@ object SettingsRegistry {
      */
     val internal: List<String> = listOf(
         SettingsKeys.ACTIVE_STEM_PROFILE_ID,
+        SettingsKeys.SETUP_COMPLETED,
         "reverb.library",
     )
 

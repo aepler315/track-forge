@@ -62,10 +62,10 @@ private const val SQL_CHUNK = 500
 /** §4 [R4-01] relPath form: original case, Unicode NFC, `/`-separated (walk paths already use `/`). */
 internal fun portableRelPath(relPath: String): String = Normalizer.normalize(relPath, Normalizer.Form.NFC)
 
-private fun isAudioFile(path: String): Boolean =
+internal fun isAudioFile(path: String): Boolean =
     path.substringAfterLast('.', missingDelimiterValue = "").lowercase() in AUDIO_EXTENSIONS
 
-private fun parentOf(relPath: String): String = relPath.substringBeforeLast('/', missingDelimiterValue = "")
+internal fun parentOf(relPath: String): String = relPath.substringBeforeLast('/', missingDelimiterValue = "")
 
 /** §5 R5-36 / §6 R6-15: cue child normKey = source normKey + `#NN` (two-digit cue index). */
 internal fun cueChildNormKey(sourceNormKey: String, trackNo: Int): String =
