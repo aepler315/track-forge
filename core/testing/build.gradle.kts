@@ -33,4 +33,5 @@ dependencies {
     api(libs.roborazzi.accessibility.check)
     api(libs.truth)
     api(libs.test.core.ktx)
+    api(libs.androidx.activity.compose)
 }

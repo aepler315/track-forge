@@ -62,6 +62,17 @@ class ShellNavigator(private val navController: NavHostController) {
     fun close() {
         navController.popBackStack()
     }
+
+    /**
+     * Back from a non-start destination when nothing beneath it claims Back: clear the whole back
+     * stack down to Library's first view, so the next Back exits (§18.0b [R18.0b-04]).
+     */
+    fun backToFirstView(firstViewRoute: String) {
+        navController.navigate(firstViewRoute) {
+            popUpTo(navController.graph.id)
+            launchSingleTop = true
+        }
+    }
 }
 
 /**
@@ -133,7 +144,7 @@ fun TrackForgeNavHost(
     }
     val showChrome = backStackEntry != null && !isOverlayRoute(currentRoute)
 
-    ShellBackHandler(currentRoute = currentRoute, libraryFirstView = fallbackRoute) { navigator.go(fallbackRoute) }
+    ShellBackHandler(currentRoute = currentRoute, libraryFirstView = fallbackRoute) { navigator.backToFirstView(fallbackRoute) }
 
     TrackForgeShell(
         layout = layout,

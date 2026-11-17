@@ -1,5 +1,7 @@
 package dev.trackforge.player.core.testing
 
+import android.content.ComponentName
+import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onRoot
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -7,6 +9,7 @@ import org.junit.rules.TestRule
 import org.junit.runner.Description
 import org.junit.runners.model.Statement
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 
 /**
  * The §21.3 [R21.3-52] screenshot matrix: compact / medium / expanded width x fontScale 1.0 / 2.0
@@ -55,8 +58,29 @@ object ScreenshotMatrix {
 class ScreenshotSpecRule(private val spec: ScreenshotSpec) : TestRule {
     override fun apply(base: Statement, description: Description): Statement = object : Statement() {
         override fun evaluate() {
+            registerComponentActivity()
             RuntimeEnvironment.setQualifiers(spec.qualifiers)
             RuntimeEnvironment.setFontScale(spec.fontScale)
+            base.evaluate()
+        }
+    }
+}
+
+/**
+ * Makes `createComposeRule()`'s host activity resolvable in modules whose merged test manifest
+ * does not declare it (the app module merges its own manifest, not ui-test-manifest's).
+ */
+fun registerComponentActivity() {
+    val app = RuntimeEnvironment.getApplication()
+    Shadows.shadowOf(app.packageManager)
+        .addActivityIfNotPresent(ComponentName(app.packageName, ComponentActivity::class.java.name))
+}
+
+/** [registerComponentActivity] as a rule, for tests that do not use [ScreenshotSpecRule]. */
+class RegisterComponentActivityRule : TestRule {
+    override fun apply(base: Statement, description: Description): Statement = object : Statement() {
+        override fun evaluate() {
+            registerComponentActivity()
             base.evaluate()
         }
     }

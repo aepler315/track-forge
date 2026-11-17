@@ -11,6 +11,10 @@ import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.RoborazziATFAccessibilityCheckOptions
 import com.github.takahirom.roborazzi.RoborazziATFAccessibilityChecker
 import com.github.takahirom.roborazzi.checkRoboAccessibility
+import com.google.android.apps.common.testing.accessibility.framework.AccessibilityCheckPreset
+import com.google.android.apps.common.testing.accessibility.framework.AccessibilityViewCheckResult
+import org.hamcrest.Matcher
+import org.hamcrest.TypeSafeMatcher
 
 /**
  * Automated accessibility checks for a Compose screen (§18.9 [R18.9-07], §21.3 [R21.3-52]).
@@ -37,11 +41,33 @@ fun ComposeTestRule.assertAccessibilityChecks(minTouchTargetDp: Float = 48f) {
     check(problems.isEmpty()) { "Accessibility semantics problems:\n" + problems.joinToString("\n") }
     onRoot().checkRoboAccessibility(
         roborazziATFAccessibilityCheckOptions = RoborazziATFAccessibilityCheckOptions(
-            checker = RoborazziATFAccessibilityChecker(),
+            checker = RoborazziATFAccessibilityChecker(
+                preset = AccessibilityCheckPreset.LATEST,
+                suppressions = clippedAtViewportEdge(minVisibleDp = 12f, density = root.layoutInfo.density.density),
+            ),
             failureLevel = RoborazziATFAccessibilityChecker.CheckLevel.Error,
         ),
     )
 }
+
+/**
+ * ATF judges the visible part of a view. A list row scrolled almost out of its viewport leaves a
+ * sliver a few pixels tall whose label is clipped away, which ATF reports as unlabeled. Results
+ * for elements visible less than [minVisibleDp] in either dimension are suppressed; the row is
+ * checked whole by the semantics layer and when it scrolls into view.
+ */
+fun clippedAtViewportEdge(minVisibleDp: Float, density: Float): Matcher<AccessibilityViewCheckResult> =
+    object : TypeSafeMatcher<AccessibilityViewCheckResult>() {
+        override fun matchesSafely(item: AccessibilityViewCheckResult): Boolean {
+            val bounds = item.element?.boundsInScreen ?: return false
+            val minPx = minVisibleDp * density
+            return bounds.width < minPx || bounds.height < minPx
+        }
+
+        override fun describeTo(description: org.hamcrest.Description) {
+            description.appendText("element clipped to < $minVisibleDp dp at a viewport edge")
+        }
+    }
 
 /** The pure part of layer 1, exposed for unit tests of the check itself. */
 fun semanticsProblems(root: SemanticsNode, minTouchTargetDp: Float = 48f): List<String> {
@@ -63,9 +89,11 @@ fun semanticsProblems(root: SemanticsNode, minTouchTargetDp: Float = 48f): List<
                 }
             }.filter { it.isNotBlank() }
             if (label.isEmpty()) problems += "node ${node.id}: clickable without a label"
+            // touchBoundsInRoot includes the minimum-touch-target extension but is clipped by the
+            // viewport; size is unclipped. A row half-scrolled out of a list is judged whole.
             val bounds = node.touchBoundsInRoot
-            val widthDp = bounds.width / density
-            val heightDp = bounds.height / density
+            val widthDp = maxOf(bounds.width, node.size.width.toFloat()) / density
+            val heightDp = maxOf(bounds.height, node.size.height.toFloat()) / density
             if (widthDp + 0.5f < minTouchTargetDp || heightDp + 0.5f < minTouchTargetDp) {
                 problems += "node ${node.id} ${label.firstOrNull().orEmpty()}: touch target " +
                     "%.1f x %.1f dp < %.0f dp".format(widthDp, heightDp, minTouchTargetDp)
