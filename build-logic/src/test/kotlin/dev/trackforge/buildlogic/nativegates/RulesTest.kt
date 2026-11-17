@@ -222,6 +222,27 @@ class RulesTest {
     }
 
     @Test
+    fun `FFmpeg configure line with a host-absolute path fails (BN-250)`() {
+        val leaky = "--prefix=/mnt/c/Users/someone/ffmpeg/.build/arm64-v8a/install --target-os=android " +
+            "--cc=/mnt/c/Users/someone/ndk/bin/aarch64-linux-android26-clang --disable-gpl --disable-nonfree"
+        assertThat(Rules.ffmpegLicence("arm64-v8a", setOf("libavutil license: LGPL version 2.1 or later", leaky))).containsExactly(
+            "arm64-v8a/libffmpeg.so: configure line carries 2 host-absolute path(s), e.g. " +
+                "/mnt/c/Users/someone/ffmpeg/.build/arm64-v8a/install, /mnt/c/Users/someone/ndk/bin/aarch64-linux-android26-clang; " +
+                "the licence screen shows this line (BN-250)",
+        )
+    }
+
+    @Test
+    fun `host path detection covers POSIX, Windows, quoted and -I values but not bare names`() {
+        assertThat(Rules.configureHostPaths(Fixtures.GOOD_CONFIGURE)).isEmpty()
+        assertThat(Rules.configureHostPaths("--target-os=android --enable-protocol='file,fd,pipe' --extra-ldflags= --extra-libs=-lm")).isEmpty()
+        assertThat(Rules.configureHostPaths("--sysroot=C:/Android/ndk/sysroot")).containsExactly("C:/Android/ndk/sysroot")
+        assertThat(Rules.configureHostPaths("--cc=D:\\ndk\\clang.exe")).containsExactly("D:\\ndk\\clang.exe")
+        assertThat(Rules.configureHostPaths("--extra-cflags='-O3 -I/home/me/include'")).containsExactly("-I/home/me/include")
+        assertThat(Rules.configureHostPaths("--prefix='/opt/x'")).containsExactly("/opt/x")
+    }
+
+    @Test
     fun `configure line is the longest --target-os string`() {
         assertThat(Rules.ffmpegConfigureLine(setOf("--target-os=x", Fixtures.GOOD_CONFIGURE, "unrelated"))).isEqualTo(Fixtures.GOOD_CONFIGURE)
     }

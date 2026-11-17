@@ -6,6 +6,7 @@ import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.provider.SetProperty
 
@@ -26,6 +27,9 @@ abstract class NativeGatesExtension {
     /** Packaged libraries allowed to lack a GNU build ID; each needs a BN row. */
     abstract val buildIdExempt: SetProperty<String>
 
+    /** Vendored dirs whose unstripped `symbols/<abi>/<so>` copies `packagePrebuiltNativeSymbols` zips (BN-250). */
+    abstract val symbolLibraries: MapProperty<String, String>
+
     abstract val maxArm64ApkBytes: Property<Long>
     abstract val maxArm64NativeBytes: Property<Long>
 }
@@ -43,6 +47,21 @@ class NativeGatesPlugin : Plugin<Project> {
             maxArm64ApkBytes.convention(Rules.PLAN_BUDGETS.maxArm64ApkBytes)
             maxArm64NativeBytes.convention(Rules.PLAN_BUDGETS.maxArm64NativeBytes)
             buildIdExempt.convention(emptySet())
+            symbolLibraries.convention(mapOf("ffmpeg" to Rules.FFMPEG, "taglib" to Rules.TAGLIB))
+        }
+        // BN-250: unstripped copies of the vendored prebuilts, zipped for crash symbolication.
+        // Not wired into `check`; the copies exist only where build_android_lgpl.sh ran.
+        project.tasks.register("packagePrebuiltNativeSymbols", PrebuiltSymbolsTask::class.java) { t ->
+            t.group = "build"
+            t.description = "Zips the unstripped FFmpeg/TagLib prebuilts (third_party/<lib>/symbols) after matching their build IDs (BN-250)."
+            t.thirdPartyDir.set(ext.thirdPartyDir)
+            t.libraries.set(ext.symbolLibraries)
+            t.sources.from(
+                ext.thirdPartyDir.map { dir ->
+                    dir.asFileTree.matching { it.include("*/prebuilts/*/lib*.so", "*/symbols/*/lib*.so") }
+                },
+            )
+            t.archive.set(project.layout.buildDirectory.file("outputs/native-debug-symbols/prebuilt/prebuilt-native-symbols.zip"))
         }
         project.plugins.withId("com.android.application") {
             val components = project.extensions.getByType(ApplicationAndroidComponentsExtension::class.java)

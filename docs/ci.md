@@ -1,9 +1,9 @@
 # Continuous integration
 
 `.github/workflows/ci.yml` runs on every push, pull request and manual dispatch. It needs no
-secrets: it builds debug only, signs nothing and uploads only test and lint reports as workflow
-artifacts (kept for 14 days), and only from a failed Gradle job; a failed upload never fails the
-job. The Gradle daemon runs on JDK 21 of any vendor, so each Gradle job installs Temurin 21
+secrets: it builds debug plus the unsigned release APKs that the release native gates read,
+signs nothing and uploads only test, lint and native-gate reports as workflow artifacts (kept for
+14 days), and only from a failed Gradle job; a failed upload never fails the job. The Gradle daemon runs on JDK 21 of any vendor, so each Gradle job installs Temurin 21
 next to its matrix JDK. History and deviations: BN-084, BN-160, BN-161, BN-180 in
 `docs/build-notes.md`.
 
@@ -11,8 +11,8 @@ next to its matrix JDK. History and deviations: BN-084, BN-160, BN-161, BN-180 i
 
 | Check name (as GitHub shows it) | What it runs | §21 gates covered |
 |---|---|---|
-| `Unit tests, assemble, lint (JDK 17)` | `./gradlew testDebugUnitTest :app:assembleDebug lintDebug :engine:audio:nativeHostTests -PrequireNativeHostTests=true` | Every JVM and Robolectric unit test in every module, among them `the-black.regression` (`SearchRepositoryRoomIntegrationTest`), the variant matcher corpus (`VariantMatchingTest`) and the stem mix logic (`StemMixTest` and related). Also the debug APK, Android lint, and the native host suite through the same Gradle task that `check` uses |
-| `Unit tests, assemble, lint (JDK 21)` | Same as JDK 17, without the native host suite | The same JVM gates on the newer JDK |
+| `Unit tests, assemble, lint (JDK 17)` | `./gradlew testDebugUnitTest :app:assembleDebug lintDebug :engine:audio:nativeHostTests -PrequireNativeHostTests=true :app:verifyReleaseNativeAlignment :app:verifyReleaseNativePackaging :app:verifyReleaseLicences` | Every JVM and Robolectric unit test in every module, among them `the-black.regression` (`SearchRepositoryRoomIntegrationTest`), the variant matcher corpus (`VariantMatchingTest`) and the stem mix logic (`StemMixTest` and related). Also the debug APK, Android lint, the native host suite through the same Gradle task that `check` uses, and the release native gates (R21.3-48, R21.3-49, R21.1-11; BN-250) on the R8 release APKs |
+| `Unit tests, assemble, lint (JDK 21)` | Same as JDK 17, without the native host suite and the release native gates | The same JVM gates on the newer JDK |
 | `Native host tests (plain)` | CMake + Ninja + ctest on `engine/audio/src/test/cpp` | Offline render harness (R21.3-01), DSP null and limiter transparency (R21.3-02/03), DSP bus correctness, M1 format-matrix gapless with full DSP on host formats (R21.3-05), dual front end, decode lanes, reverb plate, DSD conditioner, tag logic |
 | `Native host tests (address)` | Same, built with `-DTF_SANITIZER=address` | The same suites under AddressSanitizer |
 

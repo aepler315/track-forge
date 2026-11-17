@@ -89,5 +89,5 @@ object Fixtures {
     )
 
     const val GOOD_CONFIGURE =
-        "--prefix=/x --target-os=android --arch=aarch64 --enable-cross-compile --disable-gpl --disable-nonfree --disable-everything --enable-decoder=flac"
+        "--target-os=android --cc=aarch64-linux-android26-clang --extra-cflags='-O3 -fPIC' --extra-libs=-lm --arch=aarch64 --enable-cross-compile --disable-gpl --disable-nonfree --disable-everything --enable-decoder=flac"
 }
