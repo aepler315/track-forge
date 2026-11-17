@@ -2622,12 +2622,20 @@ class PlaybackController @Inject constructor(
 
     private suspend fun ensurePrepared() {
         val sessionNow = session.value
-        val entry = sessionNow.currentEntry ?: return
+        // BN-303: on a cold start a play (SystemUI resumption, Bluetooth PLAY, headset) can arrive
+        // after the launch restore has held the row (Resume on launch off) but before the session
+        // flow carries it. Read the persisted current row then, or the play is lost.
+        val stored = if (sessionNow.currentEntry == null) queueRepository.observePlaybackState().first() else null
+        val entry = sessionNow.currentEntry
+            ?: stored?.currentQueueItemId?.let { id ->
+                queueRepository.observeQueueWithSongs().first().firstOrNull { it.queueItem.id == id }
+            }
+            ?: return
         val prepared = audioEngine.state.value.preparedUri
-        val mode = sessionNow.playbackState.variantMode
+        val mode = (stored ?: sessionNow.playbackState).variantMode
         val expected = playbackIdentityUri(entry.song, mode)
         if (prepared != expected && prepared != entry.song.docUri) {
-            val start = if (ignoreSavedPositionOnce) 0L else sessionNow.positionMs
+            val start = if (ignoreSavedPositionOnce) 0L else stored?.positionMs ?: sessionNow.positionMs
             ignoreSavedPositionOnce = false
             prepareEntry(entry, start)
         }
