@@ -42,3 +42,9 @@ add_test(NAME output_policy COMMAND output_tests)
 add_executable(dsd_tests dsd_tests.cpp)
 target_include_directories(dsd_tests PRIVATE ${ENGINE})
 add_test(NAME dsd_conditioner COMMAND dsd_tests)
+
+# §5/§15 scan-time tag reader, TagLib-independent half: POPM rating mapping (R15-25) and the
+# FLAC CUESHEET block parser behind embedded cue children (R5-34).
+add_executable(tag_logic_tests tag_logic_tests.cpp ../../main/cpp/tags/tag_logic.cpp)
+target_include_directories(tag_logic_tests PRIVATE ../../main/cpp/tags)
+add_test(NAME tag_logic COMMAND tag_logic_tests)
