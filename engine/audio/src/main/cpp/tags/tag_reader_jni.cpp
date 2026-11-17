@@ -8,6 +8,7 @@
 //     the FLAC CUESHEET block as "@CUE_BLOCK_TRACK" = "<number>:<startMs>" pairs.
 #include <jni.h>
 #include <android/log.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -62,8 +63,9 @@ using namespace trackforge::tags;
 class FdStream final : public TagLib::IOStream {
 public:
     FdStream(int fd, std::string name) : fd_(fd), name_(std::move(name)) {
-        const off_t end = lseek(fd_, 0, SEEK_END);
-        length_ = end < 0 ? 0 : end;
+        // fstat, not lseek(SEEK_END): the borrowed fd's offset must stay where the caller left it.
+        struct stat st {};
+        length_ = (fstat(fd_, &st) == 0 && st.st_size > 0) ? static_cast<TagLib::offset_t>(st.st_size) : 0;
     }
 
     TagLib::FileName name() const override { return name_.c_str(); }

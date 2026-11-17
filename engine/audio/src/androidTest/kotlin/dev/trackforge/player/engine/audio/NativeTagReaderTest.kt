@@ -140,11 +140,11 @@ class NativeTagReaderTest {
         val file = flacFixture()
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
             assertThat(NativeTagReader.read(pfd.fd, file.name)).isNotNull()
-            // Still valid and at offset 0: a second read sees the same file.
+            // The reader uses pread/fstat only: the fd's own offset never moves.
+            assertThat(android.system.Os.lseek(pfd.fileDescriptor, 0, android.system.OsConstants.SEEK_CUR)).isEqualTo(0L)
+            // Still open: a second read sees the same file.
             assertThat(NativeTagReader.read(pfd.fd, file.name)).isNotNull()
-            val head = ByteArray(4)
-            java.io.FileInputStream(pfd.fileDescriptor).channel.read(ByteBuffer.wrap(head), 0)
-            assertThat(String(head)).isEqualTo("fLaC")
+            assertThat(android.system.Os.lseek(pfd.fileDescriptor, 0, android.system.OsConstants.SEEK_CUR)).isEqualTo(0L)
         }
     }
 
