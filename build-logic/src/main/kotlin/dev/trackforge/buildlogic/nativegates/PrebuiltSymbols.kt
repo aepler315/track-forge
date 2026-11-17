@@ -1,7 +1,10 @@
 package dev.trackforge.buildlogic.nativegates
 
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * Unstripped copies of the vendored third-party prebuilts (BN-250, closing BN-194).
@@ -35,6 +38,29 @@ object PrebuiltSymbols {
 
     /** Manifest line written next to the libraries in the archive. */
     fun manifestLine(p: Entry): String = "${p.abi}/${p.name} ${p.strippedId}"
+
+    /**
+     * Writes [out] as `<abi>/<so>` for each unstripped file (AGP's `native-debug-symbols.zip`
+     * layout) plus `BUILD_IDS.txt`. Fails with the [verify] violations instead of writing a zip
+     * whose symbols do not match the vendored libraries.
+     */
+    fun writeArchive(out: File, entries: List<kotlin.Pair<Entry, File>>) {
+        val violations = verify(entries.map { it.first })
+        require(violations.isEmpty()) {
+            "Prebuilt native symbols cannot be archived (${violations.size}):\n" + violations.joinToString("\n") { " - $it" }
+        }
+        out.parentFile?.mkdirs()
+        ZipOutputStream(out.outputStream().buffered()).use { zip ->
+            for ((entry, file) in entries) {
+                zip.putNextEntry(ZipEntry("${entry.abi}/${entry.name}"))
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+            zip.putNextEntry(ZipEntry("BUILD_IDS.txt"))
+            zip.write(entries.joinToString("\n", postfix = "\n") { manifestLine(it.first) }.toByteArray())
+            zip.closeEntry()
+        }
+    }
 }
 
 /** Minimal ELF reader for the GNU build ID note (NT_GNU_BUILD_ID), without the NDK. */

@@ -2,13 +2,13 @@
 taglib.version=2.1.1
 taglib.sha256=3716d31f7c83cbf17b67c8cf44dd82b2a2f17e6780472287a16823e70305ddba
 ndk=28.2.13676358
-clang=Android (13624864, based on r530567e) clang version 19.0.1 (https://android.googlesource.com/toolchain/llvm-project 97a699bf4812a18fb657c2779f5296a4ab2694d2)
-cmake=cmake version 4.3.2
-generator=Ninja
-host.os=MINGW64_NT-10.0-28120 3.6.10-710e5275.x86_64
+clang=Android (13624864, +pgo, +bolt, +lto, +mlgo, based on r530567e) clang version 19.0.1 (https://android.googlesource.com/toolchain/llvm-project 97a699bf4812a18fb657c2779f5296a4ab2694d2)
+cmake=cmake version 4.2.3
+generator=Unix Makefiles
+host.os=Linux 6.18.33.1-microsoft-standard-WSL2
 abi=x86_64
 api=26
 options=ANDROID_STL=c++_shared CMAKE_BUILD_TYPE=Release BUILD_SHARED_LIBS=ON BUILD_TESTING=OFF BUILD_EXAMPLES=OFF BUILD_BINDINGS=OFF VISIBILITY_HIDDEN=ON WITH_ZLIB=OFF CMAKE_PLATFORM_NO_VERSIONED_SONAME=ON
 ldflags=-Wl,-z,max-page-size=16384 -Wl,--build-id=sha1
 strip=llvm-strip --strip-unneeded
-build_id=a5422f4978d17baf9d88f701d5dbd0d0e0548c40
+build_id=b97f62cbe55f9e88e3b5f6ff2fbd2f7fb3e516ea

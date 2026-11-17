@@ -33,8 +33,10 @@ a tarball that is already in `.src/`. It fails when the NDK revision, the SONAME
 
 CMake uses Ninja when it is on PATH and Unix Makefiles otherwise (`CMAKE_GENERATOR` overrides).
 `TAGLIB_TARBALL` points at a local copy of the tarball and `TAGLIB_WORK` moves the `.src/` and
-`.build/` scratch elsewhere. The BN-250 prebuilts were built from Git Bash with the Windows NDK
-28.2.13676358, CMake 4.3.2 and Ninja; each `TAGLIB_BUILD.txt` records the exact toolchain.
+`.build/` scratch elsewhere. The BN-250 prebuilts were built under WSL Ubuntu with the Linux NDK r28c
+(unzipped from `.cache/ffmpeg-build/android-ndk-r28c-linux.zip`; the partial extraction next to it
+lacks `build/cmake`), CMake 4.2.3 and Unix Makefiles; each `TAGLIB_BUILD.txt` records the exact
+toolchain.
 
 Outputs (tracked):
 

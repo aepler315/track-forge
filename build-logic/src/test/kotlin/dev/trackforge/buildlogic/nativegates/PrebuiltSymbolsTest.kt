@@ -1,9 +1,13 @@
 package dev.trackforge.buildlogic.nativegates
 
 import com.google.common.truth.Truth.assertThat
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.ZipFile
 
 /** BN-250: build-ID matching for the prebuilt symbols archive, and the NDK-free ELF note reader. */
 class PrebuiltSymbolsTest {
@@ -35,6 +39,37 @@ class PrebuiltSymbolsTest {
     @Test
     fun `manifest line names the library and its build ID`() {
         assertThat(PrebuiltSymbols.manifestLine(entry("abc", "abc"))).isEqualTo("arm64-v8a/libffmpeg.so abc")
+    }
+
+    @Test
+    fun `archive holds abi-slash-so entries and a build-ID manifest`(@TempDir dir: File) {
+        val a = File(dir, "a.so").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val b = File(dir, "b.so").apply { writeBytes(byteArrayOf(4, 5)) }
+        val out = File(dir, "out/prebuilt-native-symbols.zip")
+        PrebuiltSymbols.writeArchive(
+            out,
+            listOf(
+                PrebuiltSymbols.Entry("arm64-v8a", "libffmpeg.so", "aa", "aa", true) to a,
+                PrebuiltSymbols.Entry("x86_64", "libtag.so", "bb", "bb", true) to b,
+            ),
+        )
+        ZipFile(out).use { zip ->
+            assertThat(zip.entries().toList().map { it.name }).containsExactly("arm64-v8a/libffmpeg.so", "x86_64/libtag.so", "BUILD_IDS.txt").inOrder()
+            assertThat(zip.getInputStream(zip.getEntry("arm64-v8a/libffmpeg.so")).readBytes()).isEqualTo(byteArrayOf(1, 2, 3))
+            assertThat(zip.getInputStream(zip.getEntry("BUILD_IDS.txt")).readBytes().decodeToString())
+                .isEqualTo("arm64-v8a/libffmpeg.so aa\nx86_64/libtag.so bb\n")
+        }
+    }
+
+    @Test
+    fun `archive is not written when a build ID does not match`(@TempDir dir: File) {
+        val a = File(dir, "a.so").apply { writeBytes(byteArrayOf(1)) }
+        val out = File(dir, "out.zip")
+        val e = assertThrows(IllegalArgumentException::class.java) {
+            PrebuiltSymbols.writeArchive(out, listOf(PrebuiltSymbols.Entry("arm64-v8a", "libtag.so", "aa", "bb", true) to a))
+        }
+        assertThat(e.message).contains("unstripped build ID bb != vendored aa")
+        assertThat(out.exists()).isFalse()
     }
 
     // ---- ElfBuildId -------------------------------------------------------------------------

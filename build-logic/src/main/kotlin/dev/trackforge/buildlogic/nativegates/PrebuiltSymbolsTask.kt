@@ -15,8 +15,6 @@ import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import org.gradle.work.DisableCachingByDefault
 import java.io.File
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 /**
  * `packagePrebuiltNativeSymbols` (BN-250): zips the unstripped copies of the vendored FFmpeg and
@@ -63,23 +61,11 @@ abstract class PrebuiltSymbolsTask : DefaultTask() {
                 entries += entry to unstripped
             }
         }
-        val violations = PrebuiltSymbols.verify(entries.map { it.first })
-        if (violations.isNotEmpty()) {
-            throw GradleException(
-                "Prebuilt native symbols cannot be archived (${violations.size}):\n" + violations.joinToString("\n") { " - $it" },
-            )
-        }
         val out = archive.get().asFile
-        out.parentFile.mkdirs()
-        ZipOutputStream(out.outputStream().buffered()).use { zip ->
-            for ((entry, file) in entries) {
-                zip.putNextEntry(ZipEntry("${entry.abi}/${entry.name}"))
-                file.inputStream().use { it.copyTo(zip) }
-                zip.closeEntry()
-            }
-            zip.putNextEntry(ZipEntry("BUILD_IDS.txt"))
-            zip.write((entries.joinToString("\n", postfix = "\n") { PrebuiltSymbols.manifestLine(it.first) }).toByteArray())
-            zip.closeEntry()
+        try {
+            PrebuiltSymbols.writeArchive(out, entries)
+        } catch (e: IllegalArgumentException) {
+            throw GradleException(e.message ?: "Prebuilt native symbols cannot be archived", e)
         }
         logger.lifecycle("Prebuilt native symbols (${entries.size} libraries): ${out.path} (${Rules.mb(out.length())})")
     }
