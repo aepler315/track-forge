@@ -27,7 +27,8 @@ import javax.inject.Singleton
  *   by the newest `roots.lastSeenAt`, so service/widget process starts right after a scan do
  *   not rescan.
  * - [observeScannerRules]: a change to a §19.1 scanner-rule setting (.nomedia, ignore
- *   patterns, minimum duration, cue split/hide) enqueues one debounced QUICK scan.
+ *   patterns, minimum duration, cue split/hide, matcher suffixes / lenient track numbers)
+ *   enqueues one debounced QUICK scan.
  */
 @Singleton
 class LibraryScanTriggers @Inject constructor(
@@ -89,6 +90,10 @@ class LibraryScanTriggers @Inject constructor(
             settings.minimumDurationSeconds,
             settings.preferCueSplit,
             settings.hideCueSource,
+            // Matcher settings change normKeys; the quick diff rebuilds rows whose normKey moved.
+            settings.instrumentalSuffixes,
+            settings.stemsSuffixes,
+            settings.lenientIgnoreLeadingTrackNumbers,
         ),
     ) { values -> values.toList() }
 

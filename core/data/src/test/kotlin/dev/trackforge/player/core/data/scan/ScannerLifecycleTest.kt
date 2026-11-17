@@ -112,6 +112,53 @@ class ScannerLifecycleTest {
     }
 
     @Test
+    fun `quick scan rebuilds an unchanged file whose normKey moved with the matcher settings`() = runBlocking<Unit> {
+        mainRoot()
+        val tree = mapOf(
+            "main" to listOf(dir("main/A", "A")),
+            "main/A" to listOf(file("main/A/01 Song.flac", "01 Song.flac", size = 1_000)),
+        )
+        db.scanner(FakeFileTreeSource(tree), settings = fakeSettingsRepository(lenientLeadingTrackNumbers = false))
+            .scanAll(ScanMode.QUICK)
+        val before = db.songDao().observeAll().first().single()
+
+        val extractor = CountingTagExtractor()
+        db.scanner(
+            FakeFileTreeSource(tree),
+            tagExtractor = extractor,
+            settings = fakeSettingsRepository(lenientLeadingTrackNumbers = true),
+        ).scanAll(ScanMode.QUICK)
+
+        val after = db.songDao().observeAll().first().single()
+        assertThat(after.id).isEqualTo(before.id)
+        assertThat(after.normKey).isNotEqualTo(before.normKey)
+        assertThat(extractor.reads).containsExactly("main/A/01 Song.flac")
+    }
+
+    @Test
+    fun `a replacement with the same normKey becomes a song, not a duplicate of the vanished row`() = runBlocking<Unit> {
+        mainRoot()
+        val mp3 = mapOf(
+            "main" to listOf(dir("main/A", "A")),
+            "main/A" to listOf(file("main/A/Song.mp3", "Song.mp3", size = 1_000)),
+        )
+        db.scanner(FakeFileTreeSource(mp3)).scanAll()
+        val old = db.songDao().observeAll().first().single()
+
+        // Re-encoded in place: different size (no move pairing), same normKey (extension stripped).
+        val flac = mapOf(
+            "main" to listOf(dir("main/A", "A")),
+            "main/A" to listOf(file("main/A/Song.flac", "Song.flac", size = 9_000)),
+        )
+        db.scanner(FakeFileTreeSource(flac)).scanAll(ScanMode.QUICK)
+
+        val visible = db.songDao().observeAll().first()
+        assertThat(visible.map { it.relPath }).containsExactly("A/Song.flac")
+        assertThat(db.songDao().observeMissing().first().map { it.id }).containsExactly(old.id)
+        assertThat(db.libraryHealthDao().getAll().filter { it.type == HealthIssueType.DUPLICATE_MAIN }).isEmpty()
+    }
+
+    @Test
     fun `scan-on-launch throttle uses the newest lastSeenAt`() {
         val now = 10_000_000L
         assertThat(LibraryScanTriggers.shouldScanOnLaunch(null, now)).isTrue()

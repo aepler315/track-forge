@@ -351,7 +351,9 @@ class FolderScanner @Inject constructor(
             .groupBy { parentOf(it.relPath) }
         val audioFiles = walk.files.filter { isAudioFile(it.relPath) && parentOf(it.relPath) !in stemPackDirs }
 
-        // Diff (§5 R5-10).
+        // Diff (§5 R5-10). A row whose stored normKey no longer matches the current matcher
+        // settings (suffixes, lenient track numbers) is rebuilt even when size/mtime match, so a
+        // matcher change is never stranded behind the quick fast path (BN-074).
         val pending = audioFiles.map { node ->
             val relPath = portableRelPath(node.relPath)
             val existing = byIdentity[relPath to 0] ?: byDocUri[node.docUri]?.takeIf { it.cueTrackNo == 0 }
@@ -359,6 +361,7 @@ class FolderScanner @Inject constructor(
                 existing != null &&
                 existing.rootId == root.id &&
                 existing.relPath == relPath &&
+                existing.normKey == mainNormKey(node.relPath, settings) &&
                 ScanDiff.isUnchanged(existing.fileSize, existing.fileMtime, node.size, node.mtime)
             PendingFile(node, relPath, existing, unchanged)
         }
@@ -407,6 +410,16 @@ class FolderScanner @Inject constructor(
             for (issue in session.health.preexisting(HealthIssueType.RELINK_CANDIDATE, root.id)) {
                 session.health.clear(HealthIssueType.RELINK_CANDIDATE, issue.docUri)
             }
+        }
+
+        // Rows no file claims (and no move re-points) are certain to be marked missing at
+        // reconciliation. Treat them as missing in the duplicate-main index now, so a
+        // replacement with the same normKey (Song.mp3 re-encoded to Song.flac, a renamed
+        // "01 Song" under lenient matching) becomes a song instead of a DUPLICATE_MAIN of a row
+        // that is about to vanish (BN-074). The DB write still happens only at reconciliation.
+        val reclaimed = pending.mapNotNullTo(HashSet()) { it.existing?.id }
+        for (row in existingRows) {
+            if (row.cueTrackNo == 0 && !row.missing && row.id !in reclaimed) session.index.setMissing(row.id, true)
         }
 
         // Persist, one transaction per folder (§5 R5-12 incremental commits).
@@ -489,11 +502,7 @@ class FolderScanner @Inject constructor(
         val folderRelPath = parentOf(node.relPath)
         val fileName = node.relPath.substringAfterLast('/')
         val relPath = file.relPath
-        val normKey = VariantMatching.normalizeRelPath(
-            node.relPath,
-            suffixes = settings.instrumentalSuffixes + settings.stemsSuffixes,
-            stripLeadingTrackNumber = settings.lenientLeadingTrackNumbers,
-        )
+        val normKey = mainNormKey(node.relPath, settings)
 
         // §5 duplicate mains: normKey collision — first root by sort order wins (roots are
         // scanned in sortOrder; within a root, first file encountered). The loser is flagged
@@ -608,6 +617,12 @@ class FolderScanner @Inject constructor(
             session.health.clear(HealthIssueType.DECODE_FAILURE, node.docUri)
         }
     }
+
+    private fun mainNormKey(relPath: String, settings: ScanSettings): String = VariantMatching.normalizeRelPath(
+        relPath,
+        suffixes = settings.instrumentalSuffixes + settings.stemsSuffixes,
+        stripLeadingTrackNumber = settings.lenientLeadingTrackNumbers,
+    )
 
     /**
      * BN-044: Room `@Upsert` resolves conflicts by primary key only, so an id-0 insert whose
