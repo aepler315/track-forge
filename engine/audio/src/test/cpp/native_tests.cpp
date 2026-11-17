@@ -174,9 +174,13 @@ int main() {
    const int fd=fixture("fmt.wav",true); CHECK(e.PrepareFd(fd,"fmt",1000,0)); e.Play();
    int32_t info[6]{}; e.GetOutputInfo(info);
    CHECK(info[0]==48000); CHECK(info[1]==16); CHECK(info[2]>0); CHECK(info[5]==2);  // Auto → PowerSaving
-   std::this_thread::sleep_for(std::chrono::milliseconds(30));
+   // Wait for decoded audio instead of a fixed sleep: under a loaded host the decoder can miss
+   // 30 ms, and the first callbacks then emit underrun silence (not a format bug).
    int16_t pcm[1024]{};
-   inCallback=true; for(int i=0;i<4;++i) oboe::callback.load()->onAudioReady(nullptr,pcm,256); inCallback=false;
+   for(int tries=0; tries<200 && pcm[0]!=4000; ++tries) {
+     std::this_thread::sleep_for(std::chrono::milliseconds(10));
+     inCallback=true; for(int i=0;i<4;++i) oboe::callback.load()->onAudioReady(nullptr,pcm,256); inCallback=false;
+   }
    CHECK(pcm[0]==4000); CHECK(pcm[1]==4000);  // 4000/32768 float → exact I16
 
    // Forced 96 kHz on a sink listing 48/96 kHz whose 96 kHz open fails → retry at 48 kHz.
