@@ -33,6 +33,8 @@ diagnostics-*.exit
 /engine/audio/src/main/cpp/third_party/ffmpeg/prebuilts/*/LICENSE_REPORT.txt
 /engine/audio/src/main/cpp/third_party/soxr/.src/
 /engine/audio/src/main/cpp/third_party/soxr/.build/
+/engine/audio/src/main/cpp/third_party/taglib/.src/
+/engine/audio/src/main/cpp/third_party/taglib/.build/
 /.cache/
 
 # Local AI-agent tooling state (session notes, worktree copies)
