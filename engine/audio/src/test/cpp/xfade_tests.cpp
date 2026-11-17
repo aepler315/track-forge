@@ -46,12 +46,11 @@ std::vector<float> Render(int frames) {
     std::vector<float> out(static_cast<size_t>(frames) * 2, 0.f);
     for (int off = 0; off < frames; off += 256) {
         const int n = std::min(256, frames - off);
-        // 0 = a control publication held the gate and nothing advanced: retry (BN-160).
-        // Bounded (~2 s) so a gate that never frees fails the run instead of the ctest timeout.
-        for (int tries = 0; Engine::Instance().RenderOffline(out.data() + static_cast<size_t>(off) * 2, n) == 0; ++tries) {
-            if (tries > 2000) { std::fprintf(stderr, "FAIL: render gate held for 2 s\n"); std::exit(1); }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        // 0 = a publication held the gate and the callback output silence. Nothing on
+        // this thread publishes between renders and lane retirement after a promotion
+        // no longer takes the gate (BN-180, replacing the BN-160 retry), so any skip is
+        // a dropout the production callback would play: fail, never retry.
+        CHECK(Engine::Instance().RenderOffline(out.data() + static_cast<size_t>(off) * 2, n) == n);
     }
     return out;
 }

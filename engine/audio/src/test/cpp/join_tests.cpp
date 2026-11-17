@@ -56,9 +56,17 @@ DspParams Plain() {
     return p;
 }
 
+/**
+ * One callback's worth through the offline harness. Nothing on the test thread
+ * publishes between renders and no asynchronous housekeeping takes the gate
+ * (BN-180), so every render must enter it: a 0 return would be a silent buffer
+ * inserted into the sequence (a dropout), never something to retry or skip.
+ */
 std::vector<float> RenderChunk() {
     std::vector<float> out(static_cast<size_t>(kChunk) * 2, 0.f);
-    Engine::Instance().RenderOffline(out.data(), kChunk);
+    const int rendered = Engine::Instance().RenderOffline(out.data(), kChunk);
+    if (rendered != kChunk) std::fprintf(stderr, "render skipped: a publication held the gate\n");
+    CHECK(rendered == kChunk);
     return out;
 }
 
@@ -118,6 +126,14 @@ void PrimaryJoinHoldsClock() {
     CHECK(e.TransitionComplete());
     CHECK(e.PreparedUri() == "jh_b");
     CHECK(!e.IsBuffering());
+    // BN-180: the maintenance thread retires A (~1 ms poll) without publishing on
+    // the realtime gate; a publication there would make a callback just after the
+    // join output silence. Nothing else publishes while the test thread waits.
+    const int64_t publicationsAfterJoin = gatePublications.load();
+    Wait(100);
+    std::printf("join hold: %lld gate publications while A retired\n",
+                static_cast<long long>(gatePublications.load() - publicationsAfterJoin));
+    CHECK(gatePublications.load() == publicationsAfterJoin);
     const int total = static_cast<int>(heard.size() / 2);
     int bad = 0, firstBad = -1;
     for (int i = 0; i < total; ++i) {

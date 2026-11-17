@@ -12,6 +12,9 @@ inline thread_local bool realtimeThread = false;
 inline std::atomic<int64_t> callbackCount{0}, callbackMaxNs{0}, callbackUnderruns{0}, callbackBlockingWork{0};
 // Callbacks that output silence because a control-thread publication held the gate.
 inline std::atomic<int64_t> callbackGateSkips{0};
+// Control-side RealtimeGate publications, every gate (diagnostic; host tests assert
+// that asynchronous housekeeping such as lane retirement never publishes, BN-180).
+inline std::atomic<int64_t> gatePublications{0};
 // Callbacks held silent at a gapless join because the incoming lane was not ready
 // (R8.3-05): the transport clock did not advance. Also counted in callbackUnderruns.
 inline std::atomic<int64_t> callbackJoinUnderruns{0};
@@ -54,6 +57,7 @@ public:
     public:
         explicit Write(RealtimeGate& gate) : gate_(gate) {
             NonRealtimeWork();
+            gatePublications.fetch_add(1, std::memory_order_relaxed);
             gate_.state_.fetch_or(writer, std::memory_order_acq_rel);
             while (gate_.state_.load(std::memory_order_acquire) != writer) std::this_thread::yield();
         }

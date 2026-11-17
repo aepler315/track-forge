@@ -113,8 +113,12 @@ jobs:
         if: always()
         run: ccache --show-stats || true
 
+      # Reports are diagnostics, not a gate: upload them only when the build failed, and never
+      # let the upload itself fail the job (run 44103676660 hit the account's artifact storage
+      # quota after a green build, BN-180).
       - name: Upload test and lint reports
-        if: always()
+        if: failure()
+        continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
           name: reports-jdk${{ matrix.java }}
