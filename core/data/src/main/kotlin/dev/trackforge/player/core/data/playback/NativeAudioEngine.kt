@@ -6,6 +6,8 @@ import android.os.ParcelFileDescriptor
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.trackforge.player.engine.audio.DspConfig
 import dev.trackforge.player.engine.audio.NativeEngine
+import dev.trackforge.player.engine.audio.OutputConfig
+import dev.trackforge.player.engine.audio.OutputStreamInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
@@ -105,6 +107,56 @@ class NativeAudioEngine @Inject constructor(
         }
         startPoll()
         syncFromNative(isPlaying = null)
+    }
+
+    override fun promoteNextNow(): Boolean {
+        val promoted = try {
+            NativeEngine.promoteNextNow()
+        } catch (t: Throwable) {
+            fail(EngineFailureStage.TRANSITION, null, t.message ?: t.javaClass.simpleName, t)
+            false
+        }
+        if (promoted) startPoll()
+        syncFromNative(isPlaying = null)
+        return promoted
+    }
+
+    override fun configureOutput(config: OutputConfig) {
+        try {
+            NativeEngine.configureOutput(config)
+        } catch (t: Throwable) {
+            fail(EngineFailureStage.OUTPUT_STREAM, null, t.message ?: t.javaClass.simpleName, t)
+        }
+    }
+
+    override fun outputInfo(): OutputStreamInfo = try {
+        NativeEngine.outputInfo()
+    } catch (t: Throwable) {
+        Timber.e(t, "outputInfo failed")
+        OutputStreamInfo()
+    }
+
+    override fun takeRouteLost(): Boolean = try {
+        NativeEngine.takeRouteLost()
+    } catch (t: Throwable) {
+        Timber.e(t, "takeRouteLost failed")
+        false
+    }
+
+    override fun setWindowEnd(endMs: Long) {
+        try {
+            NativeEngine.setWindowEnd(endMs)
+        } catch (t: Throwable) {
+            Timber.e(t, "setWindowEnd failed")
+        }
+    }
+
+    override fun setNextWindowEnd(endMs: Long) {
+        try {
+            NativeEngine.setNextWindowEnd(endMs)
+        } catch (t: Throwable) {
+            Timber.e(t, "setNextWindowEnd failed")
+        }
     }
 
     override fun cancelNext() {

@@ -247,6 +247,11 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeBeginTransition(
     trackforge::Engine::Instance().BeginTransition(static_cast<int64_t>(crossfadeMs));
 }
 
+JNIEXPORT jboolean JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativePromoteNextNow(JNIEnv*, jobject) {
+    return trackforge::Engine::Instance().PromoteNextNow() ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativeCancelNext(JNIEnv*, jobject) {
     trackforge::Engine::Instance().CancelNext();
@@ -484,6 +489,57 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeClearLoop(JNIEnv*, jo
 JNIEXPORT jlong JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativeLoopWrapCount(JNIEnv*, jobject) {
     return static_cast<jlong>(trackforge::Engine::Instance().LoopWrapCount());
+}
+
+// --- §8.6 output configuration / stream info -----------------------------------
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureOutput(
+    JNIEnv* env, jobject, jint perfMode, jint bitDepth, jint bufferFrames, jint resamplerQuality,
+    jint forcedRateHz, jintArray supportedRates) {
+    trackforge::OutputConfig cfg;
+    cfg.perfMode = static_cast<int>(perfMode);
+    cfg.bitDepth = static_cast<int>(bitDepth);
+    cfg.bufferFrames = static_cast<int>(bufferFrames);
+    cfg.resamplerQuality = static_cast<int>(resamplerQuality);
+    cfg.forcedRateHz = static_cast<int>(forcedRateHz);
+    if (supportedRates != nullptr) {
+        const jsize n = env->GetArrayLength(supportedRates);
+        const jsize take = n < trackforge::OutputConfig::kMaxRates ? n : trackforge::OutputConfig::kMaxRates;
+        if (take > 0) {
+            jint values[trackforge::OutputConfig::kMaxRates];
+            env->GetIntArrayRegion(supportedRates, 0, take, values);
+            for (jsize i = 0; i < take; ++i) cfg.supportedRates[i] = static_cast<int>(values[i]);
+            cfg.supportedRateCount = static_cast<int>(take);
+        }
+    }
+    trackforge::Engine::Instance().ConfigureOutput(cfg);
+}
+
+JNIEXPORT jintArray JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeOutputInfo(JNIEnv* env, jobject) {
+    int32_t info[6] = {0, 0, 0, 0, 0, 0};
+    trackforge::Engine::Instance().GetOutputInfo(info);
+    jintArray result = env->NewIntArray(6);
+    if (result) {
+        const jint values[6] = {info[0], info[1], info[2], info[3], info[4], info[5]};
+        env->SetIntArrayRegion(result, 0, 6, values);
+    }
+    return result;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeSetWindowEnd(JNIEnv*, jobject, jlong endMs, jboolean nextLane) {
+    if (nextLane == JNI_TRUE) {
+        trackforge::Engine::Instance().SetNextWindowEndMs(static_cast<int64_t>(endMs));
+    } else {
+        trackforge::Engine::Instance().SetWindowEndMs(static_cast<int64_t>(endMs));
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeTakeRouteLost(JNIEnv*, jobject) {
+    return trackforge::Engine::Instance().TakeRouteLost() ? JNI_TRUE : JNI_FALSE;
 }
 
 }  // extern "C"

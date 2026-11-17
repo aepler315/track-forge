@@ -3,10 +3,15 @@
 #include <mutex>
 #include <thread>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <string>
 
 namespace trackforge {
 inline thread_local bool realtimeThread = false;
 inline std::atomic<int64_t> callbackCount{0}, callbackMaxNs{0}, callbackUnderruns{0}, callbackBlockingWork{0};
+// Callbacks that output silence because a control-thread publication held the gate.
+inline std::atomic<int64_t> callbackGateSkips{0};
 inline void NonRealtimeWork() { if (realtimeThread) callbackBlockingWork.fetch_add(1, std::memory_order_relaxed); }
 class RealtimeScope {
     std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
@@ -46,6 +51,63 @@ public:
         }
         ~Write() { gate_.state_.fetch_and(~writer, std::memory_order_release); }
     };
+};
+
+// A string owned by serialized writers (control threads under the gate, or the
+// callback during promotion) whose latest value polled getters read lock-free
+// through a seqlock mirror. Writers never wait for readers and readers never
+// take the realtime gate, so 10 Hz URI polling cannot make the callback skip.
+// clear()/swap() do not allocate and are callback-safe; assignment from text may
+// allocate and is for control threads only.
+class PublishedText {
+public:
+    static constexpr size_t kCapacity = 4096;
+
+    PublishedText() = default;
+    PublishedText(const PublishedText&) = delete;
+    PublishedText& operator=(const PublishedText& other) {
+        if (this != &other) { value_ = other.value_; Publish(); }
+        return *this;
+    }
+    PublishedText& operator=(const std::string& text) { value_ = text; Publish(); return *this; }
+    PublishedText& operator=(const char* text) { value_ = text ? text : ""; Publish(); return *this; }
+
+    void clear() { value_.clear(); Publish(); }
+    void swap(PublishedText& other) { value_.swap(other.value_); Publish(); other.Publish(); }
+    void swap(std::string& other) { value_.swap(other); Publish(); }
+
+    const char* c_str() const { return value_.c_str(); }
+    const std::string& str() const { return value_; }
+    bool empty() const { return value_.empty(); }
+
+    /** Any thread: consistent copy of the last published value. */
+    std::string Read() const {
+        char local[kCapacity];
+        for (;;) {
+            const uint32_t before = seq_.load(std::memory_order_acquire);
+            if (before & 1u) { std::this_thread::yield(); continue; }
+            const uint32_t n = len_.load(std::memory_order_relaxed);
+            for (uint32_t i = 0; i < n; ++i) local[i] = buf_[i].load(std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (seq_.load(std::memory_order_relaxed) == before) return std::string(local, n);
+        }
+    }
+
+private:
+    void Publish() {
+        const uint32_t s = seq_.load(std::memory_order_relaxed);
+        seq_.store(s + 1u, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        const size_t n = value_.size() < kCapacity ? value_.size() : kCapacity;
+        for (size_t i = 0; i < n; ++i) buf_[i].store(value_[i], std::memory_order_relaxed);
+        len_.store(static_cast<uint32_t>(n), std::memory_order_relaxed);
+        seq_.store(s + 2u, std::memory_order_release);
+    }
+
+    std::string value_;
+    std::atomic<uint32_t> seq_{0};
+    std::atomic<uint32_t> len_{0};
+    std::atomic<char> buf_[kCapacity]{};
 };
 
 // Bounded latest-value mailbox for settings, with three exclusively owned slots.
