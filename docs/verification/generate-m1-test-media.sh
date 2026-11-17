@@ -90,4 +90,46 @@ FILE "image.flac" WAVE
     PERFORMER "Cue Artist"
     INDEX 01 00:09:00
 CUE
+# --- More Formats album (H4): the other Appendix B decoders this host can encode ----------
+# AAC-LC (m4a), Vorbis (ogg), AIFF (pcm_s16be), WavPack, and a DSD64 DSF written below.
+# APE has no ffmpeg encoder, so it is still not covered.
+X="Formats Artist/More Formats"; mkdir -p "$X"
+more=(-metadata artist="Formats Artist" -metadata album_artist="Formats Artist" -metadata album="More Formats" -metadata date=2024)
+$FF -f lavfi -i "sine=frequency=349:duration=12:sample_rate=44100" -ac 2 -c:a aac -b:a 160k "${more[@]}" -metadata title="AAC M4A" -metadata track=1 "$X/01 AAC M4A.m4a"
+$FF -f lavfi -i "sine=frequency=415:duration=12:sample_rate=48000" -ac 2 -c:a libvorbis -q:a 4 "${more[@]}" -metadata title="Vorbis OGG" -metadata track=2 "$X/02 Vorbis OGG.ogg"
+$FF -f lavfi -i "sine=frequency=466:duration=12:sample_rate=44100" -ac 2 -c:a pcm_s16be -write_id3v2 1 "${more[@]}" -metadata title="AIFF 16" -metadata track=3 "$X/03 AIFF 16.aiff"
+$FF -f lavfi -i "sine=frequency=554:duration=12:sample_rate=48000" -ac 2 -c:a wavpack "${more[@]}" -metadata title="WavPack" -metadata track=4 "$X/04 WavPack.wv"
+# DSD64 stereo DSF (12 s, 440 Hz at -6 dB) from a first-order sigma-delta, LSB-first blocks.
+python -I - "$X/05 DSF DSD64.dsf" <<'PY'
+import struct, sys
+import numpy as np
+fs, secs, block = 2822400, 12, 4096
+n = fs * secs
+t = np.arange(n, dtype=np.float64) / fs
+x = 0.5 * np.sin(2 * np.pi * 440.0 * t)
+out = bytearray(n)
+acc, y = 0.0, 0.0
+for i, v in enumerate(x.tolist()):   # plain loop: the modulator is recursive
+    acc += v - y
+    if acc >= 0:
+        y = 1.0; out[i] = 1
+    else:
+        y = -1.0
+bits = np.frombuffer(bytes(out), dtype=np.uint8)
+pad = (-n) % (block * 8)
+packed = np.packbits(np.concatenate([bits, np.zeros(pad, np.uint8)]), bitorder="little")
+blocks = packed.reshape(-1, block)
+data = b"".join(b.tobytes() + b.tobytes() for b in blocks)   # L block, R block (same signal)
+fmt = struct.pack("<4sQIIIIIIQII", b"fmt ", 52, 1, 0, 2, 2, fs, 1, n, block, 0)
+dat = struct.pack("<4sQ", b"data", 12 + len(data)) + data
+total = 28 + len(fmt) + len(dat)
+open(sys.argv[1], "wb").write(struct.pack("<4sQQQ", b"DSD ", 28, total, 0) + fmt + dat)
+from mutagen.dsf import DSF
+from mutagen.id3 import TALB, TIT2, TPE1, TPE2, TRCK
+f = DSF(sys.argv[1]); f.add_tags()
+for frame in (TIT2(text="DSF DSD64"), TPE1(text="Formats Artist"), TPE2(text="Formats Artist"),
+              TALB(text="More Formats"), TRCK(text="5")):
+    f.tags.add(frame)
+f.save()
+PY
 echo "generated in $OUT"; find . -type f | sort
