@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.os.StrictMode
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import dagger.hilt.android.HiltAndroidApp
@@ -68,6 +69,19 @@ class TrackForgeApplication : Application(), Configuration.Provider {
     }
 
     override fun onCreate() {
+        // §21.1 [R21.1-10]: main-thread disk/network I/O is flagged in debug builds. Installed
+        // before super.onCreate() so Hilt's eager graph (DB open, settings) is covered. Log
+        // penalty only for now (BN-106): the first emulator run must count, not crash.
+        if (BuildConfig.DEBUG) {
+            StrictMode.setThreadPolicy(
+                StrictMode.ThreadPolicy.Builder().detectDiskReads().detectDiskWrites().detectNetwork()
+                    .penaltyLog().build(),
+            )
+            StrictMode.setVmPolicy(
+                StrictMode.VmPolicy.Builder().detectLeakedClosableObjects().detectLeakedSqlLiteObjects()
+                    .penaltyLog().build(),
+            )
+        }
         super.onCreate()
         if (BuildConfig.DEBUG) {
             Timber.plant(Timber.DebugTree())

@@ -13,6 +13,7 @@ import dev.trackforge.player.core.model.LyricsSource
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.settings.DefaultSettingsRepository
 import dev.trackforge.player.core.settings.SettingsKeys
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -53,6 +54,30 @@ class LyricsRepositoryRoomIntegrationTest {
         assertThat(got!!.source).isEqualTo(LyricsSource.LRC)
         assertThat(got.synced).isTrue()
         assertThat(got.body).contains("Hello")
+        Unit
+    }
+
+    /** BN-106 / R21.1-10: tag parsing and SAF reads never run on the caller's (main) thread. */
+    @Test
+    fun `resolve reads tags and sidecars on the io dispatcher, not the caller thread`() = runBlocking {
+        val tree = mapOf("main" to listOf(file("main/Song.flac", "Song.flac")))
+        var extractorThread = ""
+        val extractor = object : TagExtractor {
+            override suspend fun extract(docUri: String) =
+                NullTagExtractor().extract(docUri).also { extractorThread = Thread.currentThread().name }
+        }
+        val io = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "lyrics-io-test") }
+        try {
+            val repo = repo(tree, extractor = extractor).apply {
+                ioDispatcher = io.asCoroutineDispatcher()
+            }
+            val songId = db.songDao().upsert(sample(docUri = "main/Song.flac"))
+            repo.resolve(db.songDao().getById(songId)!!)
+            // Debug coroutine names append " @coroutine#N".
+            assertThat(extractorThread).startsWith("lyrics-io-test")
+        } finally {
+            io.shutdown()
+        }
         Unit
     }
 
