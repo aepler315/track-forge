@@ -6,7 +6,10 @@
 
 #if defined(TF_HAVE_FFMPEG)
 extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
+#include <libswresample/swresample.h>
 }
 #endif
 
@@ -18,16 +21,23 @@ extern "C" {
 
 extern "C" {
 
-// {avutil_license(), avutil_configuration(), av_version_info()}, or null without FFmpeg.
+// {avutil_license(), avcodec_license(), avformat_license(), swresample_license(),
+//  avutil_configuration(), av_version_info()}, or null without FFmpeg. The engine links all four
+// FFmpeg libraries (one libffmpeg.so; decode_lane.cpp), so each states its own licence
+// (R21.3-48 asks for avutil and avcodec at least). Keep the order in step with NativeBuildInfo.kt.
 JNIEXPORT jobjectArray JNICALL
 Java_dev_trackforge_player_engine_audio_NativeBuildInfo_nativeFfmpegInfo(JNIEnv* env, jobject /* this */) {
 #if defined(TF_HAVE_FFMPEG)
+    constexpr jsize kCount = 6;
     jclass stringClass = env->FindClass("java/lang/String");
     if (stringClass == nullptr) return nullptr;
-    jobjectArray out = env->NewObjectArray(3, stringClass, nullptr);
+    jobjectArray out = env->NewObjectArray(kCount, stringClass, nullptr);
     if (out == nullptr) return nullptr;
-    const char* values[3] = {avutil_license(), avutil_configuration(), av_version_info()};
-    for (jsize i = 0; i < 3; ++i) {
+    const char* values[kCount] = {
+        avutil_license(), avcodec_license(), avformat_license(), swresample_license(),
+        avutil_configuration(), av_version_info(),
+    };
+    for (jsize i = 0; i < kCount; ++i) {
         jstring s = env->NewStringUTF(values[i] != nullptr ? values[i] : "");
         if (s == nullptr) return nullptr;
         env->SetObjectArrayElement(out, i, s);
