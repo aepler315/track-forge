@@ -48,7 +48,7 @@ object NativeEngine {
     fun preparedUri(): String = nativeGetPreparedUri() ?: ""
     fun isPlaying(): Boolean = nativeIsPlaying()
     fun isEnded(): Boolean = nativeIsEnded()
-    /** Callback count, maximum duration ns, underrun blocks, forbidden work calls. */
+    /** Callback count, maximum duration ns, underrun blocks, forbidden work calls, holds at a gapless join (R8.3-05). */
     fun callbackDiagnostics(): LongArray = nativeCallbackDiagnostics()
     private external fun nativeCallbackDiagnostics(): LongArray
     fun failureCode(): Int = nativeFailureCode()

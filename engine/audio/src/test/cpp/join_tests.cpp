@@ -1,0 +1,253 @@
+// Gapless joins, rendered offline (R21.3-01):
+//  - R8.3-05: an incoming lane that is not ready at the join holds the clock
+//    (silence inserted, position frozen, a join-underrun counted) instead of
+//    emitting the outgoing buffer's remainder as silence while position advances.
+//  - BN-082: the stems-mode gapless join is frame-exact (last decoded sample of
+//    the longest stem lane), not detected from the ms position.
+#include "trackforge_engine.h"
+#include "realtime_handoff.h"
+#include "wav_fixture.h"
+
+#include <oboe/Oboe.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <thread>
+#include <vector>
+
+using namespace trackforge;
+
+static int failures = 0;
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); ++failures; } } while (0)
+
+namespace {
+
+constexpr int kRate = 48000;
+constexpr int kChunk = 256;
+
+void Wait(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+/** Non-zero ramp so any inserted or substituted silence is visible. */
+int32_t Up(int64_t i) { return static_cast<int32_t>(1000 + i % 20000); }
+int32_t Down(int64_t i) { return -Up(i); }
+
+int Fixture(const char* path, int frames, int32_t (*gen)(int64_t)) {
+    fixture::WavFormat fmt;
+    fmt.rate = kRate;
+    CHECK(fixture::WriteWav(path, fmt, frames, [gen](int64_t i, int) { return gen(i); }));
+    return fixture::OpenRead(path);
+}
+
+int ConstantFixture(const char* path, int frames, int32_t value) {
+    fixture::WavFormat fmt;
+    fmt.rate = kRate;
+    CHECK(fixture::WriteWav(path, fmt, frames, [value](int64_t, int) { return value; }));
+    return fixture::OpenRead(path);
+}
+
+float E(int32_t v) { return static_cast<float>(v) / 32768.f; }
+
+DspParams Plain() {
+    DspParams p;
+    p.limiterOn = false;
+    p.ditherOn = false;
+    return p;
+}
+
+std::vector<float> RenderChunk() {
+    std::vector<float> out(static_cast<size_t>(kChunk) * 2, 0.f);
+    Engine::Instance().RenderOffline(out.data(), kChunk);
+    return out;
+}
+
+bool AllZero(const std::vector<float>& v) {
+    for (float x : v) if (x != 0.f) return false;
+    return true;
+}
+
+/**
+ * Primary → next gapless join with the next lane stalled at the boundary. A has
+ * 12345 frames, so the join falls 57 frames into the 49th buffer. That buffer is
+ * held (all zero, nothing pulled, position frozen) until the lane recovers; then
+ * A's 57-frame tail and B's head play in one buffer, sample-continuous.
+ */
+void PrimaryJoinHoldsClock() {
+    auto& e = Engine::Instance();
+    const int aFrames = 12345;
+    const int a = Fixture("jh_a.wav", aFrames, Up);
+    const int b = Fixture("jh_b.wav", kRate, Down);
+    DspConfigure(Plain());
+    CHECK(e.PrepareFd(a, "jh_a", 0, 0));
+    e.Play();
+    CHECK(e.PrepareNextFd(b, "jh_b", 1000, 0));
+    Wait(150);
+    e.StallNextLaneForTest(true);
+    e.BeginTransition(0);
+
+    std::vector<float> heard;
+    const int fullBuffers = aFrames / kChunk;  // 48 buffers of A only
+    for (int i = 0; i < fullBuffers; ++i) {
+        const auto out = RenderChunk();
+        heard.insert(heard.end(), out.begin(), out.end());
+    }
+    const int64_t posBefore = e.PositionMs();
+    const int64_t joinBefore = callbackJoinUnderruns.load();
+    bool heldSilent = true, frozen = true;
+    for (int i = 0; i < 6; ++i) {
+        heldSilent = heldSilent && AllZero(RenderChunk());
+        frozen = frozen && e.PositionMs() == posBefore;
+    }
+    std::printf("join hold: pos %lld ms during hold, %lld join underruns, buffering %d\n",
+                static_cast<long long>(posBefore), static_cast<long long>(callbackJoinUnderruns.load() - joinBefore),
+                e.IsBuffering() ? 1 : 0);
+    CHECK(posBefore == (static_cast<int64_t>(fullBuffers) * kChunk * 1000) / kRate);
+    CHECK(heldSilent);
+    CHECK(frozen);
+    CHECK(callbackJoinUnderruns.load() - joinBefore == 6);
+    CHECK(e.IsBuffering());
+    CHECK(!e.TransitionComplete());
+    CHECK(e.PreparedUri() == "jh_a");
+
+    e.StallNextLaneForTest(false);
+    for (int i = 0; i < 16; ++i) {
+        const auto out = RenderChunk();
+        heard.insert(heard.end(), out.begin(), out.end());
+    }
+    CHECK(e.TransitionComplete());
+    CHECK(e.PreparedUri() == "jh_b");
+    CHECK(!e.IsBuffering());
+    const int total = static_cast<int>(heard.size() / 2);
+    int bad = 0, firstBad = -1;
+    for (int i = 0; i < total; ++i) {
+        const float want = i < aFrames ? E(Up(i)) : E(Down(i - aFrames));
+        if (heard[static_cast<size_t>(i) * 2] != want || heard[static_cast<size_t>(i) * 2 + 1] != want) {
+            if (firstBad < 0) firstBad = i;
+            ++bad;
+        }
+    }
+    std::printf("join hold: %d of %d frames off the A|B sequence (first %d)\n", bad, total, firstBad);
+    CHECK(bad == 0);
+    // B's clock starts at its own zero after the join (nothing skipped while held).
+    CHECK(e.PositionMs() == ((static_cast<int64_t>(total) - aFrames) * 1000) / kRate);
+    e.ClearTransitionComplete();
+    e.Release();
+    ::close(a);
+    ::close(b);
+}
+
+/**
+ * BN-082: stems → stems gapless join at the last decoded sample of the longest
+ * stem lane (12345 frames; 257 ms in the host duration would cut 9 frames).
+ * Lane 2 is shorter (12000 frames) and pads with silence up to the join. The
+ * incoming set is stalled at the boundary to exercise the stems-mode hold too.
+ */
+void StemJoinIsFrameExact() {
+    auto& e = Engine::Instance();
+    const int cur1 = Fixture("js_c1.wav", 12345, Up);
+    const int cur2 = ConstantFixture("js_c2.wav", 12000, 1000);
+    const int in1 = Fixture("js_n1.wav", kRate, Down);
+    const int in2 = ConstantFixture("js_n2.wav", kRate, -1000);
+    const int cur[] = {cur1, cur2};
+    const int nxt[] = {in1, in2};
+    const char* curUris[] = {"c1", "c2"};
+    const char* nxtUris[] = {"n1", "n2"};
+    const int64_t curDur[] = {257, 250};
+    const int64_t nxtDur[] = {1000, 1000};
+    DspConfigure(Plain());
+    CHECK(e.PrepareStems(cur, curUris, curDur, 2, 0, "stems:cur"));
+    e.Play();
+    CHECK(e.PrepareIncomingStems(nxt, nxtUris, nxtDur, 2, 0, "stems:next"));
+    Wait(150);
+    e.BeginStemTransition(0);
+    CHECK(!e.TransitionComplete());
+    e.StallNextLaneForTest(true);
+
+    std::vector<float> heard;
+    for (int i = 0; i < 12345 / kChunk; ++i) {
+        const auto out = RenderChunk();
+        heard.insert(heard.end(), out.begin(), out.end());
+    }
+    const int64_t posBefore = e.PositionMs();
+    const int64_t joinBefore = callbackJoinUnderruns.load();
+    bool heldSilent = true, frozen = true;
+    for (int i = 0; i < 3; ++i) {
+        heldSilent = heldSilent && AllZero(RenderChunk());
+        frozen = frozen && e.PositionMs() == posBefore;
+    }
+    CHECK(heldSilent);
+    CHECK(frozen);
+    CHECK(callbackJoinUnderruns.load() - joinBefore == 3);
+    CHECK(!e.TransitionComplete());
+    e.StallNextLaneForTest(false);
+    for (int i = 0; i < 16; ++i) {
+        const auto out = RenderChunk();
+        heard.insert(heard.end(), out.begin(), out.end());
+    }
+    CHECK(e.TransitionComplete());
+    CHECK(e.PreparedUri() == "stems:next");
+    const int total = static_cast<int>(heard.size() / 2);
+    int bad = 0, firstBad = -1;
+    for (int i = 0; i < total; ++i) {
+        float want;
+        if (i < 12000) want = (0.f + E(Up(i))) + E(1000);
+        else if (i < 12345) want = (0.f + E(Up(i))) + 0.f;
+        else want = (0.f + E(Down(i - 12345))) + E(-1000);
+        if (heard[static_cast<size_t>(i) * 2] != want) {
+            if (firstBad < 0) firstBad = i;
+            ++bad;
+        }
+    }
+    std::printf("stem join: %d of %d frames off the exact sequence (first %d)\n", bad, total, firstBad);
+    CHECK(bad == 0);
+    e.ClearTransitionComplete();
+    e.Release();
+    for (int fd : {cur1, cur2, in1, in2}) ::close(fd);
+}
+
+/** A file → stems queue join (primary lane into an incoming stem set) is frame-exact too. */
+void PrimaryToStemsJoin() {
+    auto& e = Engine::Instance();
+    const int a = Fixture("jp_a.wav", 9999, Up);
+    const int in1 = Fixture("jp_n1.wav", kRate, Down);
+    const int nxt[] = {in1};
+    const char* nxtUris[] = {"n1"};
+    const int64_t nxtDur[] = {1000};
+    DspConfigure(Plain());
+    CHECK(e.PrepareFd(a, "jp_a", 208, 0));  // 9999 frames = 208.3 ms
+    e.Play();
+    CHECK(e.PrepareIncomingStems(nxt, nxtUris, nxtDur, 1, 0, "stems:next"));
+    Wait(150);
+    e.BeginStemTransition(0);
+    std::vector<float> heard;
+    for (int i = 0; i < 9999 / kChunk + 16; ++i) {
+        const auto out = RenderChunk();
+        heard.insert(heard.end(), out.begin(), out.end());
+    }
+    CHECK(e.TransitionComplete());
+    CHECK(e.PreparedUri() == "stems:next");
+    const int total = static_cast<int>(heard.size() / 2);
+    int bad = 0;
+    for (int i = 0; i < total; ++i) {
+        const float want = i < 9999 ? E(Up(i)) : (0.f + E(Down(i - 9999)));
+        if (heard[static_cast<size_t>(i) * 2] != want) ++bad;
+    }
+    std::printf("file to stems join: %d of %d frames off\n", bad, total);
+    CHECK(bad == 0);
+    e.ClearTransitionComplete();
+    e.Release();
+    ::close(a);
+    ::close(in1);
+}
+
+}  // namespace
+
+int main() {
+    oboe::nativeRate = kRate;
+    PrimaryJoinHoldsClock();
+    StemJoinIsFrameExact();
+    PrimaryToStemsJoin();
+    std::printf("gapless join checks: failures=%d\n", failures);
+    return failures ? 1 : 0;
+}

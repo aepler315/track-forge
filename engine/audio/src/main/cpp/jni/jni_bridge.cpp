@@ -594,8 +594,8 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeIsBuffering(JNIEnv*, 
 
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativeCallbackDiagnostics(JNIEnv* env, jobject) {
-    const jlong values[] = {trackforge::callbackCount.load(), trackforge::callbackMaxNs.load(), trackforge::callbackUnderruns.load(), trackforge::callbackBlockingWork.load()};
-    jlongArray result = env->NewLongArray(4);
-    if (result) env->SetLongArrayRegion(result, 0, 4, values);
+    const jlong values[] = {trackforge::callbackCount.load(), trackforge::callbackMaxNs.load(), trackforge::callbackUnderruns.load(), trackforge::callbackBlockingWork.load(), trackforge::callbackJoinUnderruns.load()};
+    jlongArray result = env->NewLongArray(5);
+    if (result) env->SetLongArrayRegion(result, 0, 5, values);
     return result;
 }

@@ -291,34 +291,44 @@ public:
         return true;  // retired lanes are destroyed here, outside the gate
     }
 
-    /** §8.2 / §8.7 sample-accurate window end for the current graph (≤0 clears). */
     /**
-     * The lane applies its end while decoding, and its worker starts at prepare, so
-     * by the time the host sets the window it may already hold PCM past the end
-     * (a cue track would then overlap the next one). A lane that has not sounded
-     * yet re-decodes from its start under the new end; nothing is audible.
+     * §8.2 / §8.7 sample-accurate window end (≤0 clears). The lane applies its end
+     * while decoding, and its worker starts at prepare, so by the time the host sets
+     * the window it may already hold PCM past the end (a cue track would then
+     * overlap the next one). A lane that has not sounded yet re-decodes from its
+     * current frame under the new end; nothing is audible. "Sounded" is tracked by
+     * the lane itself (first PCM pulled), not inferred from the transport: a lane
+     * paused mid-song has sounded and is not re-decoded, and a lane whose Play()
+     * came before its first buffer has not and is.
      */
-    static void ApplyWindowEnd(DecodeLane* lane, int64_t end_ms, bool unconsumed) {
+    static void ApplyWindowEnd(DecodeLane* lane, int64_t end_ms) {
         if (!lane) return;
         lane->SetEndMs(end_ms);
-        if (unconsumed && end_ms > 0) lane->Redecode();
+        if (end_ms > 0 && !lane->HasSounded()) {
+            lane->Redecode();
+            windowRedecodes.fetch_add(1, std::memory_order_relaxed);
+        }
     }
 
     void SetWindowEndMs(int64_t end_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
-        const bool unconsumed = !playing_.load(std::memory_order_acquire);
-        ApplyWindowEnd(primary_.get(), end_ms, unconsumed);
-        for (int i = 0; i < kMaxStemLanes; ++i) ApplyWindowEnd(stem_lanes_[i].get(), end_ms, unconsumed);
+        ApplyWindowEnd(primary_.get(), end_ms);
+        for (int i = 0; i < kMaxStemLanes; ++i) ApplyWindowEnd(stem_lanes_[i].get(), end_ms);
     }
 
     /** Window end for the prepared next lane(s), so a gapless join lands on that sample. */
     void SetNextWindowEndMs(int64_t end_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
-        // The next lane is silent until a crossfade/variant swap or the join starts it.
-        const bool unconsumed = !xfade_active_.load(std::memory_order_acquire) &&
-                                !variant_swap_active_.load(std::memory_order_acquire);
-        ApplyWindowEnd(next_.get(), end_ms, unconsumed);
-        for (int i = 0; i < kMaxStemLanes; ++i) ApplyWindowEnd(incoming_stem_lanes_[i].get(), end_ms, unconsumed);
+        ApplyWindowEnd(next_.get(), end_ms);
+        for (int i = 0; i < kMaxStemLanes; ++i) ApplyWindowEnd(incoming_stem_lanes_[i].get(), end_ms);
+    }
+
+    void StallNextLaneForTest(bool stalled) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (next_) next_->SetStalledForTest(stalled);
+        for (int i = 0; i < kMaxStemLanes; ++i) {
+            if (incoming_stem_lanes_[i]) incoming_stem_lanes_[i]->SetStalledForTest(stalled);
+        }
     }
 
     void CancelNext() {
@@ -865,6 +875,27 @@ public:
                 PromoteRealtime(stemXfade ? 3 : 2);
             }
         } else if (stems > 0) {
+            const bool gaplessStems = stem_gapless_armed_.load(std::memory_order_acquire) && incoming > 0;
+            int tail = 0;
+            if (gaplessStems && StemJoinInBuffer(stems, srcFrames, &tail)) {
+                // BN-082 / R8.3-02: the join is frame-based. Every current stem lane
+                // has reached EOS and the longest holds [tail] frames; the incoming
+                // set starts on the next sample, inside this buffer.
+                if (!LanesReady(incoming_stem_lanes_, incoming, srcFrames - tail) ||
+                    retirement_pending_.load(std::memory_order_acquire)) {
+                    HoldAtJoin(out, samples);
+                    return oboe::DataCallbackResult::Continue;
+                }
+                if (tail > 0) MixStemLanes(scratch_a_.data(), tail, channels);
+                PromoteRealtime(3, tail);
+                if (tail < srcFrames) {
+                    MixStemLanes(scratch_a_.data() + static_cast<size_t>(tail) * static_cast<size_t>(channels),
+                                 srcFrames - tail, channels);
+                }
+                position_ms_.store(StemPositionMsUnlocked(), std::memory_order_release);
+                DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
+                return oboe::DataCallbackResult::Continue;
+            }
             MixStemLanes(scratch_a_.data(), srcFrames, channels);
             const bool wrapped = ApplyLoopWrap(scratch_a_.data(), srcFrames, channels, buf_start_ms);
             DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
@@ -873,8 +904,10 @@ public:
                 position_ms_.store(pos, std::memory_order_release);
                 const int64_t duration = duration_ms_.load(std::memory_order_acquire);
                 if (duration > 0 && pos >= duration) {
-                    if (stem_gapless_armed_.load(std::memory_order_acquire) && incoming > 0) {
-                        PromoteRealtime(3);
+                    if (gaplessStems) {
+                        // Armed: the join waits for the last decoded sample of every
+                        // stem lane (the ms duration truncates), handled above.
+                        if (StemLanesDrained(stems)) PromoteRealtime(3);
                     } else {
                         position_ms_.store(duration, std::memory_order_release);
                         playing_.store(false, std::memory_order_release);
@@ -902,15 +935,33 @@ public:
                 PromoteRealtime(1);
             }
         } else if (has_p && primary_) {
-            const auto pulled = primary_->PullInterleaved(scratch_a_.data(), srcFrames, channels);
-            if (gapless_armed_.load(std::memory_order_acquire) && next_ && primary_->Drained() &&
-                next_->Ready(srcFrames - static_cast<int>(pulled)) && !retirement_pending_.load(std::memory_order_acquire)) {
-                PromoteRealtime(1, static_cast<int>(pulled));
-                if (pulled < static_cast<size_t>(srcFrames)) primary_->PullInterleaved(scratch_a_.data() + pulled * channels, srcFrames - static_cast<int>(pulled), channels);
-                position_ms_.store(primary_->PositionMs(), std::memory_order_release);
+            const bool gaplessStemsArmed = stem_gapless_armed_.load(std::memory_order_acquire) && incoming > 0;
+            const bool gaplessNextArmed = gapless_armed_.load(std::memory_order_acquire) && has_n && next_;
+            int tail = 0;
+            if ((gaplessStemsArmed || gaplessNextArmed) && LaneJoinInBuffer(primary_.get(), srcFrames, &tail)) {
+                // R8.3-02: the primary reached EOS with [tail] frames left, so the
+                // join falls inside this buffer. R8.3-05: when the incoming lane(s)
+                // cannot supply the rest yet, nothing is pulled and the clock holds.
+                const int rest = srcFrames - tail;
+                const bool incomingReady = gaplessStemsArmed ? LanesReady(incoming_stem_lanes_, incoming, rest)
+                                                             : next_->Ready(rest);
+                if (!incomingReady || retirement_pending_.load(std::memory_order_acquire)) {
+                    HoldAtJoin(out, samples);
+                    return oboe::DataCallbackResult::Continue;
+                }
+                if (tail > 0) primary_->PullInterleaved(scratch_a_.data(), tail, channels);
+                PromoteRealtime(gaplessStemsArmed ? 3 : 1, tail);
+                float* restOut = scratch_a_.data() + static_cast<size_t>(tail) * static_cast<size_t>(channels);
+                if (rest > 0) {
+                    if (gaplessStemsArmed) MixStemLanes(restOut, rest, channels);
+                    else if (primary_) primary_->PullInterleaved(restOut, rest, channels);
+                }
+                if (gaplessStemsArmed) position_ms_.store(StemPositionMsUnlocked(), std::memory_order_release);
+                else if (primary_) position_ms_.store(primary_->PositionMs(), std::memory_order_release);
                 DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
                 return oboe::DataCallbackResult::Continue;
             }
+            primary_->PullInterleaved(scratch_a_.data(), srcFrames, channels);
             const bool wrapped = ApplyLoopWrap(scratch_a_.data(), srcFrames, channels, buf_start_ms);
             DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
             if (wrapped) {
@@ -963,6 +1014,49 @@ public:
     int IncomingStemCount() const { return IncomingStemCountUnlocked(); }
 
 private:
+    /**
+     * R8.3-05 at a gapless join: the incoming lane(s) cannot cover the rest of this
+     * buffer. Output silence without pulling any lane or advancing the transport
+     * clock, so the outgoing tail and the incoming head stay sample-continuous once
+     * the rings refill (the silence is inserted, never substituted for audio).
+     */
+    void HoldAtJoin(float* out, size_t samples) {
+        buffering_.store(true, std::memory_order_release);
+        callbackUnderruns.fetch_add(1, std::memory_order_relaxed);
+        callbackJoinUnderruns.fetch_add(1, std::memory_order_relaxed);
+        std::memset(out, 0, samples * sizeof(float));
+    }
+    /**
+     * True when [lane] has decoded its last sample (EOS, no seek pending) and at
+     * most [frames] remain buffered: its end falls inside a buffer of [frames].
+     * EOS is stored after the final ring push, so the buffered count is final.
+     */
+    static bool LaneJoinInBuffer(const DecodeLane* lane, int frames, int* tail) {
+        if (!lane || !lane->Eos() || lane->SeekPending()) return false;
+        const size_t buffered = lane->BufferedFrames();
+        if (buffered > static_cast<size_t>(frames)) return false;
+        *tail = static_cast<int>(buffered);
+        return true;
+    }
+    /** Same for a stem graph: every lane at EOS; [tail] is the longest remainder. */
+    bool StemJoinInBuffer(int count, int frames, int* tail) const {
+        int longest = 0;
+        bool any = false;
+        for (int i = 0; i < count; ++i) {
+            if (!stem_lanes_[i]) continue;
+            int t = 0;
+            if (!LaneJoinInBuffer(stem_lanes_[i].get(), frames, &t)) return false;
+            longest = std::max(longest, t);
+            any = true;
+        }
+        if (!any) return false;
+        *tail = longest;
+        return true;
+    }
+    bool StemLanesDrained(int count) const {
+        for (int i = 0; i < count; ++i) if (stem_lanes_[i] && !stem_lanes_[i]->Drained()) return false;
+        return true;
+    }
     static bool LanesReady(std::unique_ptr<DecodeLane>* lanes, int count, int frames) {
         for (int i = 0; i < count; ++i) if (lanes[i] && !lanes[i]->Ready(frames)) return false;
         return true;
@@ -1346,10 +1440,13 @@ private:
         if (IncomingStemCountUnlocked() <= 0) return;
         if (crossfade_ms <= 0) {
             stem_gapless_armed_.store(true, std::memory_order_release);
-            const int64_t duration = duration_ms_.load(std::memory_order_relaxed);
+            // Only a graph that has already played out joins here; otherwise the
+            // callback joins at the last decoded sample (frame-exact, BN-082).
+            const int stemsNow = StemCountUnlocked();
             const bool atEnd = ended_.load(std::memory_order_relaxed) ||
-                               (StemCountUnlocked() == 0 && !primary_) ||
-                               (duration > 0 && position_ms_.load(std::memory_order_relaxed) >= duration - 20);
+                               (stemsNow == 0 && !primary_) ||
+                               (stemsNow > 0 && StemLanesDrained(stemsNow)) ||
+                               (stemsNow == 0 && primary_ && primary_->Drained());
             if (atEnd) {
                 PromoteRealtime(3);
                 if (playing_.load(std::memory_order_relaxed)) StartStemsUnlocked();
@@ -1818,6 +1915,8 @@ void Engine::BeginTransition(int64_t crossfade_ms) {
 void Engine::CancelNext() {
     impl().CancelNext();
 }
+
+void Engine::StallNextLaneForTest(bool stalled) { impl().StallNextLaneForTest(stalled); }
 
 bool Engine::PromoteNextNow() { return impl().PromoteNextNow(); }
 void Engine::SetWindowEndMs(int64_t end_ms) { impl().SetWindowEndMs(end_ms); }
