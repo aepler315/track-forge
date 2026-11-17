@@ -166,8 +166,10 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureDsp(
     jfloat tempoRatio,
     jfloat pitchSemitones,
     jfloat pitchCents,
-    jboolean formantPreserve) {
+    jboolean formantPreserve,
+    jint eqSwapGen) {
     trackforge::DspParams p{};
+    p.eqSwapGen = static_cast<uint32_t>(eqSwapGen);  // R12-15 structural swap counter
     p.trimDb = trimDb;
     p.rgGainDb = rgGainDb;
     p.rgPeak = rgPeak;

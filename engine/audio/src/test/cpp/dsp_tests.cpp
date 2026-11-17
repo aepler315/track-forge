@@ -612,10 +612,112 @@ void TestSpareFrontSwappedInOffThreadClear() {
     CHECK(!bus.HasDirtyFront());
 }
 
+/** Steady low shelf +6 dB (DC gain ≈ 2) for the swap tests. */
+DspParams ShelfOn(uint32_t gen) {
+    DspParams p = Plain();
+    p.eqEnabled = true;
+    p.eqBandCount = 1;
+    p.eqBands[0].type = EqBandType::LowShelf;
+    p.eqBands[0].freqHz = 500.f;
+    p.eqBands[0].gainDb = 6.f;
+    p.eqBands[0].q = 0.707f;
+    p.eqBands[0].enabled = true;
+    p.eqSwapGen = gen;
+    return p;
+}
+
+std::vector<float> RunBlocks(DspBus& bus, float level, int blocks) {
+    std::vector<float> in(static_cast<size_t>(kBlock) * 2, level), out;
+    std::vector<float> buf(in.size());
+    for (int i = 0; i < blocks; ++i) {
+        const int src = bus.SourceFramesFor(kBlock);
+        bus.Process(in.data(), src, buf.data(), kBlock, 2);
+        out.insert(out.end(), buf.begin(), buf.end());
+    }
+    return out;
+}
+
+// R12-15: a structural swap (eqSwapGen bumped) crossfades the old chain (its own
+// state) into the new one over 20 ms, equal-power, allocation-free; then the new
+// chain alone, back to the bit-exact bypass when it is flat.
+void TestEqSwapCrossfadesChains() {
+    DspBus bus;
+    Configure(bus, ShelfOn(1));
+    const float x = 0.25f;
+    const auto settle = RunBlocks(bus, x, 400);  // ~2 s: the shelf is at steady state on DC
+    const float c = settle[settle.size() - 2];
+    CHECK_NEAR(c, x * std::pow(10.f, 6.f / 20.f), 2e-3);
+
+    DspParams flat = Plain();
+    flat.eqSwapGen = 2;  // A/B onto a flat slot
+    bus.Configure(flat);
+    std::vector<float> pre(static_cast<size_t>(kBlock) * 2, x), post(pre.size());
+    std::vector<float> out(static_cast<size_t>(kBlock) * 8);  // 4 blocks > the 960-frame fade
+    allocations = 0;
+    AsCallback([&] {
+        for (int i = 0; i < 4; ++i) {
+            const int src = bus.SourceFramesFor(kBlock);
+            bus.Process(pre.data(), src, out.data() + static_cast<size_t>(i) * kBlock * 2, kBlock, 2);
+        }
+    });
+    CHECK(allocations == 0);
+    const int fade = kRate / 50;  // 20 ms
+    int bad = 0;
+    for (int k = 0; k < fade; ++k) {
+        const float a = static_cast<float>(k) / static_cast<float>(fade) * 1.5707963f;
+        const float want = c * std::cos(a) + x * std::sin(a);
+        if (std::fabs(out[static_cast<size_t>(k) * 2] - want) > 2e-5f) ++bad;
+    }
+    std::printf("eq swap: %d of %d frames off the equal-power old/new curve\n", bad, fade);
+    CHECK(bad == 0);
+    bool exact = true;
+    for (int k = fade; k < kBlock * 4; ++k) exact = exact && out[static_cast<size_t>(k) * 2] == x;
+    CHECK(exact);  // the new (flat) chain alone after the fade
+    AsCallback([&] {
+        const int src = bus.SourceFramesFor(kBlock);
+        bus.Process(pre.data(), src, post.data(), kBlock, 2);
+    });
+    CHECK(allocations == 0);
+    CHECK(bus.IsUnity());
+
+    // Without a gen bump the same change is a coefficient ramp (no crossfade):
+    // the first sample after the change is still the old steady value.
+    Configure(bus, ShelfOn(2));  // same gen: shelf ramps in from flat
+    const auto ramp = RunBlocks(bus, x, 2);
+    CHECK(ramp[0] < x + 0.01f);
+
+    // A swap that arrives mid-fade is held and starts when the first fade ends.
+    RunBlocks(bus, x, 400);
+    DspParams flat3 = Plain();
+    flat3.eqSwapGen = 3;
+    bus.Configure(flat3);
+    const auto first = RunBlocks(bus, x, 2);            // 512 frames into a 960-frame fade
+    bus.Configure(ShelfOn(4));                          // second swap, mid-fade
+    const auto rest = RunBlocks(bus, x, 2);             // frames 512..1023
+    int heldBad = 0;
+    for (int k = 0; k < fade; ++k) {
+        const float a = static_cast<float>(k) / static_cast<float>(fade) * 1.5707963f;
+        const float want = c * std::cos(a) + x * std::sin(a);
+        const float got = k < 512 ? first[static_cast<size_t>(k) * 2] : rest[static_cast<size_t>(k - 512) * 2];
+        if (std::fabs(got - want) > 2e-5f) ++heldBad;
+    }
+    CHECK(heldBad == 0);  // the first fade ran to completion undisturbed
+    const auto later = RunBlocks(bus, x, 400);
+    CHECK_NEAR(later[later.size() - 2], c, 2e-3);  // the held swap landed (shelf back)
+    CHECK(!bus.IsUnity());
+
+    // A swap whose new chain is identical to the old one does not fade.
+    const auto before = RunBlocks(bus, x, 1);
+    bus.Configure(ShelfOn(5));
+    const auto same = RunBlocks(bus, x, 1);
+    CHECK_NEAR(same[0], before[before.size() - 2], 1e-6);
+}
+
 }  // namespace
 
 int main() {
     TestSpareFrontSwappedInOffThreadClear();
+    TestEqSwapCrossfadesChains();
     TestDiscontinuityKeepsEqStopClearsIt();
     TestDualFrontEndsKeepPerSongGain();
     TestGaplessStepAtSplitFrame();

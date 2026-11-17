@@ -28,6 +28,14 @@ struct DspParams {
     static constexpr int kMaxEqBands = 16;
     EqBandParams eqBands[kMaxEqBands]{};
     int eqBandCount = 0;
+    /**
+     * R12-15 structural EQ change counter. The host bumps it for A/B, preset swap,
+     * profile swap, EQ on/off, band add/remove or band type change; a snapshot whose
+     * value differs from the last one crossfades from the old EQ chain to the new
+     * one over 20 ms instead of ramping coefficients. Monotonic, so a swap survives
+     * mailbox coalescing.
+     */
+    uint32_t eqSwapGen = 0;
 
     // Plate reverb (§8.1 / §12) — post-EQ, pre-spatial.
     ReverbParams reverb{};
@@ -278,6 +286,9 @@ private:
     bool RampsSettled() const;
     int RampSamples() const;
     void RetargetEq(bool snap);
+    float EqPreTarget() const;
+    void StartEqSwap();
+    void RetireOldEq();
     void RebuildLimiterDelay();
     void ClearLimiter();
     void ProcessPostStretch(float* io, int frames, int channels);
@@ -308,9 +319,15 @@ private:
     bool nextConfigured_ = false;
     bool nextLive_ = false;  // front B rendered since the last promotion
 
-    // EQ: one ramped stereo section per band slot (slot i = host band i).
-    RampedStereoBiquad eq_[DspParams::kMaxEqBands];
-    LinearRamp eqPre_;
+    // EQ: one ramped stereo section per band slot (slot i = host band i), in two
+    // preallocated chains. [eqCur_] is the live chain; during an R12-15 swap the
+    // other one still runs the old state and the two are crossfaded.
+    RampedStereoBiquad eq_[2][DspParams::kMaxEqBands];
+    LinearRamp eqPre_[2];
+    int eqCur_ = 0;
+    int eqFadePos_ = 0;
+    int eqFadeLen_ = 0;          // > 0 while a swap crossfade runs
+    bool eqSwapPending_ = false; // a swap that arrived mid-fade; starts when it ends
 
     PlateReverb reverb_;
 

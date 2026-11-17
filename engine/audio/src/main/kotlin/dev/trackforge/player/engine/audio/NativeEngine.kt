@@ -172,6 +172,7 @@ object NativeEngine {
             pitchSemitones = config.pitchSemitones,
             pitchCents = config.pitchCents,
             formantPreserve = config.formantPreserve,
+            eqSwapGen = config.eqSwapGen,
         )
     }
 
@@ -343,6 +344,7 @@ object NativeEngine {
         pitchSemitones: Float,
         pitchCents: Float,
         formantPreserve: Boolean,
+        eqSwapGen: Int,
     )
     private external fun nativeConfigureNextDsp(
         trimDb: Float,
@@ -546,6 +548,12 @@ data class DspConfig(
     val pitchSemitones: Float = 0f,
     val pitchCents: Float = 0f,
     val formantPreserve: Boolean = true,
+    /**
+     * R12-15: bump for an A/B, preset or profile swap, EQ on/off, band add/remove or
+     * band type change. A changed value crossfades the old and new EQ chains over
+     * 20 ms; an unchanged one ramps coefficients (drags, numeric edits).
+     */
+    val eqSwapGen: Int = 0,
 )
 
 data class EqBand(
