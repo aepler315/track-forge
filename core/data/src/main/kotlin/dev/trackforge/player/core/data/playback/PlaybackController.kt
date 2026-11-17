@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import javax.inject.Inject
@@ -92,6 +93,12 @@ class PlaybackController @Inject constructor(
     private val healthReporter: PlaybackHealthReporter = PlaybackHealthReporter.None,
 ) {
     private val playWhenReady = MutableStateFlow(false)
+    /**
+     * Bumped by every [seekTo], after the engine has taken the new position, so the session
+     * emission that carries a new count also carries the position the seek landed on
+     * ([PlaybackSession.seekCount], BN-300).
+     */
+    private val seekCount = MutableStateFlow(0L)
     /** §9: skip the first persisted-queue prepare when resume-on-launch is off. */
     private var holdPrepare = false
     /** §9 R9-12: with resume-on-launch off, the first start ignores the restored position. */
@@ -228,10 +235,10 @@ class PlaybackController @Inject constructor(
     val session: StateFlow<PlaybackSession> = combine(
         queueRepository.observeQueueWithSongs(),
         queueRepository.observePlaybackState(),
-        audioEngine.state,
+        combine(audioEngine.state, seekCount) { engine, seeks -> engine to seeks },
         playWhenReady,
         heldUnavailable,
-    ) { entries, playbackState, engine, whenReady, held ->
+    ) { entries, playbackState, (engine, seeks), whenReady, held ->
         val current = entries.firstOrNull { it.queueItem.id == playbackState.currentQueueItemId }
         val displayPos = if (engine.preparedUri != null) {
             activeWindow.toDisplay(engine.positionMs)
@@ -261,6 +268,7 @@ class PlaybackController @Inject constructor(
             durationMs = displayDur,
             playWhenReady = whenReady,
             currentUnavailable = held?.takeIf { it.queueItemId == current?.queueItem?.id }?.reason,
+            seekCount = seeks,
         )
     }.stateIn(scope, SharingStarted.Eagerly, PlaybackSession())
 
@@ -745,6 +753,8 @@ class PlaybackController @Inject constructor(
         dropPrefetch()
         val absolute = activeWindow.toAbsolute(positionMs)
         audioEngine.seekTo(absolute)
+        // After the engine seek: the engine state already holds the new position (BN-300).
+        seekCount.update { it + 1 }
         scope.launch { persistPositionNow() }
     }
 
@@ -2781,6 +2791,12 @@ data class PlaybackSession(
      * and kept in place (BN-124); null otherwise. UIs render the row as unavailable.
      */
     val currentUnavailable: SongAvailability.Reason? = null,
+    /**
+     * How many seeks [PlaybackController.seekTo] has applied (BN-300). Session adapters compare it
+     * with the last value they published to tell a seek from playback progress: a drag moves the
+     * position in steps far smaller than Media3's own 1 s discontinuity threshold.
+     */
+    val seekCount: Long = 0L,
 ) {
     val currentSong: Song? get() = currentEntry?.song
 }
