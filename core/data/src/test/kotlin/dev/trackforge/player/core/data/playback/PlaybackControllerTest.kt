@@ -1808,6 +1808,43 @@ class PlaybackControllerTest {
         }
     }
 
+    /** Records the window ends the controller hands the engine (BN-107). */
+    private class WindowEndRecorder(private val sim: SimulatedAudioEngine) : AudioEngine by sim {
+        val windowEnds = mutableListOf<Long>()
+        val nextWindowEnds = mutableListOf<Long>()
+        override fun setWindowEnd(endMs: Long) { windowEnds += endMs }
+        override fun setNextWindowEnd(endMs: Long) { nextWindowEnds += endMs }
+    }
+
+    @Test
+    fun `cue children hand their window end to the engine for the current and the prefetched lane`() = runTest {
+        // D1 emulator run: without the end, the gapless join waited for the image file's EOF,
+        // so cue track 2 played on through track 3's audio and track 3 then repeated.
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = WindowEndRecorder(SimulatedAudioEngine(scope))
+        val cue2 = sampleSong(2, 10_000, uri = "content://image.flac#cue=2").copy(cueStartMs = 10_000, cueEndMs = 20_000)
+        val cue3 = sampleSong(3, 10_000, uri = "content://image.flac#cue=3").copy(cueStartMs = 20_000, cueEndMs = 30_000)
+        val plain = sampleSong(4, 10_000, uri = "content://plain.flac")
+        queue.seedSongs(cue2, cue3, plain)
+        val controller = controller(queue, engine, scope)
+
+        controller.playSong(2, contextType = null)
+        scope.runCurrent()
+        assertThat(engine.windowEnds.last()).isEqualTo(20_000L)
+
+        queue.addToQueue(3)
+        scope.advanceTimeBy(400)
+        scope.runCurrent()
+        assertThat(engine.nextWindowEnds).isNotEmpty()
+        assertThat(engine.nextWindowEnds.last()).isEqualTo(30_000L)
+
+        // A full-file track plays to EOF: its window end is cleared, never the tag duration.
+        controller.playSong(4, contextType = null)
+        scope.runCurrent()
+        assertThat(engine.windowEnds.last()).isEqualTo(0L)
+    }
+
     /** Engine whose next-lane open always fails silently (like NativeAudioEngine's caught errors). */
     private class NoNextLaneEngine(private val sim: SimulatedAudioEngine) : AudioEngine by sim {
         var prepareNextCalls = 0
