@@ -133,6 +133,7 @@ MANUAL = {
     "R8.6-02": ("partial", "Performance mode and buffer size reach the engine (OutputRouteControllerTest, BN-263); burst sizes resolved at open (ctest output). Auto switching at pause/seek is engine code not exercised by a host test; API 26 no-effect not checked"),
     "R8.6-08": ("partial", "Resampler quality reaches the engine from the setting (OutputRouteControllerTest, BN-263); recipes fixed to LQ/HQ/VHQ (ctest lane SoxrRecipe, static_assert against soxr.h, BN-267). Equal-rate bypass not re-checked here"),
     "R9.1-08": ("partial", "Five nexts advance five items under the test dispatcher (TransportEventsTest); no single FIFO actor, so production interleaving is not proven"),
+    "R9.2-05": ("partial", "Media3 MediaButtonReceiver declared, the one MEDIA_BUTTON receiver in the package (PlaybackResumptionTest manifest case); without it Media3 refuses SystemUI's recent root, the cause of its onConnectFailed. onPlaybackResumption answers the persisted remote-visible queue and saved position (PlaybackResumption, BN-301/BN-302), and Media3 handing it back keeps the restored queue (PlaybackResumptionTest end-to-end PLAY through Media3 1.5.1). JVM/Robolectric only: the SystemUI card and a Bluetooth PLAY after process death are not verified on a device"),
     "R0.1-04": ("partial", "M1 rows only; other milestones listed by count"),
 }
 

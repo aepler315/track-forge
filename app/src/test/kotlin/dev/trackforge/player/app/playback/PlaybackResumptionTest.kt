@@ -95,7 +95,7 @@ class PlaybackResumptionTest {
         assertThat(current.albumTitle.toString()).isEqualTo("Album")
         assertThat(current.artworkUri.toString()).isEqualTo("content://art/12")
         assertThat(current.isPlayable).isTrue()
-        // A cue child's duration is its cue region (R9-13), as the live session publishes it.
+        // A cue child's duration is its cue region, as the live session publishes it.
         assertThat(answer.mediaItems[3].mediaMetadata.durationMs).isEqualTo(90_000L)
         assertThat(PlaybackResumption.isResumption(answer.mediaItems)).isTrue()
     }
@@ -126,7 +126,7 @@ class PlaybackResumptionTest {
     }
 
     @Test fun resumeOnLaunchOffReportsTheStartTheControllerWillMake() {
-        // R9-12: with Resume on launch off the first start ignores the saved position.
+        // §9 Resume on launch off: the first start ignores the saved position (BN-302).
         assertThat(build(resumeOnLaunch = false)!!.startPositionMs).isEqualTo(0L)
     }
 
