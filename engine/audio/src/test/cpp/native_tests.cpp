@@ -216,6 +216,33 @@ int main() {
      CHECK(oboe::opens>before); CHECK(!e.TakeRouteLost()); CHECK(e.IsPlaying()); }
    e.Release(); ::close(fd); e.ConfigureOutput(OutputConfig{});
  }
+ // R8.1-01: a crossfade promotion and a cancel mid-crossfade never reset a front end
+ // on the callback; the released front is cleared by the maintenance thread and a
+ // pre-cleared spare is swapped in. Allocation-free throughout (counter above).
+ { DspParams p; p.stretch.tempoRatio=0.8f; p.limiterOn=false; p.ditherOn=false; DspConfigure(p);
+   const int a=fixture("spareA.wav",true), b=fixture("spareB.wav",true), c=fixture("spareC.wav",true);
+   CHECK(e.PrepareFd(a,"spareA",1000,0)); e.Play(); std::this_thread::sleep_for(std::chrono::milliseconds(30));
+   for(int i=0;i<4;++i) render();  // the prepare's §8.10 discontinuity lands before the window
+   const int64_t resetsBefore=callbackFrontResets.load(), allocBefore=callbackAllocations.load();
+   CHECK(e.PrepareNextFd(b,"spareB",1000,0)); std::this_thread::sleep_for(std::chrono::milliseconds(30));
+   e.BeginTransition(20);
+   for(int i=0;i<8;++i) render();
+   CHECK(e.TransitionComplete()); e.ClearTransitionComplete();
+   CHECK(callbackFrontResets.load()==resetsBefore);
+   for(int i=0;i<200 && DspBus::Instance().HasDirtyFront();++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+   CHECK(!DspBus::Instance().HasDirtyFront());  // cleared off the callback
+   CHECK(e.PrepareNextFd(c,"spareC",1000,0)); std::this_thread::sleep_for(std::chrono::milliseconds(30));
+   e.BeginTransition(500);
+   for(int i=0;i<4;++i) render();
+   e.CancelNext(); render(); render();
+   CHECK(callbackFrontResets.load()==resetsBefore);
+   for(int i=0;i<200 && DspBus::Instance().HasDirtyFront();++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+   CHECK(!DspBus::Instance().HasDirtyFront());
+   CHECK(DspBus::Instance().SpareFrontMisses()==0);
+   CHECK(callbackAllocations.load()==allocBefore);
+   CHECK(e.PreparedUri()=="spareB"); CHECK(e.IsPlaying());
+   e.Release(); DspConfigure(DspParams{}); ::close(a); ::close(b); ::close(c);
+ }
  CHECK(callbackBlockingWork==0);CHECK(callbackAllocations==0);CHECK(callbackFrees==0);
  std::printf("callback blocking work=%lld max ns=%lld underrun blocks=%lld\n",(long long)callbackBlockingWork.load(),(long long)callbackMaxNs.load(),(long long)callbackUnderruns.load());
  std::printf("native production checks: failures=%d callback allocations=%d frees=%d\n",failures,callbackAllocations.load(),callbackFrees.load());

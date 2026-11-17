@@ -28,6 +28,14 @@ struct DspParams {
     static constexpr int kMaxEqBands = 16;
     EqBandParams eqBands[kMaxEqBands]{};
     int eqBandCount = 0;
+    /**
+     * R12-15 structural EQ change counter. The host bumps it for A/B, preset swap,
+     * profile swap, EQ on/off, band add/remove or band type change; a snapshot whose
+     * value differs from the last one crossfades from the old EQ chain to the new
+     * one over 20 ms instead of ramping coefficients. Monotonic, so a swap survives
+     * mailbox coalescing.
+     */
+    uint32_t eqSwapGen = 0;
 
     // Plate reverb (§8.1 / §12) — post-EQ, pre-spatial.
     ReverbParams reverb{};
@@ -85,8 +93,13 @@ public:
      */
     void ScheduleStep(const DspParams& p, int frame);
     void SetIso(int iso, int rampSamples);
-    /** Clear stretch history (discontinuity / released after a crossfade). */
+    /** Clear stretch history (§8.10 discontinuity / Stop, on the callback). */
     void Reset();
+    /**
+     * Off the callback only (R8.1-01): return a released front to a clean spare:
+     * stretch history cleared, gains and isolation at unity, no pending step.
+     */
+    void Clear();
     int SourceFramesFor(int outFrames) { return stretch_.SourceFramesFor(outFrames); }
     void Process(const float* in, int inFrames, float* out, int outFrames, int channels);
     bool TargetUnity() const;
@@ -215,7 +228,34 @@ public:
     void PromoteNext(bool crossfade, int splitFrame);
     bool NextConfigured() const { return nextConfigured_; }
     /** Front-end gain target of slot 0 (current) / 1 (next), for tests. */
-    float FrontGain(int slot) const { return fronts_[slot == 0 ? active_ : 1 - active_].GainTarget(); }
+    float FrontGain(int slot) const { return fronts_[slot == 0 ? active_ : next_].GainTarget(); }
+
+    /**
+     * R8.1-01 spare front. The bus owns three front ends: current, next and a
+     * spare. When a crossfade promotes (or a crossfade is cancelled) the callback
+     * only swaps roles: the released front is marked dirty and a pre-cleared one
+     * becomes front B. Dirty fronts are cleared off the callback by
+     * [ServiceSpareFronts]; the dirty flag is the lock-free handoff (callback sets
+     * it with release, the clearing thread clears it with release after the work).
+     */
+    bool HasDirtyFront() const;
+    /**
+     * Non-realtime thread: clear every dirty front. Callers serialize with each
+     * other and with SetSampleRate (the engine holds its control mutex). Returns
+     * how many fronts were cleared.
+     */
+    int ServiceSpareFronts();
+    /**
+     * Control thread, callback excluded (engine gate held), before a crossfade
+     * starts: clear every dirty front here if the maintenance thread has not yet
+     * (back-to-back transitions). The spare is included: a cancel still waiting in
+     * the mailbox rotates it into front B at the next buffer.
+     */
+    void PrepareNextFront();
+    /** Callback needed front B while it was still dirty (rendered silent). Diagnostic. */
+    int64_t SpareFrontMisses() const { return spareMisses_.load(std::memory_order_relaxed); }
+    /** Tests: the current song's front is never one the clearing thread owns. */
+    bool ActiveFrontClean() const { return FrontClean(active_); }
 
     /** Limiter lookahead in frames at the current rate (latency model, §8.3a). */
     int LimiterDelayFrames() const { return limDelayFrames_; }
@@ -249,6 +289,9 @@ private:
     bool RampsSettled() const;
     int RampSamples() const;
     void RetargetEq(bool snap);
+    float EqPreTarget() const;
+    void StartEqSwap();
+    void RetireOldEq();
     void RebuildLimiterDelay();
     void ClearLimiter();
     void ProcessPostStretch(float* io, int frames, int channels);
@@ -261,16 +304,33 @@ private:
     bool targetUnity_ = true;
     int appliedBits_ = 0;  // delivered integer bits the unity decision last saw
 
-    // Front ends A/B; [active_] is the current song.
-    SongFrontEnd fronts_[2];
+    // Front ends: [active_] is the current song, [next_] front B, [spare_] the
+    // third (dirty until the clearing thread returns it). Roles are callback-owned;
+    // a dirty front is owned by the clearing thread until frontDirty_ drops.
+    static constexpr int kFronts = 3;
+    SongFrontEnd fronts_[kFronts];
+    std::atomic<bool> frontDirty_[kFronts]{};
     int active_ = 0;
+    int next_ = 1;
+    int spare_ = 2;
+    bool nextApplyPending_ = false;  // ConfigureNext arrived while front B was dirty
+    std::atomic<int64_t> spareMisses_{0};
+    bool FrontClean(int i) const { return !frontDirty_[i].load(std::memory_order_acquire); }
+    void ReleaseFront(int i) { frontDirty_[i].store(true, std::memory_order_release); }
+    void AdoptPendingNext();
     DspParams nextParams_{};
     bool nextConfigured_ = false;
     bool nextLive_ = false;  // front B rendered since the last promotion
 
-    // EQ: one ramped stereo section per band slot (slot i = host band i).
-    RampedStereoBiquad eq_[DspParams::kMaxEqBands];
-    LinearRamp eqPre_;
+    // EQ: one ramped stereo section per band slot (slot i = host band i), in two
+    // preallocated chains. [eqCur_] is the live chain; during an R12-15 swap the
+    // other one still runs the old state and the two are crossfaded.
+    RampedStereoBiquad eq_[2][DspParams::kMaxEqBands];
+    LinearRamp eqPre_[2];
+    int eqCur_ = 0;
+    int eqFadePos_ = 0;
+    int eqFadeLen_ = 0;          // > 0 while a swap crossfade runs
+    bool eqSwapPending_ = false; // a swap that arrived mid-fade; starts when it ends
 
     PlateReverb reverb_;
 

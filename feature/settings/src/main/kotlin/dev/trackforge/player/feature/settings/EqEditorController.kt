@@ -2,6 +2,8 @@ package dev.trackforge.player.feature.settings
 
 import dev.trackforge.player.core.data.eq.EqEditSession
 import dev.trackforge.player.core.data.eq.EqEditTarget
+import dev.trackforge.player.core.data.eq.EqSwapGeneration
+import dev.trackforge.player.core.model.EqPreset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -33,6 +35,12 @@ class EqEditorController(
      * shown in the editor but never written.
      */
     private val flushScope: CoroutineScope = scope,
+    /**
+     * §12 R12-15 (BN-165): bumped before a write that swaps what is heard (an A/B toggle, a
+     * Revert) so the engine crossfades the EQ chains instead of ramping coefficients. Band
+     * add/remove and type changes are detected by the DSP builder from the EQ's shape.
+     */
+    private val swaps: EqSwapGeneration? = null,
 ) {
     private val _model = MutableStateFlow(EqEditorModel(session.snapshot))
     val model: StateFlow<EqEditorModel> = _model.asStateFlow()
@@ -44,18 +52,20 @@ class EqEditorController(
 
     /** Last heard-slot value handed to the session (or the entry state); guarded by [lock]. */
     private var lastSent = session.snapshot
+
+    /** Slot [lastSent] was heard from; guarded by [lock]. */
+    private var lastSlot = _model.value.active
+
     private val previewJob: Job = scope.launch {
-        _model.map { it.current }
+        _model.map { it.active to it.current }
             .distinctUntilChanged()
             .drop(1) // opening the editor writes nothing
             .conflate()
-            .collect { preset ->
+            .collect { (slot, preset) ->
                 lock.withLock {
                     // A value taken before a Revert must not land after it (it would re-fork).
-                    if (preset == _model.value.current) {
-                        session.push(preset)
-                        lastSent = preset
-                    }
+                    val now = _model.value
+                    if (slot == now.active && preset == now.current) send(slot, preset)
                 }
                 _target.value = session.target
                 delay(throttleMs)
@@ -77,8 +87,11 @@ class EqEditorController(
             lock.withLock {
                 val reverted = _model.value.revert()
                 _model.value = reverted
+                // Revert jumps back to the entry state: a swap when it is audible.
+                if (!EqEditorModel.sameSound(reverted.current, lastSent)) swaps?.bump()
                 session.revert(to = reverted.baseline)
                 lastSent = reverted.current
+                lastSlot = reverted.active
                 _target.value = session.target
             }
         }
@@ -93,14 +106,27 @@ class EqEditorController(
         return flushScope.launch {
             withContext(NonCancellable) {
                 lock.withLock {
-                    val current = _model.value.current
-                    if (current != lastSent) {
-                        session.push(current)
-                        lastSent = current
-                    }
+                    val now = _model.value
+                    if (now.current != lastSent) send(now.active, now.current)
                 }
             }
         }
+    }
+
+    /**
+     * Writes [preset] heard from [slot]. Hearing the other slot with a different sound is an A/B
+     * swap: the generation is bumped before the write, so the re-apply it triggers carries both.
+     * A toggle between identical slots writes nothing and bumps nothing. Caller holds [lock].
+     */
+    private suspend fun send(slot: EqEditorModel.Slot, preset: EqPreset) {
+        if (preset == lastSent) {
+            lastSlot = slot
+            return
+        }
+        if (slot != lastSlot && !EqEditorModel.sameSound(preset, lastSent)) swaps?.bump()
+        session.push(preset)
+        lastSent = preset
+        lastSlot = slot
     }
 
     companion object {

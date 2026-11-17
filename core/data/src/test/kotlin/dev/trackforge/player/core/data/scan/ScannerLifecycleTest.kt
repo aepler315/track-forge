@@ -233,30 +233,96 @@ class ScannerLifecycleTest {
     }
 
     @Test
-    fun `launch reconcile writes PERMISSION_LOST and UNMOUNTED and never resets a non-OK root to OK`() = runBlocking<Unit> {
+    fun `launch reconcile writes PERMISSION_LOST and UNMOUNTED and restores OK only for a readable tree`() = runBlocking<Unit> {
         val revoked = mainRoot("a", 0)
         val unplugged = mainRoot("b", 1)
         val lostEarlier = mainRoot("c", 2)
         val healthy = mainRoot("d", 3)
+        val replugged = mainRoot("e", 4)
+        val stillUnplugged = mainRoot("f", 5)
         db.rootDao().setAvailability(lostEarlier, RootAvailability.PERMISSION_LOST)
+        db.rootDao().setAvailability(replugged, RootAvailability.UNMOUNTED)
+        db.rootDao().setAvailability(stillUnplugged, RootAvailability.UNMOUNTED)
         val access = FakeRootAccess(
-            mapOf(revoked to RootAvailability.PERMISSION_LOST, unplugged to RootAvailability.UNMOUNTED),
+            mapOf(
+                revoked to RootAvailability.PERMISSION_LOST,
+                unplugged to RootAvailability.UNMOUNTED,
+                stillUnplugged to RootAvailability.UNMOUNTED,
+            ),
+            // The tree of "f" answers, but its volume is not mounted: the check still fails.
+            readable = setOf(replugged, stillUnplugged),
         )
+        val scheduler = io.mockk.mockk<ScanScheduler>(relaxed = true)
         val triggers = LibraryScanTriggers(
             settings = fakeSettingsRepository(),
             rootDao = db.rootDao(),
             rootAccess = access,
-            scheduler = io.mockk.mockk(relaxed = true),
+            scheduler = scheduler,
             scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
+            recovery = DefaultRootRecovery(db.rootDao(), access, scheduler),
         )
 
         triggers.reconcileAvailability()
 
         assertThat(db.rootDao().getById(revoked)!!.availability).isEqualTo(RootAvailability.PERMISSION_LOST)
         assertThat(db.rootDao().getById(unplugged)!!.availability).isEqualTo(RootAvailability.UNMOUNTED)
-        // The check now says OK, but only a successful enumeration may clear Access lost.
+        // The check says OK but the tree-root query fails: no false OK.
         assertThat(db.rootDao().getById(lostEarlier)!!.availability).isEqualTo(RootAvailability.PERMISSION_LOST)
         assertThat(db.rootDao().getById(healthy)!!.availability).isEqualTo(RootAvailability.OK)
+        // Check passes and the tree is readable: back to OK, and one QUICK scan reconciles it.
+        assertThat(db.rootDao().getById(replugged)!!.availability).isEqualTo(RootAvailability.OK)
+        assertThat(db.rootDao().getById(stillUnplugged)!!.availability).isEqualTo(RootAvailability.UNMOUNTED)
+        // Probes run only for recorded non-OK roots whose check passes (no IPC for healthy roots).
+        assertThat(access.probed).containsExactly(lostEarlier, replugged)
+        io.mockk.verify(exactly = 1) { scheduler.scan(ScanMode.QUICK, ScanTrigger.BACKGROUND) }
+    }
+
+    @Test
+    fun `recovery limited to some roots leaves the others alone and schedules nothing when none recover`() = runBlocking<Unit> {
+        val a = mainRoot("a", 0)
+        val b = mainRoot("b", 1)
+        db.rootDao().setAvailability(a, RootAvailability.UNMOUNTED)
+        db.rootDao().setAvailability(b, RootAvailability.UNMOUNTED)
+        val access = FakeRootAccess(readable = setOf(a, b))
+        val scheduler = io.mockk.mockk<ScanScheduler>(relaxed = true)
+        val recovery = DefaultRootRecovery(db.rootDao(), access, scheduler)
+
+        assertThat(recovery.recover(setOf(b))).containsExactly(b)
+        assertThat(db.rootDao().getById(a)!!.availability).isEqualTo(RootAvailability.UNMOUNTED)
+        assertThat(db.rootDao().getById(b)!!.availability).isEqualTo(RootAvailability.OK)
+
+        access.readable = emptySet()
+        assertThat(recovery.recover()).isEmpty()
+        io.mockk.verify(exactly = 1) { scheduler.scan(ScanMode.QUICK, ScanTrigger.BACKGROUND) }
+    }
+
+    @Test
+    fun `a volume mount runs recovery`() = runBlocking<Unit> {
+        val a = mainRoot("a", 0)
+        db.rootDao().setAvailability(a, RootAvailability.UNMOUNTED)
+        val access = FakeRootAccess(readable = setOf(a))
+        var onMounted: (() -> Unit)? = null
+        val triggers = LibraryScanTriggers(
+            settings = fakeSettingsRepository(),
+            rootDao = db.rootDao(),
+            rootAccess = access,
+            scheduler = io.mockk.mockk(relaxed = true),
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
+            recovery = DefaultRootRecovery(db.rootDao(), access, io.mockk.mockk(relaxed = true)),
+            volumeMounts = VolumeMountSource { onMounted = it },
+        )
+        triggers.onLaunch()
+        // Launch reconcile recovers it (asynchronously); unmount again and replay a mount event.
+        awaitAvailability(a, RootAvailability.OK)
+        db.rootDao().setAvailability(a, RootAvailability.UNMOUNTED)
+        onMounted!!.invoke()
+        awaitAvailability(a, RootAvailability.OK)
+    }
+
+    private suspend fun awaitAvailability(rootId: Long, expected: RootAvailability) {
+        kotlinx.coroutines.withTimeout(5_000) {
+            while (db.rootDao().getById(rootId)!!.availability != expected) kotlinx.coroutines.delay(10)
+        }
     }
 
     @Test

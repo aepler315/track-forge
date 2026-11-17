@@ -214,6 +214,8 @@ public:
 
     /** True when the section is bypassed and settled (skip entirely). */
     bool idle() const { return !active_; }
+    /** Coefficients the section is at or ramping to. */
+    const BiquadCoeffs& target() const { return target_; }
     bool settled() const { return remaining_ == 0 && drain_ == 0; }
 
     void processFrame(float& L, float& R) {

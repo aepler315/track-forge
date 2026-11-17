@@ -2,6 +2,8 @@ package dev.trackforge.player.core.data.output
 
 import dev.trackforge.player.core.common.ReplayGain
 import dev.trackforge.player.core.data.eq.EqPresetStore
+import dev.trackforge.player.core.data.eq.EqSwapGeneration
+import dev.trackforge.player.core.data.eq.ReverbEditSession
 import dev.trackforge.player.core.data.eq.ReverbPresetStore
 import dev.trackforge.player.core.model.OutputProfile
 import dev.trackforge.player.core.model.PracticeState
@@ -9,6 +11,7 @@ import dev.trackforge.player.core.model.ReverbPreset
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.settings.SettingsRepository
 import dev.trackforge.player.engine.audio.DspConfig
+import dev.trackforge.player.engine.audio.EqBandType
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,11 +33,18 @@ class PlaybackDspBuilder @Inject constructor(
     private val settings: SettingsRepository,
     private val eqPresets: EqPresetStore,
     private val reverbPresets: ReverbPresetStore,
+    /** §12 R12-15 EQ swap generation; process-wide in the app (Hilt singleton). */
+    private val eqSwaps: EqSwapGeneration = EqSwapGeneration(),
 ) {
+    /**
+     * [albumContext] is the §8.8 R8.8-01 Smart ReplayGain context of [song] (album playback
+     * context, or adjacent queue rows on the same album key); null = unknown (legacy rule).
+     */
     suspend fun build(
         song: Song?,
         profile: OutputProfile?,
         practice: PracticeState? = null,
+        albumContext: Boolean? = null,
     ): DspConfig {
         val mode = ReplayGain.parseMode(settings.observeValue("audio.replayGainMode").first())
         val rg = if (song != null) {
@@ -49,6 +59,7 @@ class PlaybackDspBuilder @Inject constructor(
                 r128Enabled = settings.observeValue("audio.r128Support").first()
                     .toBooleanStrictOrNull() ?: true,
                 isOpus = song.codec.equals("opus", ignoreCase = true),
+                albumContext = albumContext,
             )
         } else {
             ReplayGain.Result(0f, null, false)
@@ -76,15 +87,32 @@ class PlaybackDspBuilder @Inject constructor(
             else -> null
         }
 
+        val eqEnabled = eqOn && eqSource != null
+        val eqBands = eqSource?.let { EqPresetStore.toEngineBands(it.bands) }.orEmpty()
+        // R12-15: a changed EQ shape (on/off, source preset, band count / types / enabled) is a
+        // chain swap; drags and numeric edits keep the shape and ramp.
+        val eqSwapGen = eqSwaps.forStructure(
+            EqShape(
+                enabled = eqEnabled,
+                source = when {
+                    !eqEnabled -> "off"
+                    boundEq != null -> "preset:" + boundEq.id.lowercase()
+                    else -> "working"
+                },
+                bands = if (eqEnabled) eqBands.map { it.type to it.enabled } else emptyList(),
+            ),
+        )
+
         val globalRevOn = settings.observeValue("reverb.enabled").first().toBooleanStrictOrNull() ?: false
         val boundRev = profile?.reverbPresetId?.takeIf { it.isNotBlank() }
             ?.let { reverbPresets.getById(it) }
         val revOn = boundRev != null || globalRevOn
+        // One clamp for what plays and what the reverb editor stores (ReverbEditSession.clamp).
         val revSource: ReverbPreset? = when {
             boundRev != null -> boundRev
             globalRevOn -> reverbPresets.getWorking()
             else -> null
-        }
+        }?.let(ReverbEditSession::clamp)
 
         return DspConfig(
             trimDb = practice?.trimDb?.coerceIn(-15f, 15f) ?: 0f,
@@ -94,9 +122,10 @@ class PlaybackDspBuilder @Inject constructor(
             rgPreampDb = basePreamp + profileOffset,
             clipProtection = settings.observeValue("audio.clipProtection").first()
                 .toBooleanStrictOrNull() ?: true,
-            eqEnabled = eqOn && eqSource != null,
+            eqEnabled = eqEnabled,
             eqPreampDb = eqSource?.preampDb ?: 0f,
-            eqBands = eqSource?.let { EqPresetStore.toEngineBands(it.bands) }.orEmpty(),
+            eqBands = eqBands,
+            eqSwapGen = eqSwapGen,
             limiterOn = profile?.limiterOn ?: globalLimiterOn,
             limiterCeilingDb = settings.observeValue("audio.limiterCeilingDb").first()
                 .toFloatOrNull() ?: -0.5f,
@@ -109,13 +138,17 @@ class PlaybackDspBuilder @Inject constructor(
             width = profile?.width?.coerceIn(0f, 2f) ?: 1f,
             mono = profile?.mono ?: false,
             reverbEnabled = revOn && revSource != null,
-            reverbDecaySec = revSource?.decaySec?.coerceIn(0.1f, 10f) ?: 1.5f,
-            reverbPreDelayMs = revSource?.preDelayMs?.coerceIn(0f, 200f) ?: 20f,
-            reverbDamping = revSource?.damping?.coerceIn(0f, 1f) ?: 0.5f,
-            reverbDiffusion = revSource?.diffusion?.coerceIn(0f, 0.95f) ?: 0.7f,
-            reverbWet = revSource?.wet?.coerceIn(0f, 1f) ?: 0.25f,
-            reverbDry = revSource?.dry?.coerceIn(0f, 1f) ?: 1f,
-            reverbWetLowCutHz = revSource?.wetLowCutHz?.coerceIn(20f, 1000f) ?: 80f,
+            reverbDecaySec = revSource?.decaySec ?: 1.5f,
+            reverbPreDelayMs = revSource?.preDelayMs ?: 20f,
+            reverbDamping = revSource?.damping ?: 0.5f,
+            // §12 R12-07 physical units: preset size and HF cutoff (legacy 0–1 damping is
+            // migrated on read, so the engine's own legacy path is no longer used).
+            reverbSize = revSource?.size ?: ReverbPreset.DEFAULT_SIZE,
+            reverbDampingHz = revSource?.effectiveDampingHz ?: 0f,
+            reverbDiffusion = revSource?.diffusion ?: 0.7f,
+            reverbWet = revSource?.wet ?: 0.25f,
+            reverbDry = revSource?.dry ?: 1f,
+            reverbWetLowCutHz = revSource?.wetLowCutHz ?: 80f,
             tempoRatio = ((practice?.speedPct ?: 100) / 100f).coerceIn(0.25f, 2f),
             pitchSemitones = (practice?.pitchSemitones ?: 0).toFloat().coerceIn(-12f, 12f),
             pitchCents = (practice?.pitchCents ?: 0).toFloat().coerceIn(-100f, 100f),
@@ -124,6 +157,9 @@ class PlaybackDspBuilder @Inject constructor(
                     .toBooleanStrictOrNull() ?: true),
         )
     }
+
+    /** Structural shape of the EQ for [EqSwapGeneration.forStructure]. */
+    private data class EqShape(val enabled: Boolean, val source: String, val bands: List<Pair<EqBandType, Boolean>>)
 
     /** Global sample-rate policy from settings, overridden by profile when set. */
     suspend fun sampleRatePolicyHz(profile: OutputProfile?): Int? {

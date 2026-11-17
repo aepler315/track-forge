@@ -266,11 +266,17 @@ fun ReverbEditorScreen(
                         { String.format("%.0f ms", it) },
                     ) { v -> viewModel.update { it.copy(preDelayMs = v) } }
                     FloatParam(
-                        "Damping",
-                        draft.damping,
-                        0f..1f,
+                        "Size",
+                        draft.size,
+                        ReverbPreset.MIN_SIZE..ReverbPreset.MAX_SIZE,
                         { String.format("%.2f", it) },
-                    ) { v -> viewModel.update { it.copy(damping = v) } }
+                    ) { v -> viewModel.update { it.copy(size = v) } }
+                    FloatParam(
+                        "Damping",
+                        draft.effectiveDampingHz,
+                        ReverbPreset.MIN_DAMPING_HZ..ReverbPreset.MAX_DAMPING_HZ,
+                        { String.format("%.1f kHz", it / 1000f) },
+                    ) { v -> viewModel.update { it.copy(dampingHz = v) } }
                     FloatParam(
                         "Diffusion",
                         draft.diffusion,

@@ -28,6 +28,17 @@ bool SameStretch(const StretchParams& a, const StretchParams& b) {
            a.pitchCents == b.pitchCents && a.formantPreserve == b.formantPreserve;
 }
 
+/**
+ * R12-15 EQ swap crossfade law, t in [0, 1): equal-power (cos/sin), as the task
+ * specifies. The two chains carry the same programme (coherent), for which §8.4
+ * uses equal-gain; the owner ratifies the law in BN-145. Change it only here.
+ */
+inline void EqSwapGains(float t, float* gOut, float* gIn) {
+    const float a = t * 1.5707963267948966f;
+    *gOut = std::cos(a);
+    *gIn = std::sin(a);
+}
+
 /** Click bus soft clipper (R8.1-11): transparent below 0.7, smooth knee to 1.0. */
 inline float SoftClipClick(float s) {
     const float a = FastAbs(s);
@@ -106,7 +117,19 @@ void SongFrontEnd::SetIso(int iso, int rampSamples) {
     }
 }
 
-void SongFrontEnd::Reset() { stretch_.Reset(); }
+void SongFrontEnd::Reset() {
+    if (realtimeThread) callbackFrontResets.fetch_add(1, std::memory_order_relaxed);
+    stretch_.Reset();
+}
+
+void SongFrontEnd::Clear() {
+    NonRealtimeWork();  // counted as forbidden work if it ever runs on the callback
+    stretch_.Reset();
+    preGain_.Snap(1.f);
+    isoL_.Snap(1.f);
+    isoR_.Snap(1.f);
+    stepPending_ = false;
+}
 
 bool SongFrontEnd::TargetUnity() const {
     const float g = stepPending_ ? stepGain_ : preGain_.target;
@@ -180,6 +203,8 @@ DspBus::DspBus() {
     limGainRing_.assign(static_cast<size_t>(kMaxLimFrames), 1.f);
     limDqIdx_.assign(static_cast<size_t>(kMaxLimFrames) + 2u, 0);
     limDqVal_.assign(static_cast<size_t>(kMaxLimFrames) + 2u, 0.f);
+    eqPre_[0].Snap(1.f);
+    eqPre_[1].Snap(1.f);
     // Defaults: limiter on (§8.8) — not a null-test unity chain until Configure turns it off.
     ApplyConfig(DspParams{}, /*snap=*/true);
 }
@@ -196,12 +221,18 @@ void DspBus::ApplyPending() {
     if (cancelGen != seenCancelGen_) {
         seenCancelGen_ = cancelGen;
         nextConfigured_ = false;
+        nextApplyPending_ = false;
         if (nextLive_) {
-            // Dropped mid-crossfade: the spare must not carry B's ramp/stretch history.
-            fronts_[1 - active_].Reset();
+            // Dropped mid-crossfade (R8.1-01): B's front is released dirty and the
+            // pre-cleared spare takes its place; the clear runs off the callback.
+            ReleaseFront(next_);
+            const int released = next_;
+            next_ = spare_;
+            spare_ = released;
             nextLive_ = false;
         }
     }
+    AdoptPendingNext();
     NextMsg upcoming;
     if (pendingNext_.Consume(upcoming) && upcoming.gen == cancelGen) ApplyNext(upcoming.params);
     DspParams next;
@@ -218,18 +249,24 @@ void DspBus::ApplyPending() {
             const DspParams current = params_;
             ApplyConfig(current, /*snap=*/true);
         }
-        fronts_[0].Reset();
-        fronts_[1].Reset();
+        fronts_[active_].Reset();
+        if (FrontClean(next_)) fronts_[next_].Reset();
         ClearLimiter();
         reverb_.Stop();
-        for (auto& band : eq_) band.reset();
+        for (auto& chain : eq_) for (auto& band : chain) band.reset();
+    }
+    // R12-15: a swap that arrived during a fade starts once that fade has ended.
+    if (eqSwapPending_ && eqFadeLen_ == 0) {
+        eqSwapPending_ = false;
+        StartEqSwap();
+        PublishUnity();
     }
     // After the snapshot, so a jump that lands with reverb-off flushes the tail too.
     if (discontinuity_.exchange(false, std::memory_order_acq_rel)) {
         // §8.10 user jump / hard skip: stretch reset, limiter cleared, reverb
         // flushed with a 30 ms fade; EQ state is kept.
-        fronts_[0].Reset();
-        fronts_[1].Reset();
+        fronts_[active_].Reset();
+        if (FrontClean(next_)) fronts_[next_].Reset();
         ClearLimiter();
         reverb_.Flush();
     }
@@ -252,14 +289,49 @@ int DspBus::RampSamples() const {
 }
 
 void DspBus::SetIsoTargets(int iso, int samples) {
-    fronts_[0].SetIso(iso, samples);
-    fronts_[1].SetIso(iso, samples);
+    // A dirty front belongs to the clearing thread; it takes the iso on adoption.
+    fronts_[active_].SetIso(iso, samples);
+    if (FrontClean(next_)) fronts_[next_].SetIso(iso, samples);
+}
+
+bool DspBus::HasDirtyFront() const {
+    for (int i = 0; i < kFronts; ++i) if (!FrontClean(i)) return true;
+    return false;
+}
+
+int DspBus::ServiceSpareFronts() {
+    int cleared = 0;
+    for (int i = 0; i < kFronts; ++i) {
+        if (FrontClean(i)) continue;
+        fronts_[i].Clear();
+        frontDirty_[i].store(false, std::memory_order_release);
+        ++cleared;
+    }
+    return cleared;
+}
+
+void DspBus::PrepareNextFront() {
+    // Every dirty front, not only front B: a cancel still in the mailbox rotates
+    // the spare into front B at the next buffer, so the spare must be clean too.
+    ServiceSpareFronts();
+}
+
+void DspBus::AdoptPendingNext() {
+    // A ConfigureNext that met a dirty front B lands once the front is clean.
+    if (nextApplyPending_ && FrontClean(next_)) {
+        nextApplyPending_ = false;
+        ApplyNext(nextParams_);
+    }
 }
 
 void DspBus::ApplyNext(const DspParams& p) {
     nextParams_ = p;
     nextConfigured_ = true;
-    SongFrontEnd& f = fronts_[1 - active_];
+    if (!FrontClean(next_)) {
+        nextApplyPending_ = true;
+        return;
+    }
+    SongFrontEnd& f = fronts_[next_];
     // A front already sounding in a crossfade ramps; a spare one steps.
     f.Apply(p, nextLive_ ? RampSamples() : 0);
     if (!nextLive_) f.SetIso(params_.channelIso, 0);
@@ -271,7 +343,8 @@ void DspBus::PublishUnity() {
 }
 
 int DspBus::SourceFramesForNext(int outFrames) {
-    SongFrontEnd& f = fronts_[1 - active_];
+    if (!FrontClean(next_)) return outFrames;  // not reached: PrepareNextFront runs first
+    SongFrontEnd& f = fronts_[next_];
     if (!nextConfigured_) {
         // No ConfigureNext from the host: the incoming song inherits the current
         // front-end parameters (pre-dual-bus behaviour).
@@ -285,8 +358,16 @@ int DspBus::SourceFramesForNext(int outFrames) {
 
 void DspBus::ProcessFront(int slot, const float* in, int inFrames, float* out, int outFrames, int channels) {
     if (outFrames <= 0 || channels <= 0) return;
-    if (slot != 0) nextLive_ = true;
-    fronts_[slot == 0 ? active_ : 1 - active_].Process(in, inFrames, out, outFrames, channels);
+    if (slot != 0) {
+        if (!FrontClean(next_)) {
+            // Never touch a front the clearing thread owns: B renders silent.
+            spareMisses_.fetch_add(1, std::memory_order_relaxed);
+            std::memset(out, 0, static_cast<size_t>(outFrames) * static_cast<size_t>(channels) * sizeof(float));
+            return;
+        }
+        nextLive_ = true;
+    }
+    fronts_[slot == 0 ? active_ : next_].Process(in, inFrames, out, outFrames, channels);
 }
 
 void DspBus::PromoteNext(bool crossfade, int splitFrame) {
@@ -295,14 +376,25 @@ void DspBus::PromoteNext(bool crossfade, int splitFrame) {
     // drain the mailboxes first (a stale current-song snapshot must not land after
     // the step), exactly as the next buffer boundary would.
     ApplyPending();
-    if (crossfade) {
-        // Front B carries on as the current song; A is cleared as the spare (R8.1-01).
-        fronts_[active_].Reset();
-        active_ = 1 - active_;
+    if (crossfade && !FrontClean(next_)) {
+        // Front B is still owned by the clearing thread (it never sounded): the
+        // current front must never become one, so degrade to a step and count it.
+        spareMisses_.fetch_add(1, std::memory_order_relaxed);
+        if (nextConfigured_) fronts_[active_].ScheduleStep(nextParams_, splitFrame);
+    } else if (crossfade) {
+        // Front B carries on as the current song (R8.1-01). The outgoing front is
+        // released dirty and cleared off the callback; the pre-cleared spare
+        // becomes front B. Only indices change here: no memset, no allocation.
+        const int released = active_;
+        active_ = next_;
+        next_ = spare_;
+        spare_ = released;
+        ReleaseFront(released);
     } else if (nextConfigured_) {
         fronts_[active_].ScheduleStep(nextParams_, splitFrame);
     }
     nextConfigured_ = false;
+    nextApplyPending_ = false;
     nextLive_ = false;
     PublishUnity();
 }
@@ -333,8 +425,10 @@ void DspBus::ApplyConfig(const DspParams& incoming, bool snap) {
     const float out = Clamp(params_.masterVolume, 0.f, 1.f);
     if (snap) outGain_.Snap(out); else outGain_.SetTarget(out, n);
 
-    const float eqPre = params_.eqEnabled ? DbToLin(params_.eqPreampDb) : 1.f;
-    if (snap) eqPre_.Snap(eqPre); else eqPre_.SetTarget(eqPre, n);
+    // R12-15: a structural change crossfades chains; anything else ramps coefficients.
+    const bool eqSwap = !snap && params_.eqSwapGen != previous.eqSwapGen;
+    if (snap) eqPre_[eqCur_].Snap(EqPreTarget());
+    else if (!eqSwap && !eqSwapPending_) eqPre_[eqCur_].SetTarget(EqPreTarget(), n);
 
     // R8.1-05 balance law: linear attenuation of the opposite channel, unity at centre.
     const float bal = Clamp(params_.balance, -1.f, 1.f);
@@ -358,7 +452,16 @@ void DspBus::ApplyConfig(const DspParams& incoming, bool snap) {
         ceiling_.SetTarget(ceil, n);
     }
 
-    RetargetEq(snap);
+    if (snap) {
+        RetargetEq(true);
+    } else if (eqSwap || eqSwapPending_) {
+        // A swap mid-fade (or an edit while one waits) is held: the next fade picks
+        // up the latest snapshot when the current one ends.
+        if (eqFadeLen_ > 0 || eqSwapPending_) eqSwapPending_ = true;
+        else StartEqSwap();
+    } else {
+        RetargetEq(false);
+    }
     // Leave the reverb untouched when its parameters did not change (§8.3).
     if (snap || !SameReverb(previous.reverb, params_.reverb)) {
         reverb_.Configure(params_.reverb, params_.sampleRate);
@@ -368,15 +471,63 @@ void DspBus::ApplyConfig(const DspParams& incoming, bool snap) {
     PublishUnity();
 }
 
+float DspBus::EqPreTarget() const {
+    return params_.eqEnabled ? DbToLin(params_.eqPreampDb) : 1.f;
+}
+
 void DspBus::RetargetEq(bool snap) {
     const double sr = static_cast<double>(params_.sampleRate);
     const int n = snap ? 0 : RampSamples();
+    if (snap && (eqFadeLen_ > 0 || eqSwapPending_)) {
+        eqSwapPending_ = false;
+        RetireOldEq();  // a snap (Stop, rate change) lands without a fade
+    }
+    RampedStereoBiquad* chain = eq_[eqCur_];
     for (int i = 0; i < DspParams::kMaxEqBands; ++i) {
         EqBandParams band{};
         if (params_.eqEnabled && i < params_.eqBandCount) band = params_.eqBands[i];
-        if (snap) eq_[i].snapTo(band, sr);
-        else eq_[i].setTarget(band, sr, n);
+        if (snap) chain[i].snapTo(band, sr);
+        else chain[i].setTarget(band, sr, n);
     }
+}
+
+/**
+ * R12-15: start a 20 ms crossfade from the live chain to the other preallocated
+ * chain at the new snapshot. The incoming chain starts from cleared state (the
+ * fade-in masks its start-up); the outgoing one keeps running its old state.
+ * Callback (buffer boundary); no allocation.
+ */
+void DspBus::StartEqSwap() {
+    const double sr = static_cast<double>(params_.sampleRate);
+    const int to = 1 - eqCur_;
+    bool same = eqPre_[eqCur_].target == EqPreTarget();
+    for (int i = 0; i < DspParams::kMaxEqBands; ++i) {
+        EqBandParams band{};
+        if (params_.eqEnabled && i < params_.eqBandCount) band = params_.eqBands[i];
+        eq_[to][i].snapTo(band, sr);
+        same = same && eq_[to][i].target() == eq_[eqCur_][i].target();
+    }
+    if (same) {
+        // Nothing audible changes (e.g. A/B with equal slots): no fade, which
+        // would only add the crossfade law's mid-point bump to identical signals.
+        for (auto& band : eq_[to]) band.snapTo(EqBandParams{}, sr);
+        RetargetEq(false);
+        return;
+    }
+    eqPre_[to].Snap(EqPreTarget());
+    eqCur_ = to;
+    eqFadePos_ = 0;
+    eqFadeLen_ = RampSamples();
+}
+
+/** The outgoing chain goes idle (identity, cleared) once its fade is over. */
+void DspBus::RetireOldEq() {
+    const double sr = static_cast<double>(params_.sampleRate);
+    const int old = 1 - eqCur_;
+    for (auto& band : eq_[old]) band.snapTo(EqBandParams{}, sr);
+    eqPre_[old].Snap(1.f);
+    eqFadeLen_ = 0;
+    eqFadePos_ = 0;
 }
 
 void DspBus::SetSampleRate(int sampleRate) {
@@ -384,8 +535,9 @@ void DspBus::SetSampleRate(int sampleRate) {
     if (params_.sampleRate == sampleRate) return;
     params_.sampleRate = sampleRate;
     RetargetEq(/*snap=*/true);
-    fronts_[0].SetSampleRate(sampleRate);
-    fronts_[1].SetSampleRate(sampleRate);
+    // All three, spare included, so adopting a spare never re-plans the stretcher
+    // (an allocation) on the callback. Serialized with ServiceSpareFronts.
+    for (auto& f : fronts_) f.SetSampleRate(sampleRate);
     reverb_.SetSampleRate(sampleRate);
     RebuildLimiterDelay();
 }
@@ -439,7 +591,8 @@ bool DspBus::IsUnity() const { return publishedUnity_.load(std::memory_order_acq
 bool DspBus::CalculateUnity() const {
     if (!fronts_[active_].TargetUnity()) return false;
     if (outGain_.target != 1.f) return false;
-    if (eqPre_.target != 1.f) return false;
+    if (eqPre_[eqCur_].target != 1.f) return false;
+    if (eqFadeLen_ > 0 || eqSwapPending_) return false;  // R12-15 swap running
     if (params_.eqEnabled) {
         for (int i = 0; i < params_.eqBandCount; ++i) {
             BiquadCoeffs c;
@@ -461,10 +614,11 @@ bool DspBus::CalculateUnity() const {
 
 bool DspBus::RampsSettled() const {
     if (!fronts_[active_].Settled() || !outGain_.Settled()) return false;
-    if (!eqPre_.Settled() || !width_.Settled() || !balL_.Settled() || !balR_.Settled()) return false;
+    if (!eqPre_[eqCur_].Settled() || !width_.Settled() || !balL_.Settled() || !balR_.Settled()) return false;
+    if (eqFadeLen_ > 0 || eqSwapPending_) return false;
     if (!mono_.Settled() || !ceiling_.Settled()) return false;
     if (!reverb_.Idle()) return false;  // a disabled reverb's tail is still running
-    for (const auto& band : eq_) {
+    for (const auto& band : eq_[eqCur_]) {
         if (!band.idle()) return false;  // an active band (ramping or not) is never unity
     }
     return true;
@@ -511,22 +665,71 @@ void DspBus::Process(const float* in, int inFrames, float* out, int outFrames, i
 
 void DspBus::ProcessPostStretch(float* io, int frames, int channels) {
     // EQ (+ preamp), ramped coefficients, state kept across changes.
+    RampedStereoBiquad* eq = eq_[eqCur_];
+    LinearRamp& eqPre = eqPre_[eqCur_];
     int lastBand = -1;
     for (int b = 0; b < DspParams::kMaxEqBands; ++b) {
-        if (!eq_[b].idle()) lastBand = b;
+        if (!eq[b].idle()) lastBand = b;
     }
-    if (lastBand >= 0 || !eqPre_.At(1.f)) {
+    if (eqFadeLen_ > 0) {
+        // R12-15 swap: old chain (own state, own preamp) and new chain on the same
+        // input, crossfaded over eqFadeLen_ frames; the new chain alone after that.
+        RampedStereoBiquad* old = eq_[1 - eqCur_];
+        LinearRamp& oldPre = eqPre_[1 - eqCur_];
+        int lastOld = -1;
+        for (int b = 0; b < DspParams::kMaxEqBands; ++b) {
+            if (!old[b].idle()) lastOld = b;
+        }
+        const float invLen = 1.f / static_cast<float>(eqFadeLen_);
         for (int i = 0; i < frames; ++i) {
-            const float pre = eqPre_.Next();
+            const bool fading = eqFadePos_ < eqFadeLen_;
+            float gOut = 0.f, gIn = 1.f;
+            if (fading) EqSwapGains(static_cast<float>(eqFadePos_) * invLen, &gOut, &gIn);
+            if (channels == 1) {
+                const float x = io[i];
+                float n = x * eqPre.Next();
+                for (int b = 0; b <= lastBand; ++b) eq[b].processMono(n);
+                if (fading) {
+                    float o = x * oldPre.Next();
+                    for (int b = 0; b <= lastOld; ++b) old[b].processMono(o);
+                    n = o * gOut + n * gIn;
+                }
+                io[i] = n;
+            } else {
+                float* frame = io + static_cast<size_t>(i) * static_cast<size_t>(channels);
+                const float pn = eqPre.Next();
+                float L = frame[0] * pn;
+                float R = frame[1] * pn;
+                for (int b = 0; b <= lastBand; ++b) eq[b].processFrame(L, R);
+                if (fading) {
+                    const float po = oldPre.Next();
+                    float oL = frame[0] * po;
+                    float oR = frame[1] * po;
+                    for (int b = 0; b <= lastOld; ++b) old[b].processFrame(oL, oR);
+                    L = oL * gOut + L * gIn;
+                    R = oR * gOut + R * gIn;
+                }
+                frame[0] = L;
+                frame[1] = R;
+            }
+            if (fading) ++eqFadePos_;
+        }
+        if (eqFadePos_ >= eqFadeLen_) {
+            RetireOldEq();
+            PublishUnity();
+        }
+    } else if (lastBand >= 0 || !eqPre.At(1.f)) {
+        for (int i = 0; i < frames; ++i) {
+            const float pre = eqPre.Next();
             if (channels == 1) {
                 float s = io[i] * pre;
-                for (int b = 0; b <= lastBand; ++b) eq_[b].processMono(s);
+                for (int b = 0; b <= lastBand; ++b) eq[b].processMono(s);
                 io[i] = s;
             } else {
                 float* frame = io + static_cast<size_t>(i) * static_cast<size_t>(channels);
                 float L = frame[0] * pre;
                 float R = frame[1] * pre;
-                for (int b = 0; b <= lastBand; ++b) eq_[b].processFrame(L, R);
+                for (int b = 0; b <= lastBand; ++b) eq[b].processFrame(L, R);
                 frame[0] = L;
                 frame[1] = R;
             }

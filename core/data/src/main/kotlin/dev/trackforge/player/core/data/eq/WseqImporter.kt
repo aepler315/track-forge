@@ -17,6 +17,8 @@ import javax.inject.Singleton
 @Singleton
 class WseqImporter @Inject constructor(
     private val store: EqPresetStore,
+    /** §12 R12-15: an import replaces the working EQ, a chain swap (BN-165). */
+    private val eqSwaps: EqSwapGeneration = EqSwapGeneration(),
 ) {
     sealed interface Outcome {
         val message: String
@@ -37,6 +39,7 @@ class WseqImporter @Inject constructor(
         is WseqCodec.Result.Ok -> {
             val preset = result.preset.copy(id = UUID.randomUUID().toString(), builtIn = false)
             store.upsert(preset)
+            eqSwaps.bump()
             store.saveWorking(preset.copy(id = "working"))
             Outcome.Imported(preset, result.warnings.size)
         }

@@ -14,7 +14,9 @@ import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.QueueEntry
 import dev.trackforge.player.core.data.QueueOps
 import dev.trackforge.player.core.data.QueueRepository
+import dev.trackforge.player.core.data.BlockedRoots
 import dev.trackforge.player.core.data.SongAvailability
+import dev.trackforge.player.core.data.scan.RootRecovery
 import dev.trackforge.player.core.data.output.AudioRouteMonitor
 import dev.trackforge.player.core.data.stats.ListenEndReason
 import dev.trackforge.player.core.data.stats.ListenRecorder
@@ -83,6 +85,8 @@ class PlaybackController @Inject constructor(
     private val practiceRepository: PracticeRepository,
     private val listenRecorder: ListenRecorder,
     @ApplicationScope private val scope: CoroutineScope,
+    /** §5 R5-04 recovery probe before a ROOT_UNAVAILABLE skip (BN-120). */
+    private val rootRecovery: RootRecovery,
 ) {
     private val playWhenReady = MutableStateFlow(false)
     /** §9: skip the first persisted-queue prepare when resume-on-launch is off. */
@@ -107,18 +111,28 @@ class PlaybackController @Inject constructor(
     private var prefetchFailedUri: String? = null
     /** True while the host itself moves the current row onto the pending lane (no disarm). */
     private var transitionInFlight = false
-    /** DSP for the incoming song was already pushed (crossfade start) — skip on adopt. */
-    private var dspPushedForNext = false
     /** When true, the currentId collector must not re-prepare (gapless adopt). */
     private var suppressPrepareForUri: String? = null
     /** Next prepare comes from an automatic advance — long-track memory must not apply (R9-13). */
     private var nextPrepareAutomatic = false
 
-    /** §5 R5-05: enabled roots that cannot be reached, held hot (no per-tick root reads). */
-    private val unavailableRoots: StateFlow<Set<Long>> = libraryRepository.observeUnavailableRootIds()
-        .stateIn(scope, SharingStarted.Eagerly, emptySet())
+    /**
+     * §5 R5-05 / R5-21: unreachable and removed roots, held hot (no per-tick root reads). Songs of
+     * either are skipped at prepare with a toast.
+     */
+    private val blockedRoots: StateFlow<BlockedRoots> = libraryRepository.observeBlockedRoots()
+        .stateIn(scope, SharingStarted.Eagerly, BlockedRoots())
 
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    /**
+     * BN-124 cold start: the restored current row whose root is unreachable, kept in place (not
+     * skipped) until the user plays or the root comes back. Null otherwise.
+     */
+    private val heldUnavailable = MutableStateFlow<HeldUnavailable?>(null)
+
+    /** True until the persisted current row has been handled once after process start. */
+    private var launchRestorePending = true
 
     /**
      * One-shot user notices, shown by the app as toasts: a song skipped at prepare because its
@@ -206,7 +220,8 @@ class PlaybackController @Inject constructor(
         queueRepository.observePlaybackState(),
         audioEngine.state,
         playWhenReady,
-    ) { entries, playbackState, engine, whenReady ->
+        heldUnavailable,
+    ) { entries, playbackState, engine, whenReady, held ->
         val current = entries.firstOrNull { it.queueItem.id == playbackState.currentQueueItemId }
         val displayPos = if (engine.preparedUri != null) {
             activeWindow.toDisplay(engine.positionMs)
@@ -235,6 +250,7 @@ class PlaybackController @Inject constructor(
             positionMs = displayPos,
             durationMs = displayDur,
             playWhenReady = whenReady,
+            currentUnavailable = held?.takeIf { it.queueItemId == current?.queueItem?.id }?.reason,
         )
     }.stateIn(scope, SharingStarted.Eagerly, PlaybackSession())
 
@@ -250,6 +266,26 @@ class PlaybackController @Inject constructor(
                     prefetchPlan = null
                     prefetchFailedUri = null
                 }
+        }
+
+        // BN-124: a held restored row is prepared (still paused) once its root is reachable again.
+        scope.launch {
+            blockedRoots.collect { blocked ->
+                val held = heldUnavailable.value ?: return@collect
+                if (held.rootId in blocked.unavailable) return@collect
+                val entry = queueRepository.observeQueueWithSongs().first()
+                    .firstOrNull { it.queueItem.id == held.queueItemId }
+                heldUnavailable.value = null
+                if (entry == null || queueRepository.observePlaybackState().first().currentQueueItemId != entry.queueItem.id) {
+                    return@collect
+                }
+                if (audioEngine.state.value.preparedUri != null) return@collect
+                prepareEntry(
+                    entry,
+                    queueRepository.observePlaybackState().first().positionMs,
+                    holdIfUnavailable = !playWhenReady.value,
+                )
+            }
         }
 
         @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -299,6 +335,10 @@ class PlaybackController @Inject constructor(
                 .map { it.currentQueueItemId }
                 .distinctUntilChanged()
                 .collect { currentId ->
+                    // BN-124: only the first emission after launch is the restored row.
+                    val restoring = launchRestorePending
+                    launchRestorePending = false
+                    if (heldUnavailable.value?.queueItemId != currentId) heldUnavailable.value = null
                     if (currentId == null) {
                         playWhenReady.value = false
                         finishListen(ListenEndReason.STOP)
@@ -345,7 +385,13 @@ class PlaybackController @Inject constructor(
                     ignoreSavedPositionOnce = false
                     val automatic = nextPrepareAutomatic
                     nextPrepareAutomatic = false
-                    prepareEntry(entry, savedPosition, explicitStart = !automatic)
+                    prepareEntry(
+                        entry,
+                        savedPosition,
+                        explicitStart = !automatic,
+                        holdIfUnavailable = restoring && !playWhenReady.value,
+                    )
+                    if (heldUnavailable.value != null) return@collect
                     if (playWhenReady.value) {
                         applyPracticeOverlay(entry.song, countIn = true)
                         audioEngine.play()
@@ -963,6 +1009,7 @@ class PlaybackController @Inject constructor(
         val resolved = resolvePlayWindow(song, displayStartMs, overrideUri = uri)
         try {
             audioEngine.prepareNext(uri, resolved.window.endMs, resolved.absoluteStartMs)
+            audioEngine.setNextWindowEnd(engineWindowEndMs(song, resolved.window))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (t: Throwable) {
@@ -1428,6 +1475,7 @@ class PlaybackController @Inject constructor(
             val resolved = resolvePlayWindow(target.song, displayStartMs = 0L, overrideUri = uri)
             nextWindow = resolved.window
             audioEngine.prepareNext(uri, resolved.window.endMs, resolved.absoluteStartMs)
+            audioEngine.setNextWindowEnd(engineWindowEndMs(target.song, resolved.window))
             var waited = 0L
             while (!audioEngine.state.value.hasNextPrepared && waited < MANUAL_XF_READY_TIMEOUT_MS) {
                 delay(MANUAL_XF_POLL_MS)
@@ -1566,6 +1614,7 @@ class PlaybackController @Inject constructor(
                     resolved.window.endMs,
                     resolved.absoluteStartMs,
                 )
+                audioEngine.setNextWindowEnd(engineWindowEndMs(next, resolved.window))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
@@ -1706,9 +1755,11 @@ class PlaybackController @Inject constructor(
                 queueRepository.setCurrentItem(entry.queueItem.id, positionMs = display)
             }
             audioEngine.clearTransitionComplete()
-            val pushDsp = !dspPushedForNext
             clearPrefetchState()
-            if (pushDsp) applyDspForSong(entry.song)
+            // The incoming song's front end already runs its own DSP (configureNextDsp at
+            // pre-open); re-applying here keeps lastDspSong/generation on the new song so a
+            // later reapplyDsp targets it.
+            applyDspForSong(entry.song)
             stopTrainerIfSongChanged(entry.song.id)
             beginListen(entry.song)
             Timber.d("Adopted transitioned track kind=%s uri=%s", kind, uri)
@@ -1744,7 +1795,6 @@ class PlaybackController @Inject constructor(
         prefetchedKey = null
         prefetchPlan = null
         gaplessArmed = false
-        dspPushedForNext = false
     }
 
     // --- shuffle / repeat ---------------------------------------------------------------------
@@ -1847,7 +1897,7 @@ class PlaybackController @Inject constructor(
         val type = state.contextType ?: return emptyList()
         val id = state.contextId.orEmpty()
         val eligible = if (type == PlaybackContext.ALL_SONGS) globalEligible ?: restoredEligible() else null
-        val unavailable = unavailableRoots.value
+        val unavailable = blockedRoots.value.all
         val key = PoolKey(type, id, eligible, unavailable)
         poolCache?.let { (k, v) -> if (k == key) return v }
         val listIds = if (PlaybackContext.isCompactListId(id)) contextStore.listFor(id) ?: emptyList() else null
@@ -1936,6 +1986,16 @@ class PlaybackController @Inject constructor(
 
     private suspend fun loadMixLayers(songId: Long, keepTweaks: Boolean) =
         stems.loadLayers(songId, keepTweaks)
+
+    /**
+     * BN-107: the end the engine must enforce on the lane. A cue child (or a silence-trimmed
+     * end) stops inside the file; without this the gapless join waited for the file's real
+     * EOF, so a cue track played on through the following tracks' audio and the next cue
+     * child then repeated it (D1 emulator run). 0 = play to EOF (full files keep their tail
+     * even when the tag duration is short).
+     */
+    private fun engineWindowEndMs(song: Song, window: PlayWindow): Long =
+        if (song.cueStartMs != null || window.endMs < song.durationMs) window.endMs else 0L
 
     private suspend fun resolvePlayWindow(
         song: Song, 
@@ -2066,7 +2126,29 @@ class PlaybackController @Inject constructor(
         }
         val practice = practiceStore.effective.value?.takeIf { it.songId == song.id }
             ?: currentPractice(song.id)
-        return dspBuilder.build(song, profile, practice)
+        return dspBuilder.build(song, profile, practice, albumContext = albumContextFor(song))
+    }
+
+    /**
+     * §8.8 R8.8-01 Smart ReplayGain context of [song], recomputed on every DSP build. The
+     * playback state is a fresh single-row read; the queue comes from the hot session (a fresh
+     * queue read joins the whole song table, too costly for 30 ms-debounced live re-applies) and
+     * falls back to a fresh read only when the session has not caught up with the current row
+     * (a queue replaced just before this prepare).
+     */
+    private suspend fun albumContextFor(song: Song): Boolean {
+        val state = queueRepository.observePlaybackState().first()
+        val hot = session.value.queue
+        val entries = if (state.currentQueueItemId == null || hot.any { it.queueItem.id == state.currentQueueItemId }) {
+            hot
+        } else {
+            queueRepository.observeQueueWithSongs().first()
+        }
+        val songs = entries.map { it.song }
+        val currentIndex = entries.indexOfFirst { it.queueItem.id == state.currentQueueItemId }
+        val index = ReplayGainContext.rowOf(song.id, songs, currentIndex)
+        val previous = if (index < 0) songs.getOrNull(currentIndex) else null
+        return ReplayGainContext.isAlbumContext(song, state.contextType, songs, index, previous)
     }
 
     private suspend fun memoryOn(): Boolean = practiceStore.memoryOn()
@@ -2114,22 +2196,52 @@ class PlaybackController @Inject constructor(
         }
     }
 
-    private suspend fun prepareEntry(entry: QueueEntry, displayStartMs: Long, explicitStart: Boolean = true) {
+    /**
+     * [holdIfUnavailable]: the launch restore of a paused session (BN-124). A row whose root is
+     * unreachable is then kept as the current row (position untouched, shown unavailable through
+     * [PlaybackSession.currentUnavailable]) instead of being skipped; no toast, no engine error.
+     */
+    private suspend fun prepareEntry(
+        entry: QueueEntry,
+        displayStartMs: Long,
+        explicitStart: Boolean = true,
+        holdIfUnavailable: Boolean = false,
+    ) {
         val song = entry.song
         stopTrainerIfSongChanged(song.id)
+        heldUnavailable.value = null
         // Fresh root read (once per prepare, not per tick): a cold start can prepare the restored
         // item before the hot availability flow has emitted.
-        val unavailableNow = libraryRepository.observeUnavailableRootIds().first()
-        val unplayable = unplayableReason(song, unavailableNow)
+        var blockedNow = libraryRepository.observeBlockedRoots().first()
+        var unplayable = unplayableReason(song, blockedNow)
+        val rootId = song.rootId ?: libraryFolders.firstOrNull { it.id == song.folderId }?.rootId
+        if (unplayable == SongAvailability.Reason.ROOT_UNAVAILABLE && rootId != null) {
+            // BN-120: the card may be back since the root was recorded unavailable — probe it
+            // once (tree-root query, off the audio thread) before skipping.
+            val recovered = try {
+                rootId in rootRecovery.recover(setOf(rootId))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                Timber.w(t, "Root recovery probe failed")
+                false
+            }
+            if (recovered) {
+                blockedNow = blockedNow.copy(unavailable = blockedNow.unavailable - rootId)
+                unplayable = unplayableReason(song, blockedNow)
+            }
+        }
+        if (unplayable == SongAvailability.Reason.ROOT_UNAVAILABLE && holdIfUnavailable && rootId != null) {
+            heldUnavailable.value = HeldUnavailable(entry.queueItem.id, rootId, unplayable)
+            Timber.d("Restored row %d kept in place: its root %d is unavailable", entry.queueItem.id, rootId)
+            return
+        }
         if (unplayable != null) {
-            // §5 R5-05 / R5-20: skip forward to the next playable row with a toast.
-            if (skipUnplayable(entry, unplayable, unavailableNow)) return
+            // §5 R5-05 / R5-20 / R5-21: skip forward to the next playable row with a toast.
+            if (skipUnplayable(entry, unplayable, blockedNow)) return
             // Nothing playable after it: surface the error instead of a silent no-op (§3.4).
             playWhenReady.value = false
-            audioEngine.rejectPreparation(
-                song.docUri,
-                if (unplayable == SongAvailability.Reason.MISSING) "Audio document is missing" else "Storage is not available",
-            )
+            audioEngine.rejectPreparation(song.docUri, SongAvailability.engineErrorText(unplayable))
             return
         }
         if (skipMissingVariantIfNeeded(entry)) return
@@ -2171,6 +2283,7 @@ class PlaybackController @Inject constructor(
         activeWindow = resolved.window
         // Engine duration = absolute EOS; start = absolute seek (cue + silence + resume).
         audioEngine.prepare(variantUri, resolved.window.endMs, resolved.absoluteStartMs)
+        audioEngine.setWindowEnd(engineWindowEndMs(song, resolved.window))
         beginListen(song)
         Timber.d(
             "Prepared window uri=%s absStart=%d absEnd=%d displayDur=%d",
@@ -2218,14 +2331,14 @@ class PlaybackController @Inject constructor(
         )
     }
 
-    /** Why [song] cannot be opened now (missing / rule-excluded, or its root unreachable), else null. */
-    private fun unplayableReason(song: Song, unavailable: Set<Long> = unavailableRoots.value): SongAvailability.Reason? {
-        val folderRoots = if (song.rootId == null && unavailable.isNotEmpty()) {
+    /** Why [song] cannot be opened now (missing / rule-excluded, or its root unreachable or removed), else null. */
+    private fun unplayableReason(song: Song, blocked: BlockedRoots = blockedRoots.value): SongAvailability.Reason? {
+        val folderRoots = if (song.rootId == null && !blocked.isEmpty) {
             SongAvailability.folderRoots(libraryFolders)
         } else {
             emptyMap()
         }
-        return SongAvailability.unplayableReason(song, unavailable, folderRoots)
+        return SongAvailability.unplayableReason(song, blocked, folderRoots)
     }
 
     /**
@@ -2237,34 +2350,25 @@ class PlaybackController @Inject constructor(
     private suspend fun skipUnplayable(
         entry: QueueEntry,
         reason: SongAvailability.Reason,
-        unavailable: Set<Long>,
+        blocked: BlockedRoots,
     ): Boolean {
         val label = entry.song.title ?: entry.song.fileName
-        val why = when (reason) {
-            SongAvailability.Reason.MISSING -> "the file is missing"
-            SongAvailability.Reason.ROOT_UNAVAILABLE -> "its storage is not available"
-        }
+        val why = SongAvailability.noticeClause(reason)
         val entries = queueRepository.observeQueueWithSongs().first()
         val index = entries.indexOfFirst { it.queueItem.id == entry.queueItem.id }
         val state = queueRepository.observePlaybackState().first()
-        val repeatQueue = state.repeatMode == RepeatMode.QUEUE
+        val playable = UnplayableSkip.nextPlayableIndex(entries.size, index, state.repeatMode == RepeatMode.QUEUE) {
+            unplayableReason(entries[it].song, blocked) == null
+        }
+        if (playable != null) {
+            _notices.tryEmit("Skipped \"$label\": $why.")
+            nextPrepareAutomatic = true
+            queueRepository.setCurrentItem(entries[playable].queueItem.id, 0L)
+            return true
+        }
         if (index >= 0) {
-            var i = index
-            repeat(entries.size - 1) {
-                i += 1
-                if (i >= entries.size) {
-                    if (!repeatQueue) return@repeat
-                    i = 0
-                }
-                if (i < entries.size && unplayableReason(entries[i].song, unavailable) == null) {
-                    _notices.tryEmit("Skipped \"$label\": $why.")
-                    nextPrepareAutomatic = true
-                    queueRepository.setCurrentItem(entries[i].queueItem.id, 0L)
-                    return true
-                }
-            }
             val auto = resolveAutoContinue(entries, state, index)
-            if (auto != null && unplayableReason(auto, unavailable) == null) {
+            if (auto != null && unplayableReason(auto, blocked) == null) {
                 _notices.tryEmit("Skipped \"$label\": $why.")
                 nextPrepareAutomatic = true
                 queueRepository.setCurrentItem(materialiseAuto(auto.id), 0L)
@@ -2349,6 +2453,9 @@ class PlaybackController @Inject constructor(
     }
 
     private suspend fun persistPositionNow() {
+        // BN-124: a held restored row has nothing prepared, so the engine position (0) is not
+        // its position; pause / stop / becoming-noisy must not overwrite the saved one.
+        if (heldUnavailable.value != null) return
         val currentId = queueRepository.observePlaybackState().first().currentQueueItemId ?: return
         val displayPos = activeWindow.toDisplay(audioEngine.state.value.positionMs)
         lastPersistedPositionMs = displayPos
@@ -2474,6 +2581,9 @@ class PlaybackController @Inject constructor(
     }
 }
 
+/** BN-124: a restored current row kept in place while its root [rootId] is unreachable. */
+internal data class HeldUnavailable(val queueItemId: Long, val rootId: Long, val reason: SongAvailability.Reason)
+
 data class PlaybackSession(
     val currentEntry: QueueEntry? = null,
     val queue: List<QueueEntry> = emptyList(),
@@ -2482,6 +2592,11 @@ data class PlaybackSession(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val playWhenReady: Boolean = false,
+    /**
+     * Why the current row cannot play, when it was restored at launch onto an unreachable root
+     * and kept in place (BN-124); null otherwise. UIs render the row as unavailable.
+     */
+    val currentUnavailable: SongAvailability.Reason? = null,
 ) {
     val currentSong: Song? get() = currentEntry?.song
 }

@@ -151,14 +151,24 @@ class ReverbEditSession(
             decaySec = p.decaySec.coerceIn(0.1f, 10f),
             preDelayMs = p.preDelayMs.coerceIn(0f, 200f),
             damping = p.damping.coerceIn(0f, 1f),
+            // §12 R12-07 physical units, as PlaybackDspBuilder plays them: a legacy draft without
+            // dampingHz is migrated from its 0–1 damping (R4.1-08), so the stored cutoff is explicit.
+            size = p.size.coerceIn(ReverbPreset.MIN_SIZE, ReverbPreset.MAX_SIZE),
+            dampingHz = p.effectiveDampingHz.coerceIn(ReverbPreset.MIN_DAMPING_HZ, ReverbPreset.MAX_DAMPING_HZ),
             diffusion = p.diffusion.coerceIn(0f, 0.95f),
             wet = p.wet.coerceIn(0f, 1f),
             dry = p.dry.coerceIn(0f, 1f),
             wetLowCutHz = p.wetLowCutHz.coerceIn(20f, 1000f),
         )
 
-        /** Same audible result: every parameter, ignoring id, name and the built-in flag. */
-        fun sameSound(a: ReverbPreset, b: ReverbPreset): Boolean =
-            a.copy(id = "", name = "", builtIn = false) == b.copy(id = "", name = "", builtIn = false)
+        /**
+         * Same audible result: every parameter, ignoring id, name and the built-in flag. The HF cutoff
+         * is compared as played ([ReverbPreset.effectiveDampingHz]); the legacy 0–1 damping only
+         * matters through it, so a legacy preset and its migrated copy sound the same.
+         */
+        fun sameSound(a: ReverbPreset, b: ReverbPreset): Boolean = audible(a) == audible(b)
+
+        private fun audible(p: ReverbPreset) =
+            p.copy(id = "", name = "", builtIn = false, damping = 0f, dampingHz = p.effectiveDampingHz)
     }
 }

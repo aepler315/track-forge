@@ -23,6 +23,10 @@ interface LibraryRepository {
      */
     fun observeUnavailableRootIds(): Flow<Set<Long>> =
         observeRoots().map { SongAvailability.unavailableRootIds(it) }.distinctUntilChanged()
+
+    /** §5 R5-05 / R5-21: roots whose songs are skipped at prepare (unreachable or removed). */
+    fun observeBlockedRoots(): Flow<BlockedRoots> =
+        observeRoots().map { SongAvailability.blockedRoots(it) }.distinctUntilChanged()
     fun observeFoldersInRoot(rootId: Long): Flow<List<Folder>>
     fun observeAllFolders(): Flow<List<Folder>>
     fun observeAllSongs(): Flow<List<Song>>

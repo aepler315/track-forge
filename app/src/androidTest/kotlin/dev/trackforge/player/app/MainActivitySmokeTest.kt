@@ -56,7 +56,8 @@ class MainActivitySmokeTest {
     fun settings_backRestoresLibrary() {
         compose.onNodeWithContentDescription("Settings").performClick()
         compose.onNodeWithText("Search settings").assertIsDisplayed()
-        compose.onNodeWithText("Music library").assertIsDisplayed()
+        // Root entries are the §19 sections (SettingsSection); "Music library" predates them.
+        compose.onNodeWithText("Audio Engine").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithText("Songs").assertIsDisplayed()
     }

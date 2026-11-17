@@ -21,7 +21,8 @@ import org.junit.jupiter.api.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReverbEditorControllerTest {
 
-    private val userPreset = ReverbPreset(id = "my-room", name = "My room", decaySec = 0.8f, wet = 0.2f)
+    // An explicit cutoff: the store migrates a legacy (dampingHz = null) payload on read.
+    private val userPreset = ReverbPreset(id = "my-room", name = "My room", decaySec = 0.8f, wet = 0.2f, dampingHz = 6_000f)
 
     private class Env(val settings: CountingSettings) {
         val store = ReverbPresetStore(settings)
@@ -62,6 +63,31 @@ class ReverbEditorControllerTest {
         settle()
         assertThat(e.store.getWorking().decaySec).isEqualTo(2.5f)
         assertThat(c.model.value.dirty).isTrue()
+    }
+
+    @Test
+    fun `size and damping cutoff edits, a loaded preset's values and Revert all carry through`() = runTest {
+        val e = env(bindWiredTo = null)
+        val entry = e.store.getWorking()
+        val c = controller(e)
+        runCurrent()
+        c.mutate { m -> m.edit { it.copy(size = 1.4f, dampingHz = 3_000f) } }
+        settle()
+        assertThat(e.store.getWorking().size).isEqualTo(1.4f)
+        assertThat(e.store.getWorking().dampingHz).isEqualTo(3_000f)
+        assertThat(c.model.value.dirty).isTrue()
+
+        val hall = e.store.getById("hall")!!
+        c.mutate { it.loadSound(hall) }
+        settle()
+        assertThat(e.store.getWorking().size).isEqualTo(hall.size)
+        assertThat(e.store.getWorking().dampingHz).isEqualTo(hall.dampingHz)
+
+        c.revert().join()
+        settle()
+        assertThat(e.store.getWorking().size).isEqualTo(entry.size)
+        assertThat(e.store.getWorking().effectiveDampingHz).isEqualTo(entry.effectiveDampingHz)
+        assertThat(c.model.value.dirty).isFalse()
     }
 
     @Test
@@ -154,7 +180,8 @@ class ReverbEditorControllerTest {
         val e = env(bindWiredTo = "plate")
         val c = controller(e)
         runCurrent()
-        c.mutate { m -> m.edit { it.copy(damping = 0.1f) } }
+        // The Damping slider sets the Hz cutoff; legacy 0–1 damping is inaudible once a cutoff is set.
+        c.mutate { m -> m.edit { it.copy(dampingHz = 2_000f) } }
         settle()
         assertThat(c.target.value).isInstanceOf(ReverbEditTarget.BoundPreset::class.java)
         assertThat(e.profiles.resolve(OutputProfile.KEY_WIRED).reverbPresetId).startsWith("custom-reverb-")

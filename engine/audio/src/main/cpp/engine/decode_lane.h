@@ -91,9 +91,17 @@ public:
     bool IsOpen() const { return open_.load(std::memory_order_acquire); }
     bool DecodeFailed() const { return decode_failed_.load(std::memory_order_acquire); }
     bool Drained() const { return Eos() && !SeekPending() && ring_->available_read() == 0; }
-    bool Ready(int frames) const { return !SeekPending() && (eos_.load(std::memory_order_acquire) || ring_->available_read() >= static_cast<size_t>(frames) * kEngineChannels); }
+    bool Ready(int frames) const { return !test_stalled_.load(std::memory_order_acquire) && !SeekPending() && (eos_.load(std::memory_order_acquire) || ring_->available_read() >= static_cast<size_t>(frames) * kEngineChannels); }
     bool SeekPending() const { return seek_generation_.load(std::memory_order_acquire) != seek_ack_.load(std::memory_order_acquire); }
     bool Eos() const { return eos_.load(std::memory_order_acquire); }
+    /**
+     * True once the consumer has pulled decoded PCM from this lane since it was
+     * opened (a seek or pause does not clear it). A lane that has never sounded may
+     * be re-decoded under a new window end without anything audible changing.
+     */
+    bool HasSounded() const { return sounded_.load(std::memory_order_acquire); }
+    /** Host tests: report not-ready (a decode that fell behind) while set. */
+    void SetStalledForTest(bool stalled) { test_stalled_.store(stalled, std::memory_order_release); }
 
     /**
      * Source-time position (ms). At 1.0× tempo this equals engine-time when rates
@@ -167,6 +175,8 @@ private:
     std::atomic<bool> open_{false};
     std::atomic<bool> decode_failed_{false};
     std::atomic<bool> eos_{false};
+    std::atomic<bool> sounded_{false};
+    std::atomic<bool> test_stalled_{false};
     RealtimeGate consume_gate_;
     std::atomic<uint64_t> seek_generation_{0}, seek_ack_{0};
     std::atomic<int64_t> seek_ms_{0};

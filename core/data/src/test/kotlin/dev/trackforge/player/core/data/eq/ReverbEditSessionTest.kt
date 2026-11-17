@@ -13,7 +13,8 @@ import org.junit.jupiter.api.Test
 /** §12 [R12-22]: reverb-editor edits write where the active route's reverb comes from (BN-164). */
 class ReverbEditSessionTest {
 
-    private val userPreset = ReverbPreset(id = "my-room", name = "My room", decaySec = 0.8f, wet = 0.2f)
+    // An explicit cutoff: the store migrates a legacy (dampingHz = null) payload on read.
+    private val userPreset = ReverbPreset(id = "my-room", name = "My room", decaySec = 0.8f, wet = 0.2f, dampingHz = 6_000f)
 
     private class Env(val settings: MapSettings) {
         val store = ReverbPresetStore(settings)
@@ -119,6 +120,66 @@ class ReverbEditSessionTest {
         assertThat(w.decaySec).isEqualTo(10f)
         assertThat(w.diffusion).isEqualTo(0.95f)
         assertThat(w.wetLowCutHz).isEqualTo(20f)
+    }
+
+    @Test
+    fun `size and damping cutoff are written and played end to end`() = runTest {
+        val e = env(bindWiredTo = "my-room")
+        val session = e.factory.open(OutputProfile.KEY_WIRED)
+        session.push(session.snapshot.copy(size = 1.3f, dampingHz = 4_200f))
+
+        val stored = e.store.getById("my-room")!!
+        assertThat(stored.size).isEqualTo(1.3f)
+        assertThat(stored.dampingHz).isEqualTo(4_200f)
+        val config = e.played(OutputProfile.KEY_WIRED)
+        assertThat(config.reverbSize).isEqualTo(1.3f)
+        assertThat(config.reverbDampingHz).isEqualTo(4_200f)
+    }
+
+    @Test
+    fun `out-of-range size and damping cutoff are clamped to the ReverbPreset limits`() = runTest {
+        val e = env(bindWiredTo = null)
+        val session = e.factory.open(OutputProfile.KEY_WIRED)
+        session.push(session.snapshot.copy(size = 9f, dampingHz = 50f))
+        var w = e.store.getWorking()
+        assertThat(w.size).isEqualTo(ReverbPreset.MAX_SIZE)
+        assertThat(w.dampingHz).isEqualTo(ReverbPreset.MIN_DAMPING_HZ)
+
+        session.push(session.snapshot.copy(size = 0.01f, dampingHz = 96_000f))
+        w = e.store.getWorking()
+        assertThat(w.size).isEqualTo(ReverbPreset.MIN_SIZE)
+        assertThat(w.dampingHz).isEqualTo(ReverbPreset.MAX_DAMPING_HZ)
+    }
+
+    @Test
+    fun `a legacy draft without a cutoff is stored migrated and sounds the same`() {
+        val legacy = ReverbPreset(name = "Old", damping = 0.5f, dampingHz = null)
+        val clean = ReverbEditSession.clamp(legacy)
+        assertThat(clean.dampingHz).isEqualTo(ReverbPreset.legacyDampingToHz(0.5f))
+        assertThat(ReverbEditSession.sameSound(legacy, legacy.migrated())).isTrue()
+        assertThat(ReverbEditSession.sameSound(legacy, legacy.copy(size = 1.2f))).isFalse()
+        assertThat(ReverbEditSession.sameSound(legacy.migrated(), legacy.copy(dampingHz = 9_000f))).isFalse()
+    }
+
+    @Test
+    fun `a size or cutoff change forks a built-in and Revert restores the built-in's values`() = runTest {
+        val e = env(bindWiredTo = "cathedral")
+        val cathedral = e.store.getById("cathedral")!!
+        val session = e.factory.open(OutputProfile.KEY_WIRED)
+
+        session.push(session.snapshot.copy(dampingHz = 2_000f))
+        val forkId = e.profiles.resolve(OutputProfile.KEY_WIRED).reverbPresetId!!
+        assertThat(forkId).startsWith("custom-reverb-")
+        val fork = e.store.getById(forkId)!!
+        assertThat(fork.dampingHz).isEqualTo(2_000f)
+        assertThat(fork.size).isEqualTo(cathedral.size) // the untouched size travels with the fork
+        assertThat(e.played(OutputProfile.KEY_WIRED).reverbDampingHz).isEqualTo(2_000f)
+
+        session.revert()
+        assertThat(e.profiles.resolve(OutputProfile.KEY_WIRED).reverbPresetId).isEqualTo("cathedral")
+        val config = e.played(OutputProfile.KEY_WIRED)
+        assertThat(config.reverbSize).isEqualTo(cathedral.size)
+        assertThat(config.reverbDampingHz).isEqualTo(cathedral.dampingHz)
     }
 
     @Test

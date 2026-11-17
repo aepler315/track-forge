@@ -23,9 +23,10 @@ import javax.inject.Singleton
  * App-level scan triggers (§5 R5-04, R5-13, §19.1 Scan on launch, scanner-rule settings).
  *
  * - [onLaunch]: reconciles every enabled root's availability against the persisted grants and
- *   mounted volumes (R5-04), then enqueues the scan-on-launch QUICK scan with KEEP — throttled
- *   by the newest `roots.lastSeenAt`, so service/widget process starts right after a scan do
- *   not rescan.
+ *   mounted volumes (R5-04), restores readable non-OK roots to OK ([RootRecovery]), starts the
+ *   volume-mount recovery trigger, then enqueues the scan-on-launch QUICK scan with KEEP —
+ *   throttled by the newest `roots.lastSeenAt`, so service/widget process starts right after a
+ *   scan do not rescan.
  * - [observeScannerRules]: a change to a §19.1 scanner-rule setting (.nomedia, ignore
  *   patterns, minimum duration, cue split/hide, matcher suffixes / lenient track numbers)
  *   enqueues one debounced QUICK scan.
@@ -37,10 +38,21 @@ class LibraryScanTriggers @Inject constructor(
     private val rootAccess: RootAccess,
     private val scheduler: ScanScheduler,
     @ApplicationScope private val scope: CoroutineScope,
+    private val recovery: RootRecovery = RootRecovery.None,
+    private val volumeMounts: VolumeMountSource = VolumeMountSource.None,
 ) {
     private val rulesObserved = AtomicBoolean(false)
 
     fun onLaunch() {
+        volumeMounts.start {
+            scope.launch {
+                try {
+                    recovery.recover()
+                } catch (t: Throwable) {
+                    Timber.e(t, "Root recovery after a volume mount failed")
+                }
+            }
+        }
         scope.launch {
             try {
                 reconcileAvailability()
@@ -57,7 +69,11 @@ class LibraryScanTriggers @Inject constructor(
         }
     }
 
-    /** R5-04: record PERMISSION_LOST / UNMOUNTED now; a root only returns to OK by enumerating. */
+    /**
+     * R5-04: record PERMISSION_LOST / UNMOUNTED now. A recorded non-OK root returns to OK only
+     * through a successful enumeration or [RootRecovery] (check passes AND the tree root document
+     * is readable, BN-120) — never on the check alone.
+     */
     suspend fun reconcileAvailability() {
         for (root in rootDao.getAllEnabled()) {
             val availability = rootAccess.check(root)
@@ -65,6 +81,7 @@ class LibraryScanTriggers @Inject constructor(
                 rootDao.setAvailability(root.id, availability)
             }
         }
+        recovery.recover()
     }
 
     @OptIn(FlowPreview::class)

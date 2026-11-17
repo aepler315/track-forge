@@ -3,6 +3,7 @@ package dev.trackforge.player.feature.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.trackforge.player.core.data.eq.EqSwapGeneration
 import dev.trackforge.player.core.data.eq.EqEditSessionFactory
 import dev.trackforge.player.core.data.eq.EqEditTarget
 import dev.trackforge.player.core.data.output.AudioRouteMonitor
@@ -53,6 +54,7 @@ class EqBandEditorViewModel @Inject constructor(
     settings: SettingsRepository,
     engine: AudioEngine,
     @ApplicationScope private val appScope: CoroutineScope,
+    private val eqSwaps: EqSwapGeneration,
 ) : ViewModel() {
 
     private val controller = MutableStateFlow<EqEditorController?>(null)
@@ -81,7 +83,7 @@ class EqBandEditorViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             val session = sessions.open(routeMonitor.deviceKey.value)
-            controller.value = EqEditorController(viewModelScope, session, flushScope = appScope)
+            controller.value = EqEditorController(viewModelScope, session, flushScope = appScope, swaps = eqSwaps)
         }
     }
 

@@ -294,8 +294,18 @@ class NowPlayingViewModel @Inject constructor(
             }
         }
         .let { inner ->
-            combine(inner, privacy.state, playbackController.engineError) { ui, priv, error ->
-                ui.copy(incognito = priv.manualIncognito, playbackError = error?.let { "Playback failed. Select a track to retry." })
+            combine(
+                inner,
+                privacy.state,
+                playbackController.engineError,
+                presentation.phone.map { it.currentUnavailable != null }.distinctUntilChanged(),
+            ) { ui, priv, error, unavailable ->
+                ui.copy(
+                    incognito = priv.manualIncognito,
+                    playbackError = error?.let { "Playback failed. Select a track to retry." }
+                        // BN-124: a restored row held on an unreachable root.
+                        ?: if (unavailable) "Storage not available. Reconnect it, or press Play to skip." else null,
+                )
             }
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, NowPlayingUiState())

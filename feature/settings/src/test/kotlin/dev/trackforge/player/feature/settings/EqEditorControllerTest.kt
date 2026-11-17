@@ -4,6 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import dev.trackforge.player.core.data.eq.EqEditSessionFactory
 import dev.trackforge.player.core.data.eq.EqEditTarget
 import dev.trackforge.player.core.data.eq.EqPresetStore
+import dev.trackforge.player.core.data.eq.EqSwapGeneration
 import dev.trackforge.player.core.data.output.OutputProfileStore
 import dev.trackforge.player.core.model.EqBandSpec
 import dev.trackforge.player.core.model.EqPreset
@@ -56,6 +57,65 @@ class EqEditorControllerTest {
     private suspend fun TestScope.controller(e: Env): EqEditorController {
         val session = e.factory.open(OutputProfile.KEY_WIRED)
         return EqEditorController(backgroundScope, session, throttleMs = 50)
+    }
+
+    private suspend fun TestScope.controller(e: Env, swaps: EqSwapGeneration): EqEditorController =
+        EqEditorController(backgroundScope, e.factory.open(OutputProfile.KEY_WIRED), throttleMs = 50, swaps = swaps)
+
+    @Test
+    fun `an audible A-B toggle announces a chain swap before its write (R12-15)`() = runTest {
+        val e = env(bindWiredTo = null)
+        val swaps = EqSwapGeneration()
+        val c = controller(e, swaps)
+        runCurrent()
+        c.mutate { it.setPreamp(-6f) } // B differs from A
+        settle()
+        assertThat(swaps.current).isEqualTo(0) // an edit ramps
+
+        c.mutate { it.toggleAb() }
+        settle()
+        assertThat(swaps.current).isEqualTo(1)
+        assertThat(e.store.getWorking().preampDb).isEqualTo(0f) // A is heard
+
+        c.mutate { it.dragBand(0, 200f, 4f, null) } // a drag on A ramps
+        settle()
+        assertThat(swaps.current).isEqualTo(1)
+
+        c.mutate { it.toggleAb() }
+        settle()
+        assertThat(swaps.current).isEqualTo(2)
+        assertThat(e.store.getWorking().preampDb).isEqualTo(-6f)
+    }
+
+    @Test
+    fun `a toggle between identical slots neither writes nor swaps`() = runTest {
+        val e = env(bindWiredTo = null)
+        val swaps = EqSwapGeneration()
+        val c = controller(e, swaps)
+        runCurrent()
+        c.mutate { it.toggleAb() }
+        settle()
+        assertThat(e.settings.writes).isEmpty()
+        assertThat(swaps.current).isEqualTo(0)
+        c.mutate { it.setPreamp(-3f) } // an edit on the newly heard slot is not a swap
+        settle()
+        assertThat(swaps.current).isEqualTo(0)
+    }
+
+    @Test
+    fun `an audible Revert is a swap, a silent one is not`() = runTest {
+        val e = env(bindWiredTo = null)
+        val swaps = EqSwapGeneration()
+        val c = controller(e, swaps)
+        runCurrent()
+        c.revert().join()
+        assertThat(swaps.current).isEqualTo(0)
+        c.mutate { it.setPreamp(-9f) }
+        settle()
+        c.revert().join()
+        settle()
+        assertThat(swaps.current).isEqualTo(1)
+        assertThat(e.store.getWorking().preampDb).isEqualTo(0f)
     }
 
     @Test

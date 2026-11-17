@@ -44,8 +44,17 @@ internal class CountingTagExtractor(
 }
 
 /** Root access whose answer per root id can be changed between scans. */
-internal class FakeRootAccess(var byRootId: Map<Long, RootAvailability> = emptyMap()) : RootAccess {
+internal class FakeRootAccess(
+    var byRootId: Map<Long, RootAvailability> = emptyMap(),
+    /** Roots whose tree-root document query succeeds ([RootAccess.probe]). */
+    var readable: Set<Long> = emptySet(),
+) : RootAccess {
+    val probed = mutableListOf<Long>()
     override suspend fun check(root: Root): RootAvailability = byRootId[root.id] ?: RootAvailability.OK
+    override suspend fun probe(root: Root): Boolean {
+        probed += root.id
+        return root.id in readable
+    }
 }
 
 /** A real-Room [FolderScanner] over [tree] — the shape every scanner test needs. */

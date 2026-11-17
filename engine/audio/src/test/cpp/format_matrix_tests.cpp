@@ -41,6 +41,9 @@ const Format kFormats[] = {
 
 void Wait(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
+/** ~3 s of 1 ms retries with nothing advancing: far above any refill or gate overlap (BN-165). */
+constexpr int kMaxStalledRenders = 3000;
+
 /** Integer sample for frame i: decodes to (i + 1) / K exactly (see Decode). */
 int32_t IndexCode(const Format& f, int64_t i) {
     const int64_t v = i + 1;
@@ -90,9 +93,23 @@ std::vector<float> RenderUntil(int maxFrames, Done done, OnChunk onChunk) {
     std::vector<float> out;
     std::vector<float> chunk(512);
     int guard = 0;
+    int stalled = 0;  // consecutive renders that advanced nothing (gate held or clock held)
     while (static_cast<int>(out.size() / 2) < maxFrames && guard++ < 20000) {
         const int rendered = e.RenderOffline(chunk.data(), 256);
-        if (rendered == 0 || e.IsBuffering()) { Wait(1); continue; }
+        if (rendered == 0 || e.IsBuffering()) {
+            // Retries are bounded: a gate or an R8.3-05 clock hold that never frees is a real
+            // stall and must fail the case, not be skipped until the outer guard runs out.
+            if (++stalled > kMaxStalledRenders) {
+                std::fprintf(stderr, "FAIL: render stalled for %d consecutive retries (%s, rendered=%d buffering=%d)
+",
+                             stalled, g_case.c_str(), rendered, e.IsBuffering() ? 1 : 0);
+                ++failures;
+                break;
+            }
+            Wait(1);
+            continue;
+        }
+        stalled = 0;
         out.insert(out.end(), chunk.begin(), chunk.end());
         onChunk();
         if (done()) break;

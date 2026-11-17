@@ -47,4 +47,27 @@ class PlaybackPresentationTest {
         runCurrent()
         assertThat(projection.phone.value.queue).isEmpty()
     }
+
+    @Test
+    fun `held unavailability is kept for a visible current row and scrubbed for a hidden one`() = runTest {
+        val entry = QueueEntry(QueueItem(10, 1, 0, QueueItemSource.APPEND),
+            Song(id = 1, folderId = 2, normKey = "k", fileName = "a.wav", docUri = "file://a",
+                title = "A", artist = null, albumArtist = null, album = null, durationMs = 1000))
+        val sessions = MutableStateFlow(PlaybackSession(currentEntry = entry, queue = listOf(entry),
+            playbackState = PlaybackState(currentQueueItemId = 10),
+            currentUnavailable = dev.trackforge.player.core.data.SongAvailability.Reason.ROOT_UNAVAILABLE))
+        val folders = MutableStateFlow(listOf(Folder(id = 2, rootId = 1, relPath = "A")))
+        val privacyState = MutableStateFlow(PrivacyState(revealed = false))
+        val controller = mockk<PlaybackController> { every { session } returns sessions }
+        val library = mockk<LibraryRepository> { every { observeAllFolders() } returns folders }
+        val privacy = mockk<PrivacyController> { every { state } returns privacyState }
+        val projection = PlaybackPresentation(controller, library, privacy, backgroundScope)
+        runCurrent()
+        assertThat(projection.phone.value.currentUnavailable)
+            .isEqualTo(dev.trackforge.player.core.data.SongAvailability.Reason.ROOT_UNAVAILABLE)
+        folders.value = listOf(Folder(id = 2, rootId = 1, relPath = "A", flags = FolderFlag.PRIVATE.bit))
+        runCurrent()
+        assertThat(projection.phone.value.currentSong).isNull()
+        assertThat(projection.phone.value.currentUnavailable).isNull()
+    }
 }

@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.trackforge.player.core.data.eq.EqSwapGeneration
 import dev.trackforge.player.core.data.eq.AutoEqImporter
 import dev.trackforge.player.core.data.eq.EqPresetStore
 import dev.trackforge.player.core.data.eq.WseqCodec
@@ -40,6 +41,7 @@ data class EqPresetsUiState(
 class EqPresetsViewModel @Inject constructor(
     private val store: EqPresetStore,
     private val importer: WseqImporter,
+    private val eqSwaps: EqSwapGeneration,
 ) : ViewModel() {
 
     private val showAutoEq = MutableStateFlow(false)
@@ -84,6 +86,8 @@ class EqPresetsViewModel @Inject constructor(
 
     fun loadIntoWorking(id: String) {
         viewModelScope.launch {
+            // R12-15: loading a preset is a chain swap (crossfade), announced before the write.
+            eqSwaps.bump()
             if (store.loadIntoWorking(id)) {
                 message.value = "Loaded into band editor"
             } else {
