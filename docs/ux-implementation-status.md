@@ -1,13 +1,19 @@
-# UX implementation status — October 7, 2026
+# UX implementation status — October 7, 2026 (settings items refreshed November 16, 2026)
+
+> **Update 2026-11-16 (P5 settings/output):** the settings root now shows the sixteen §19 entries directly
+> (task groups retired, BN-009); search hits jump to and flash the setting; registry keys carry an
+> availability state and non-available keys render disabled with "Arrives in Mx"/"Deferred" (R19-03, BN-027);
+> Quick rescan (planned) and Full rescan (available) are separate rows; "Library tabs" is now
+> "Library views" (BN-002). Lines below that contradict this are historical.
 
 ## Implemented foundation
 
 - Four stable primary destinations: Library, Folders, Playlists, Search.
 - Artists, Albums and Songs are Library views; legacy order/visibility settings remain compatible.
 - Settings, music-source management, Queue and Now Playing open above the browse context.
-- Settings organized into seven task-based groups without changing stored preference keys.
-- Unavailable settings actions/editors are disabled and explained rather than silently doing nothing.
-- One library scan action is exposed instead of duplicate quick/full scan promises.
+- ~~Settings organized into seven task-based groups~~ — superseded 2026-11-16: sixteen §19 root entries.
+- Unavailable settings (every control type, via registry availability) are disabled and labelled with their milestone rather than silently doing nothing.
+- Full rescan is available; Quick rescan is listed disabled ("Arrives in M1") until the scanner diffs by (relPath, size, mtime).
 - Empty library screens link directly to music folder setup.
 - Folders browses playable music with private-folder filtering; source management is separate.
 - Songs has visible overflow buttons, new-playlist creation, submenu return and working Practice access.
@@ -48,7 +54,7 @@
 - Cleaner accessible queue reorder controls (existing Move up/Move down actions remain available).
 - Broader success/error feedback for import/export and shared song actions.
 - Compact-screen transport prioritization and a fully focused Practice workspace.
-- Complete availability audit of settings consumers, detailed editors and dependencies.
+- ~~Complete availability audit of settings consumers~~ — done 2026-11-16 (consumer-scan test in SettingsRegistryTest). Remaining: setting dependencies (e.g. auto-cycle interval while auto-cycle is off).
 - Setup progress, scan completion and lost-folder-permission recovery.
 - Device verification on a supported Espresso/device combination, including TalkBack, large text,
   landscape, privacy regression, process recreation and practice/playback journeys.
