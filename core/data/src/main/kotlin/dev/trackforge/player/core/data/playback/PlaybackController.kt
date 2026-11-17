@@ -14,6 +14,7 @@ import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.QueueEntry
 import dev.trackforge.player.core.data.QueueOps
 import dev.trackforge.player.core.data.QueueRepository
+import dev.trackforge.player.core.data.BlockedRoots
 import dev.trackforge.player.core.data.SongAvailability
 import dev.trackforge.player.core.data.output.AudioRouteMonitor
 import dev.trackforge.player.core.data.stats.ListenEndReason
@@ -107,16 +108,17 @@ class PlaybackController @Inject constructor(
     private var prefetchFailedUri: String? = null
     /** True while the host itself moves the current row onto the pending lane (no disarm). */
     private var transitionInFlight = false
-    /** DSP for the incoming song was already pushed (crossfade start) — skip on adopt. */
-    private var dspPushedForNext = false
     /** When true, the currentId collector must not re-prepare (gapless adopt). */
     private var suppressPrepareForUri: String? = null
     /** Next prepare comes from an automatic advance — long-track memory must not apply (R9-13). */
     private var nextPrepareAutomatic = false
 
-    /** §5 R5-05: enabled roots that cannot be reached, held hot (no per-tick root reads). */
-    private val unavailableRoots: StateFlow<Set<Long>> = libraryRepository.observeUnavailableRootIds()
-        .stateIn(scope, SharingStarted.Eagerly, emptySet())
+    /**
+     * §5 R5-05 / R5-21: unreachable and removed roots, held hot (no per-tick root reads). Songs of
+     * either are skipped at prepare with a toast.
+     */
+    private val blockedRoots: StateFlow<BlockedRoots> = libraryRepository.observeBlockedRoots()
+        .stateIn(scope, SharingStarted.Eagerly, BlockedRoots())
 
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
@@ -1706,9 +1708,11 @@ class PlaybackController @Inject constructor(
                 queueRepository.setCurrentItem(entry.queueItem.id, positionMs = display)
             }
             audioEngine.clearTransitionComplete()
-            val pushDsp = !dspPushedForNext
             clearPrefetchState()
-            if (pushDsp) applyDspForSong(entry.song)
+            // The incoming song's front end already runs its own DSP (configureNextDsp at
+            // pre-open); re-applying here keeps lastDspSong/generation on the new song so a
+            // later reapplyDsp targets it.
+            applyDspForSong(entry.song)
             stopTrainerIfSongChanged(entry.song.id)
             beginListen(entry.song)
             Timber.d("Adopted transitioned track kind=%s uri=%s", kind, uri)
@@ -1744,7 +1748,6 @@ class PlaybackController @Inject constructor(
         prefetchedKey = null
         prefetchPlan = null
         gaplessArmed = false
-        dspPushedForNext = false
     }
 
     // --- shuffle / repeat ---------------------------------------------------------------------
@@ -1847,7 +1850,7 @@ class PlaybackController @Inject constructor(
         val type = state.contextType ?: return emptyList()
         val id = state.contextId.orEmpty()
         val eligible = if (type == PlaybackContext.ALL_SONGS) globalEligible ?: restoredEligible() else null
-        val unavailable = unavailableRoots.value
+        val unavailable = blockedRoots.value.all
         val key = PoolKey(type, id, eligible, unavailable)
         poolCache?.let { (k, v) -> if (k == key) return v }
         val listIds = if (PlaybackContext.isCompactListId(id)) contextStore.listFor(id) ?: emptyList() else null
@@ -2119,17 +2122,14 @@ class PlaybackController @Inject constructor(
         stopTrainerIfSongChanged(song.id)
         // Fresh root read (once per prepare, not per tick): a cold start can prepare the restored
         // item before the hot availability flow has emitted.
-        val unavailableNow = libraryRepository.observeUnavailableRootIds().first()
-        val unplayable = unplayableReason(song, unavailableNow)
+        val blockedNow = libraryRepository.observeBlockedRoots().first()
+        val unplayable = unplayableReason(song, blockedNow)
         if (unplayable != null) {
-            // §5 R5-05 / R5-20: skip forward to the next playable row with a toast.
-            if (skipUnplayable(entry, unplayable, unavailableNow)) return
+            // §5 R5-05 / R5-20 / R5-21: skip forward to the next playable row with a toast.
+            if (skipUnplayable(entry, unplayable, blockedNow)) return
             // Nothing playable after it: surface the error instead of a silent no-op (§3.4).
             playWhenReady.value = false
-            audioEngine.rejectPreparation(
-                song.docUri,
-                if (unplayable == SongAvailability.Reason.MISSING) "Audio document is missing" else "Storage is not available",
-            )
+            audioEngine.rejectPreparation(song.docUri, SongAvailability.engineErrorText(unplayable))
             return
         }
         if (skipMissingVariantIfNeeded(entry)) return
@@ -2218,14 +2218,14 @@ class PlaybackController @Inject constructor(
         )
     }
 
-    /** Why [song] cannot be opened now (missing / rule-excluded, or its root unreachable), else null. */
-    private fun unplayableReason(song: Song, unavailable: Set<Long> = unavailableRoots.value): SongAvailability.Reason? {
-        val folderRoots = if (song.rootId == null && unavailable.isNotEmpty()) {
+    /** Why [song] cannot be opened now (missing / rule-excluded, or its root unreachable or removed), else null. */
+    private fun unplayableReason(song: Song, blocked: BlockedRoots = blockedRoots.value): SongAvailability.Reason? {
+        val folderRoots = if (song.rootId == null && !blocked.isEmpty) {
             SongAvailability.folderRoots(libraryFolders)
         } else {
             emptyMap()
         }
-        return SongAvailability.unplayableReason(song, unavailable, folderRoots)
+        return SongAvailability.unplayableReason(song, blocked, folderRoots)
     }
 
     /**
@@ -2237,34 +2237,25 @@ class PlaybackController @Inject constructor(
     private suspend fun skipUnplayable(
         entry: QueueEntry,
         reason: SongAvailability.Reason,
-        unavailable: Set<Long>,
+        blocked: BlockedRoots,
     ): Boolean {
         val label = entry.song.title ?: entry.song.fileName
-        val why = when (reason) {
-            SongAvailability.Reason.MISSING -> "the file is missing"
-            SongAvailability.Reason.ROOT_UNAVAILABLE -> "its storage is not available"
-        }
+        val why = SongAvailability.noticeClause(reason)
         val entries = queueRepository.observeQueueWithSongs().first()
         val index = entries.indexOfFirst { it.queueItem.id == entry.queueItem.id }
         val state = queueRepository.observePlaybackState().first()
-        val repeatQueue = state.repeatMode == RepeatMode.QUEUE
+        val playable = UnplayableSkip.nextPlayableIndex(entries.size, index, state.repeatMode == RepeatMode.QUEUE) {
+            unplayableReason(entries[it].song, blocked) == null
+        }
+        if (playable != null) {
+            _notices.tryEmit("Skipped \"$label\": $why.")
+            nextPrepareAutomatic = true
+            queueRepository.setCurrentItem(entries[playable].queueItem.id, 0L)
+            return true
+        }
         if (index >= 0) {
-            var i = index
-            repeat(entries.size - 1) {
-                i += 1
-                if (i >= entries.size) {
-                    if (!repeatQueue) return@repeat
-                    i = 0
-                }
-                if (i < entries.size && unplayableReason(entries[i].song, unavailable) == null) {
-                    _notices.tryEmit("Skipped \"$label\": $why.")
-                    nextPrepareAutomatic = true
-                    queueRepository.setCurrentItem(entries[i].queueItem.id, 0L)
-                    return true
-                }
-            }
             val auto = resolveAutoContinue(entries, state, index)
-            if (auto != null && unplayableReason(auto, unavailable) == null) {
+            if (auto != null && unplayableReason(auto, blocked) == null) {
                 _notices.tryEmit("Skipped \"$label\": $why.")
                 nextPrepareAutomatic = true
                 queueRepository.setCurrentItem(materialiseAuto(auto.id), 0L)

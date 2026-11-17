@@ -2054,6 +2054,79 @@ class PlaybackControllerTest {
     }
 
     @Test
+    fun `a rule-excluded song is skipped with its own toast`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val controller = controller(queue, engine, scope)
+        val notices = mutableListOf<String>()
+        val collector = scope.launch { controller.notices.collect { notices += it } }
+        queue.seedSongs(sampleSong(1, 30_000).copy(excluded = true), sampleSong(2, 30_000))
+
+        controller.playSongIds(listOf(1L, 2L))
+        scope.runCurrent()
+
+        assertThat(controller.session.value.currentEntry?.song?.id).isEqualTo(2L)
+        assertThat(notices).containsExactly("Skipped \"Song 1\": a scanner rule excludes it.")
+        collector.cancel()
+    }
+
+    @Test
+    fun `a queued song of a removed root is skipped with a toast instead of an engine prepare`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val library = FakeLibraryRepository()
+        library.roots.value = listOf(
+            dev.trackforge.player.core.model.Root(
+                id = 7,
+                type = dev.trackforge.player.core.model.RootType.MAIN,
+                treeUri = "gone",
+                enabled = false,
+                removed = true,
+            ),
+            dev.trackforge.player.core.model.Root(id = 8, type = dev.trackforge.player.core.model.RootType.MAIN, treeUri = "int"),
+        )
+        val controller = controller(queue, engine, scope, library)
+        val notices = mutableListOf<String>()
+        val collector = scope.launch { controller.notices.collect { notices += it } }
+        queue.seedSongs(
+            sampleSong(1, 30_000, uri = "content://gone/1").copy(rootId = 7),
+            sampleSong(2, 30_000, uri = "content://int/2").copy(rootId = 8),
+        )
+        scope.runCurrent()
+
+        controller.playSongIds(listOf(1L, 2L))
+        scope.runCurrent()
+
+        assertThat(controller.session.value.currentEntry?.song?.id).isEqualTo(2L)
+        assertThat(engine.state.value.preparedUri).isEqualTo("content://int/2")
+        assertThat(notices).containsExactly("Skipped \"Song 1\": its music folder was removed.")
+        collector.cancel()
+    }
+
+    @Test
+    fun `without repeat the skip stops at the queue end instead of replaying earlier rows`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val controller = controller(queue, engine, scope)
+        val notices = mutableListOf<String>()
+        val collector = scope.launch { controller.notices.collect { notices += it } }
+        queue.seedSongs(sampleSong(1, 30_000), sampleSong(2, 30_000), sampleSong(3, 30_000).copy(missing = true))
+
+        controller.playSongIds(listOf(1L, 2L, 3L))
+        scope.runCurrent()
+        controller.playQueueItem(controller.session.value.queue[2].queueItem.id)
+        scope.runCurrent()
+
+        // Song 3 is the last row: rows 1 and 2 are history, not wrap targets.
+        assertThat(notices).containsExactly("Can't play \"Song 3\": the file is missing.")
+        assertThat(engine.state.value.isPlaying).isFalse()
+        collector.cancel()
+    }
+
+    @Test
     fun `missing selection releases previous audio instead of relabeling it`() = runTest {
         val scope = TestScope(StandardTestDispatcher())
         val queue = FakeQueueRepository();val engine=SimulatedAudioEngine(scope)

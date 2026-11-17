@@ -39,12 +39,65 @@ object SongAvailability {
         return songs.filter { isRootUnavailable(it, unavailableRoots, folderRoots) }.mapTo(HashSet()) { it.id }
     }
 
-    /** Why [song] cannot be prepared, or null when it can (§5 R5-05 / R5-20 prepare skip). */
-    fun unplayableReason(song: Song, unavailableRoots: Set<Long>, folderRoots: Map<Long, Long> = emptyMap()): Reason? = when {
-        song.missing || song.excluded -> Reason.MISSING
-        isRootUnavailable(song, unavailableRoots, folderRoots) -> Reason.ROOT_UNAVAILABLE
-        else -> null
+    /** Roots whose songs cannot be opened at prepare (§5 R5-05, R5-21): see [BlockedRoots]. */
+    fun blockedRoots(roots: List<Root>): BlockedRoots = BlockedRoots(
+        unavailable = unavailableRootIds(roots),
+        removed = roots.filter { it.removed }.mapTo(HashSet()) { it.id },
+    )
+
+    /**
+     * Why [song] cannot be prepared, or null when it can (§5 R5-05 / R5-19 / R5-20 / R5-21
+     * prepare skip). Order: a rule-excluded row reads EXCLUDED even when it is also flagged
+     * missing (the rule is the reason it is hidden), then MISSING, then a removed root, then an
+     * unreachable one.
+     */
+    fun unplayableReason(song: Song, blocked: BlockedRoots, folderRoots: Map<Long, Long> = emptyMap()): Reason? {
+        if (song.excluded) return Reason.EXCLUDED
+        if (song.missing) return Reason.MISSING
+        if (blocked.isEmpty) return null
+        val rootId = rootIdOf(song, folderRoots) ?: return null
+        return when (rootId) {
+            in blocked.removed -> Reason.ROOT_REMOVED
+            in blocked.unavailable -> Reason.ROOT_UNAVAILABLE
+            else -> null
+        }
     }
 
-    enum class Reason { MISSING, ROOT_UNAVAILABLE }
+    /** [unplayableReason] with only unreachable roots known (no removed roots). */
+    fun unplayableReason(song: Song, unavailableRoots: Set<Long>, folderRoots: Map<Long, Long> = emptyMap()): Reason? =
+        unplayableReason(song, BlockedRoots(unavailable = unavailableRoots), folderRoots)
+
+    /** The toast / error clause for [reason] ("Skipped \"X\": <clause>."). */
+    fun noticeClause(reason: Reason): String = when (reason) {
+        Reason.MISSING -> "the file is missing"
+        Reason.EXCLUDED -> "a scanner rule excludes it"
+        Reason.ROOT_UNAVAILABLE -> "its storage is not available"
+        Reason.ROOT_REMOVED -> "its music folder was removed"
+    }
+
+    /** Engine error text when nothing playable is left (§3.4). */
+    fun engineErrorText(reason: Reason): String = when (reason) {
+        Reason.MISSING -> "Audio document is missing"
+        Reason.EXCLUDED -> "Audio document is excluded by a scanner rule"
+        Reason.ROOT_UNAVAILABLE -> "Storage is not available"
+        Reason.ROOT_REMOVED -> "Music folder was removed"
+    }
+
+    enum class Reason { MISSING, EXCLUDED, ROOT_UNAVAILABLE, ROOT_REMOVED }
+}
+
+/**
+ * Roots whose songs are skipped at prepare: [unavailable] = enabled roots that cannot be reached
+ * (greyed in browse, R5-05); [removed] = roots the user removed (R5-21). Removed roots' songs are
+ * hidden from browse but can still sit in the queue or a playlist; their grant may already be
+ * released, so they are skipped with a toast instead of failing in the engine.
+ */
+data class BlockedRoots(
+    val unavailable: Set<Long> = emptySet(),
+    val removed: Set<Long> = emptySet(),
+) {
+    val isEmpty: Boolean get() = unavailable.isEmpty() && removed.isEmpty()
+
+    /** Every blocked root id. */
+    val all: Set<Long> get() = if (removed.isEmpty()) unavailable else unavailable + removed
 }
