@@ -49,14 +49,14 @@ class InterchangeImportActivity : ComponentActivity() {
 
     @Inject lateinit var importer: WseqImporter
 
-    sealed interface Ui {
-        data object Working : Ui
-        data class Done(val imported: Boolean, val message: String) : Ui
-    }
-
-    /** Survives configuration changes, so a rotation neither re-imports nor loses the result. */
+    /**
+     * Survives configuration changes, so a rotation neither re-reads nor loses the result. After
+     * process death the ViewModel is new ([handled] false), so the intent is handled again instead of
+     * leaving the screen on Working forever.
+     */
     class State : ViewModel() {
-        val ui = MutableStateFlow<Ui>(Ui.Working)
+        val ui = MutableStateFlow<ImportUi>(ImportUi.Working)
+        var handled = false
     }
 
     private val state: State by viewModels()
@@ -71,7 +71,7 @@ class InterchangeImportActivity : ComponentActivity() {
                 }
             }
         }
-        if (savedInstanceState == null) handle(intent)
+        if (!state.handled) handle(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -89,34 +89,44 @@ class InterchangeImportActivity : ComponentActivity() {
             stream = stream?.toString(),
             clip = clip?.toString(),
         )
+        state.handled = true
         val target = state.ui
-        target.value = Ui.Working
+        target.value = ImportUi.Working
         // The read grant belongs to this app's uid, so the application resolver can use it and the
         // coroutine does not hold on to an activity a rotation destroyed.
         val resolver = applicationContext.contentResolver
-        val importer = importer
-        // viewModelScope: a rotation mid-read keeps the one import running instead of restarting it.
+        // viewModelScope: a rotation mid-read keeps the one read running instead of restarting it.
         state.viewModelScope.launch {
             target.value = when (source) {
-                is InterchangeIntent.Source.Invalid -> Ui.Done(false, "Import rejected: ${source.message}")
-                is InterchangeIntent.Source.Document -> {
-                    val outcome = try {
-                        val bytes = withContext(Dispatchers.IO) {
-                            resolver.openInputStream(Uri.parse(source.uri))?.use { WseqCodec.readCapped(it) }
-                        }
-                        withContext(Dispatchers.Default) { importer.importBytes(bytes) }
-                    } catch (t: Exception) {
-                        Timber.w(t, "Shared interchange file could not be read")
-                        WseqImporter.Outcome.Rejected("Could not read the file")
+                is InterchangeIntent.Source.Invalid -> ImportUi.Done(false, "Import rejected: ${source.message}")
+                is InterchangeIntent.Source.Document -> try {
+                    val bytes = withContext(Dispatchers.IO) {
+                        resolver.openInputStream(Uri.parse(source.uri))?.use { WseqCodec.readCapped(it) }
                     }
-                    Ui.Done(outcome is WseqImporter.Outcome.Imported, outcome.message)
+                    // Validate only: the working EQ is replaced after the user confirms.
+                    ImportUi.afterValidation(withContext(Dispatchers.Default) { WseqImporter.classify(bytes) })
+                } catch (t: Exception) {
+                    Timber.w(t, "Shared interchange file could not be read")
+                    ImportUi.Done(false, "Import rejected: Could not read the file")
                 }
             }
         }
     }
 
+    /** The user confirmed: add the validated preset and load it as the working EQ. */
+    private fun confirm(pending: ImportUi.Confirm) {
+        val target = state.ui
+        if (target.value != pending) return
+        target.value = ImportUi.Working
+        val importer = importer
+        state.viewModelScope.launch {
+            val outcome = withContext(kotlinx.coroutines.NonCancellable) { importer.import(pending.result) }
+            target.value = ImportUi.Done(outcome is WseqImporter.Outcome.Imported, outcome.message)
+        }
+    }
+
     @androidx.compose.runtime.Composable
-    private fun ImportResult(state: Ui) {
+    private fun ImportResult(state: ImportUi) {
         Column(
             modifier = Modifier.fillMaxSize().padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
@@ -124,8 +134,29 @@ class InterchangeImportActivity : ComponentActivity() {
         ) {
             Text("Import EQ preset", style = MaterialTheme.typography.titleLarge)
             when (state) {
-                Ui.Working -> CircularProgressIndicator()
-                is Ui.Done -> {
+                ImportUi.Working -> CircularProgressIndicator()
+                is ImportUi.Confirm -> {
+                    Text(
+                        "“${state.presetName}” (${state.bandCount} bands) is a valid EQ preset. Importing adds it " +
+                            "to your presets and replaces the current working EQ.",
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    if (state.clampedValues > 0) {
+                        Text(
+                            "${state.clampedValues} out-of-range values will be clamped.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = { finish() }) { Text("Cancel") }
+                        TextButton(onClick = { confirm(state) }) { Text("Import") }
+                    }
+                }
+                is ImportUi.Done -> {
                     Text(
                         state.message,
                         style = MaterialTheme.typography.bodyLarge,

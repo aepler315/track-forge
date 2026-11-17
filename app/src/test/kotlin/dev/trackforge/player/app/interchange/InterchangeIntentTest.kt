@@ -39,4 +39,20 @@ class InterchangeIntentTest {
         assertThat(InterchangeIntent.source(InterchangeIntent.ACTION_VIEW, "CONTENT://a/b.wseq", null, null))
             .isInstanceOf(Source.Document::class.java)
     }
+
+    @Test
+    fun `a valid file waits for confirmation and an invalid one is rejected without writing`() {
+        val ok = dev.trackforge.player.core.data.eq.WseqCodec.Result.Ok(
+            dev.trackforge.player.core.model.EqPreset(id = "x", name = "HD 600"),
+            warnings = listOf("gain clamped"),
+        )
+        val confirm = ImportUi.afterValidation(ok)
+        assertThat(confirm).isEqualTo(ImportUi.Confirm(ok))
+        confirm as ImportUi.Confirm
+        assertThat(confirm.presetName).isEqualTo("HD 600")
+        assertThat(confirm.clampedValues).isEqualTo(1)
+
+        val rejected = ImportUi.afterValidation(dev.trackforge.player.core.data.eq.WseqCodec.Result.Error("Not a .wseq file"))
+        assertThat(rejected).isEqualTo(ImportUi.Done(imported = false, message = "Import rejected: Not a .wseq file"))
+    }
 }

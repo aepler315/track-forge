@@ -171,6 +171,8 @@ class EqPresetsViewModel @Inject constructor(
      * `cache/shared/` and hands the screen a temporary-read-grant ACTION_SEND intent (BN-163).
      */
     fun sharePreset(context: Context, id: String) {
+        // The application context: the IO write must not keep a destroyed Activity alive.
+        val appContext = context.applicationContext
         viewModelScope.launch {
             val preset = store.getById(id) ?: run {
                 message.value = "Preset not found"
@@ -178,7 +180,7 @@ class EqPresetsViewModel @Inject constructor(
             }
             val intent = withContext(Dispatchers.IO) {
                 try {
-                    WseqShare.shareIntent(context, preset)
+                    WseqShare.shareIntent(appContext, preset)
                 } catch (t: Exception) {
                     Timber.w(t, ".wseq share failed")
                     null

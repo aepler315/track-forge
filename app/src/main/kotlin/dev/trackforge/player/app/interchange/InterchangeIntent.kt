@@ -29,3 +29,29 @@ object InterchangeIntent {
         return Source.Document(uri)
     }
 }
+
+/**
+ * Screen states of the VIEW/SEND handler. A shared file is validated first and only applied after
+ * the user confirms ([Confirm]), because importing replaces the working EQ: an exported entry point
+ * must never overwrite it on another app's say-so (BN-163).
+ */
+sealed interface ImportUi {
+    data object Working : ImportUi
+
+    /** The file validated; nothing is written until the user taps Import. */
+    data class Confirm(val result: dev.trackforge.player.core.data.eq.WseqCodec.Result.Ok) : ImportUi {
+        val presetName: String get() = result.preset.name
+        val bandCount: Int get() = result.preset.bands.size
+        val clampedValues: Int get() = result.warnings.size
+    }
+
+    data class Done(val imported: Boolean, val message: String) : ImportUi
+
+    companion object {
+        /** State after reading and validating a shared file: a valid one waits for confirmation. */
+        fun afterValidation(result: dev.trackforge.player.core.data.eq.WseqCodec.Result): ImportUi = when (result) {
+            is dev.trackforge.player.core.data.eq.WseqCodec.Result.Ok -> Confirm(result)
+            is dev.trackforge.player.core.data.eq.WseqCodec.Result.Error -> Done(false, "Import rejected: ${result.message}")
+        }
+    }
+}
