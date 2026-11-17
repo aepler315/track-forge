@@ -11,7 +11,6 @@ package dev.trackforge.player.core.settings
  * M4 identity & delight; DEFERRED = post-M4 backlog (§22).
  */
 internal object SettingsAvailability {
-    private val M1 = SettingAvailability.Planned("M1")
     private val M2 = SettingAvailability.Planned("M2")
     private val M3 = SettingAvailability.Planned("M3")
     private val M4 = SettingAvailability.Planned("M4")
@@ -28,10 +27,7 @@ internal object SettingsAvailability {
         put("variants.faderOrder", M3)
         put("variants.soloMode", M3)
         // 19.3 Playback & Queue
-        // 19.4 Audio Engine (no engine consumer for these stream options yet)
-        put("audio.aaudioPerfMode", M1)
-        put("audio.resamplerQuality", M1)
-        put("audio.bufferSize", M1)
+        // 19.4 Audio Engine: the stream options are consumed by OutputRouteController (BN-263)
         // 19.5 EQ & Reverb
         // 19.6 Practice
         put("practice.tempoFineStep", M3)
@@ -45,22 +41,13 @@ internal object SettingsAvailability {
         put("search.clearRecent", M2)
         put("search.liveAsYouType", M2)
         // 19.8 Interface
-        put("ui.theme", M1)
-        put("ui.amoled", M1)
-        put("ui.dynamicColor", M1)
         put("ui.accentFromArt", M2)
         put("ui.density", M2)
         put("ui.gridColumns", M2)
         put("ui.fastScroll", M2)
         put("ui.formatBadges", M2)
         put("ui.npVariantPill", M2)
-        put("ui.npSecondaryRow", M1)
-        put("ui.npQueuePeek", M1)
         put("ui.ambientVisualizer", M4)
-        put("ui.gestureArtSwipe", M1)
-        put("ui.gestureDoubleTap", M1)
-        put("ui.gestureLongPressMenu", M1)
-        put("ui.haptics", M1)
         put("ui.keepScreenOnPractice", M3)
         // 19.9 Visualizer
         put("viz.presetBrowser", M4)
@@ -103,15 +90,11 @@ internal object SettingsAvailability {
         put("backup.restore", M4)
         // 19.15 Advanced
         put("advanced.rebuildSearchIndex", M2)
-        put("advanced.vacuumDb", M1)
         put("advanced.clearArtCache", M2)
-        put("advanced.logging", M1)
-        put("advanced.exportLogs", M1)
-        put("advanced.experimental", M1)
-        put("advanced.batteryOptimization", M1)
+        // §18.0 [R18.0-06]: the battery helper serves opt-in connect-autoplay (§17, M2) and
+        // scheduled backup (§19.14, M4); nothing in M1 needs it (BN-264).
+        put("advanced.batteryOptimization", M2)
         put("advanced.midi", DEFERRED)
-        // 19.16 About & licenses (BN-015)
-        put("about.ffmpegNotice", M1)
-        put("about.licenses", M1)
+        // 19.16 About & licenses: both rows open LicensesScreen (BN-195), so they are available.
     }
 }

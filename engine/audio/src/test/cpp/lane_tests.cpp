@@ -1,6 +1,7 @@
 // Host tests for DecodeLane buffering (§8.3): the ring is sized from the engine
 // rate and keeps ≥500 ms decoded at every supported rate.
 #include "decode_lane.h"
+#include "lane_resampler.h"
 
 #include <chrono>
 #include <cstdint>
@@ -48,6 +49,13 @@ long WaitBuffered(const DecodeLane& lane, size_t frames, int budgetMs) {
         if (ms > budgetMs) return -1;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+}
+
+// §8.6 [R8.6-08] (BN-267): fast/balanced/audiophile = soxr LQ (1) / HQ (20-bit, 4) / VHQ (28-bit, 6).
+void TestSoxrRecipesFollowThePlan() {
+    CHECK(LaneResampler::SoxrRecipe(LaneResampler::Quality::Fast) == 1ul);
+    CHECK(LaneResampler::SoxrRecipe(LaneResampler::Quality::Balanced) == 4ul);
+    CHECK(LaneResampler::SoxrRecipe(LaneResampler::Quality::Audiophile) == 6ul);
 }
 
 void TestRingSizingFormula() {
@@ -176,6 +184,7 @@ int main() {
     TestSeekFrameIsSampleAccurate();
     TestEndFrameStopsExactly();
     TestRingSizingFormula();
+    TestSoxrRecipesFollowThePlan();
     for (int rate : {96000, 192000, 352800}) TestHighRateLanesFillAndHold(rate);
     TestOutputRateChangeResizesRing();
     std::printf("lane checks: failures=%d\n", failures);

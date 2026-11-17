@@ -67,6 +67,12 @@ void TestBufferRounding() {
     CHECK(RoundBufferFrames(384, 192, 4096) == 384);
     CHECK(RoundBufferFrames(8192, 192, 4096) == 4032);  // clamped to the last burst multiple ≤ capacity
     CHECK(RoundBufferFrames(10, 192, 4096) == 192);
+    // §19.4 "1 / 2 / 4 / 8 bursts" (BN-263): a negative request counts bursts.
+    CHECK(RoundBufferFrames(-1, 192, 4096) == 192);
+    CHECK(RoundBufferFrames(-2, 192, 4096) == 384);
+    CHECK(RoundBufferFrames(-8, 192, 4096) == 1536);
+    CHECK(RoundBufferFrames(-8, 960, 4096) == 3840);   // clamped to capacity, still a burst multiple
+    CHECK(RoundBufferFrames(-4, 0, 4096) == 4);        // unknown burst: one frame per burst
 }
 
 void TestBitDepthMapping() {

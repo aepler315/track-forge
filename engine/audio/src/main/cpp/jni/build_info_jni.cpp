@@ -41,12 +41,13 @@ Java_dev_trackforge_player_engine_audio_NativeBuildInfo_nativeFfmpegInfo(JNIEnv*
 }
 
 // soxr_engine() of a 44.1 kHz -> 48 kHz stereo float resampler built with the recipe the lanes
-// use for [quality] (0 Fast = QQ, 1 Balanced = MQ, 2 Audiophile = VHQ), or null without soxr.
+// use for [quality] (0 Fast = LQ, 1 Balanced = HQ, 2 Audiophile = VHQ; R8.6-08, BN-267), or null
+// without soxr.
 JNIEXPORT jstring JNICALL
 Java_dev_trackforge_player_engine_audio_NativeBuildInfo_nativeSoxrEngine(JNIEnv* env, jobject /* this */, jint quality) {
 #if defined(TF_HAVE_SOXR)
-    unsigned long recipe = SOXR_MQ;
-    if (quality == 0) recipe = SOXR_QQ;
+    unsigned long recipe = SOXR_HQ;
+    if (quality == 0) recipe = SOXR_LQ;
     if (quality == 2) recipe = SOXR_VHQ;
     const soxr_io_spec_t io = soxr_io_spec(SOXR_FLOAT32_I, SOXR_FLOAT32_I);
     const soxr_quality_spec_t q = soxr_quality_spec(recipe, 0);

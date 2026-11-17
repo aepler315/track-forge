@@ -470,6 +470,42 @@ class AppMigrationsRoomTest {
         assertThat(Migration10To11.legacyCueKeyToCurrent("cue/x")).isNull()
     }
 
+    /** §4 `songs.tagBpm` / §11 [R11-28] (BN-261): added NULL, rows and FTS triggers kept. */
+    @Test
+    fun `v11 migrates to v12 adding a nullable tagBpm`(): Unit = runBlocking {
+        // Seeded through the v10 shape (the helpers write v10 columns), then 10 → 11 → 12.
+        helper.createDatabase(dbName, 10).use { db ->
+            db.execSQL(
+                "INSERT INTO roots (id, type, treeUri, enabled, sortOrder, watch, rootKey, volumeUuid, availability) " +
+                    "VALUES (1, 'MAIN', '$MAIN_TREE', 1, 0, 1, 'primary:Music', 'primary', 'OK')",
+            )
+            insertFolder(db, id = 1, rootId = 1, relPath = "", flags = 0)
+            insertSong(db, id = 1, folderId = 1, fileName = "Tempo.flac", docUri = doc("Tempo.flac"), title = "Tempo Song", cueTrackNo = 0)
+            db.execSQL("UPDATE songs SET rootId = 1, relPath = 'Tempo.flac' WHERE id = 1")
+        }
+        helper.runMigrationsAndValidate(dbName, 12, true, *AppMigrations.ALL).use { db ->
+            db.query("SELECT tagBpm FROM songs WHERE id = 1").use { c ->
+                assertThat(c.moveToFirst()).isTrue()
+                assertThat(c.isNull(0)).isTrue()
+            }
+        }
+
+        val room = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .addMigrations(*AppMigrations.REGISTERED)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val songDao = room.songDao()
+            val song = songDao.getById(1)!!
+            assertThat(song.tagBpm).isNull()
+            songDao.upsert(song.copy(tagBpm = 128.5f))
+            assertThat(songDao.getById(1)!!.tagBpm).isEqualTo(128.5f)
+            assertThat(room.searchDao().searchSongCandidates("tempo*")).isNotEmpty()
+        } finally {
+            room.close()
+        }
+    }
+
     @Test
     fun `migrated v11 database works through the DAOs`(): Unit = runBlocking {
         helper.createDatabase(dbName, 10).use { db ->

@@ -97,7 +97,7 @@ import dev.trackforge.player.core.model.VariantOverride
 abstract class AppDatabase : RoomDatabase() {
     companion object {
         /** Single source of truth for the schema version (annotation + migration gate test). */
-        const val VERSION = 11
+        const val VERSION = 12
     }
 
     abstract fun rootDao(): RootDao

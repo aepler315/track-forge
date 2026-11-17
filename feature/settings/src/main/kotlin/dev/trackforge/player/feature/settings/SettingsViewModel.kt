@@ -1,5 +1,7 @@
 package dev.trackforge.player.feature.settings
 
+import dev.trackforge.player.core.data.maintenance.AppLogController
+import dev.trackforge.player.core.data.maintenance.DatabaseMaintenance
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -19,6 +21,7 @@ import dev.trackforge.player.core.settings.SettingsSearch
 import dev.trackforge.player.core.settings.SettingsSection
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -59,7 +62,15 @@ class SettingsViewModel @Inject constructor(
     private val waveformRepository: WaveformRepository,
     private val privacy: PrivacyController,
     private val scanScheduler: ScanScheduler,
+    private val databaseMaintenance: DatabaseMaintenance,
+    private val appLog: AppLogController,
 ) : ViewModel() {
+
+    /** Raw stored value of [key], for editors that render a stored payload (§19.15 flags). */
+    fun observeValue(key: String): Flow<String> = settingsRepository.observeValue(key)
+
+    /** §19.15 Export logs (BN-266): the redacted log text the screen shares. */
+    fun logExportText(appVersion: String): String = appLog.exportText(appVersion)
 
     val privacyState: StateFlow<PrivacyState> = privacy.state
 
@@ -200,6 +211,16 @@ class SettingsViewModel @Inject constructor(
             "advanced.clearWaveformCache" -> viewModelScope.launch {
                 waveformRepository.clearCache()
                 actionMessage.value = "Waveform cache cleared."
+            }
+            // §19.15 Verify & vacuum DB (BN-266).
+            "advanced.vacuumDb" -> viewModelScope.launch {
+                actionMessage.value = "Checking the database…"
+                actionMessage.value = try {
+                    databaseMaintenance.verifyAndVacuum().message
+                } catch (t: Throwable) {
+                    Timber.e(t, "Verify & vacuum failed")
+                    "Verify & vacuum failed: ${t.message}"
+                }
             }
             else -> {
                 actionMessage.value = "This action is not available in this version."

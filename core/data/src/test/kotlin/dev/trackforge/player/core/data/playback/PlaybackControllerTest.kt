@@ -92,16 +92,88 @@ class PlaybackControllerTest {
         )
     }
 
+    // --- §9.1 R9.1-04 remote seekTo(index) navigation (BN-260) ---
+
+    private fun navigationRig(): Triple<TestScope, FakeQueueRepository, PlaybackController> {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val controller = controller(queue, engine, scope)
+        queue.seedSongs(*(1L..5L).map { sampleSong(id = it, durationMs = 60_000) }.toTypedArray())
+        // Context [1 (current), 2, 3, 4] with Play Next 5 after the current row.
+        kotlinx.coroutines.runBlocking {
+            queue.startContext(listOf(1L, 2L, 3L, 4L))
+            queue.playNext(5L)
+        }
+        controller.play()
+        scope.runCurrent()
+        return Triple(scope, queue, controller)
+    }
+
+    private fun rowOf(controller: PlaybackController, songId: Long): Long =
+        controller.session.value.queue.first { it.song.id == songId }.queueItem.id
+
+    @Test
+    fun `seekTo a context row keeps the explicit queue up next and moves the cursor`() = runTest {
+        val (scope, _, controller) = navigationRig()
+        assertThat(fromCurrent(controller)).containsExactly(1L, 5L, 2L, 3L, 4L).inOrder()
+
+        controller.seekToQueueItem(rowOf(controller, 3L))
+        scope.runCurrent()
+
+        assertThat(controller.session.value.currentEntry?.song?.id).isEqualTo(3L)
+        // The skipped context row 2 is history now; the Play Next row is still next.
+        assertThat(controller.session.value.queue.map { it.song.id }).containsExactly(1L, 2L, 3L, 5L, 4L).inOrder()
+        assertThat(fromCurrent(controller)).containsExactly(3L, 5L, 4L).inOrder()
+    }
+
+    @Test
+    fun `seekTo a history row replays it without reordering`() = runTest {
+        val (scope, _, controller) = navigationRig()
+        controller.seekToQueueItem(rowOf(controller, 2L))
+        scope.runCurrent()
+        val order = controller.session.value.queue.map { it.song.id }
+
+        controller.seekToQueueItem(rowOf(controller, 1L))
+        scope.runCurrent()
+
+        assertThat(controller.session.value.currentEntry?.song?.id).isEqualTo(1L)
+        assertThat(controller.session.value.queue.map { it.song.id }).isEqualTo(order)
+    }
+
+    @Test
+    fun `seekTo with a position prepares the row at that position`() = runTest {
+        val (scope, _, controller) = navigationRig()
+        controller.seekToQueueItem(rowOf(controller, 4L), positionMs = 15_000L)
+        scope.runCurrent()
+        assertThat(controller.session.value.currentEntry?.song?.id).isEqualTo(4L)
+        assertThat(controller.session.value.positionMs).isAtLeast(15_000L)
+    }
+
+    @Test
+    fun `navigation order is pure and only changes for a forward jump onto a context row`() {
+        fun row(id: Long, source: QueueItemSource) = QueueItem(id, id, id.toInt(), source)
+        val rows = listOf(
+            row(1, QueueItemSource.CONTEXT), row(2, QueueItemSource.PLAY_NEXT), row(3, QueueItemSource.APPEND),
+            row(4, QueueItemSource.CONTEXT), row(5, QueueItemSource.CONTEXT), row(6, QueueItemSource.CONTEXT),
+        )
+        assertThat(SessionTimeline.navigationOrder(rows, 1, 5)).containsExactly(1L, 4L, 5L, 2L, 3L, 6L).inOrder()
+        assertThat(SessionTimeline.navigationOrder(rows, 1, 3)).isNull() // explicit target
+        assertThat(SessionTimeline.navigationOrder(rows, 5, 1)).isNull() // history row
+        assertThat(SessionTimeline.navigationOrder(rows, 4, 6)).isNull() // nothing explicit skipped
+        assertThat(SessionTimeline.navigationOrder(rows, null, 6)).isNull()
+    }
+
     // --- R11-20 count-in only from the Practice transport (BN-211, G4 first-track lateness) ---
 
-    private fun countInRig(bpm: Float): Triple<TestScope, SimulatedAudioEngine, PlaybackController> {
+    private fun countInRig(bpm: Float, tagBpm: Float? = null): Triple<TestScope, SimulatedAudioEngine, PlaybackController> {
         val scope = TestScope(StandardTestDispatcher())
         val queue = FakeQueueRepository()
         val engine = SimulatedAudioEngine(scope)
         val practice = FakePracticeRepository().apply { state.value = PracticeState(songId = 0, bpm = bpm) }
         val settings = FakeSettingsRepository().apply { put(SettingsKeys.COUNT_IN_BARS, "1") }
         val controller = controller(queue, engine, scope, settings = settings, practice = practice)
-        queue.seedSongs(sampleSong(id = 1, durationMs = 10_000))
+        queue.seedSongs(sampleSong(id = 1, durationMs = 10_000).copy(tagBpm = tagBpm))
         controller.playSong(1)
         scope.runCurrent()
         return Triple(scope, engine, controller)
@@ -148,6 +220,33 @@ class PlaybackControllerTest {
         controller.play(fromPracticeTransport = true)
         scope.runCurrent()
         assertThat(engine.lastCountInBeats).isEqualTo(0)
+    }
+
+    /** R11-28 / R8.7-06 (BN-261, BN-211 exit): the tag BPM feeds the count-in while practice BPM is unset. */
+    @Test
+    fun `practice transport count-in uses the song tag BPM when no BPM is stored`() = runTest {
+        val (scope, engine, controller) = countInRig(bpm = 0f, tagBpm = 100f)
+        assertThat(controller.effectivePractice.value?.bpm).isEqualTo(100f)
+        controller.pause()
+        controller.seekTo(0)
+        scope.runCurrent()
+
+        controller.play(fromPracticeTransport = true)
+        scope.runCurrent()
+        assertThat(engine.lastCountInBeats).isEqualTo(4)
+        assertThat(engine.lastBpm).isEqualTo(100f)
+    }
+
+    @Test
+    fun `a stored or tapped BPM wins over the tag BPM`() = runTest {
+        val (scope, engine, controller) = countInRig(bpm = 90f, tagBpm = 140f)
+        controller.pause()
+        controller.seekTo(0)
+        scope.runCurrent()
+
+        controller.play(fromPracticeTransport = true)
+        scope.runCurrent()
+        assertThat(engine.lastBpm).isEqualTo(90f)
     }
 
     @Test

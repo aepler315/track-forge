@@ -25,6 +25,7 @@ import dev.trackforge.player.core.data.stats.StatsScheduler
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import dev.trackforge.player.core.data.maintenance.AppLogController
 import timber.log.Timber
 import javax.inject.Inject
 
@@ -61,6 +62,9 @@ class TrackForgeApplication : Application(), Configuration.Provider {
 
     @Inject lateinit var settings: SettingsRepository
 
+    /** §19.15 Logging (BN-266): buffers redacted log lines while advanced.logging is on. */
+    @Inject lateinit var appLog: AppLogController
+
     @Inject @ApplicationScope lateinit var appScope: CoroutineScope
 
     private val screenOffReceiver = object : BroadcastReceiver() {
@@ -93,6 +97,7 @@ class TrackForgeApplication : Application(), Configuration.Provider {
         // Touch the field so R8/Hilt cannot treat the injection as unused.
         playbackServiceConnector
         widgetUpdater
+        appLog.start()
         outputRouteController.start()
         deviceAutomation.start()
         audioFocus.start()

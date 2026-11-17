@@ -1,6 +1,8 @@
 package dev.trackforge.player.feature.folders
 
 import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -55,21 +57,39 @@ fun SetupScreen(
     val hasMain by viewModel.hasMainRoot.collectAsState()
     val summary by viewModel.summary.collectAsState()
     var pendingType by remember { mutableStateOf(RootType.MAIN) }
+    // A tree that already had a persisted grant (an existing root) keeps it when its preview is cancelled.
+    var pendingWasGranted by remember { mutableStateOf(false) }
 
+    val grantFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
+            pendingWasGranted = context.contentResolver.persistedUriPermissions.any { it.uri == uri }
             val granted = runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
+                context.contentResolver.takePersistableUriPermission(uri, grantFlags)
             }.isSuccess
-            if (granted) viewModel.addRoot(uri.toString(), pendingType)
+            // R18.0-03: preview first; the root is added only on Confirm (BN-262).
+            if (granted) viewModel.onPicked(uri.toString(), pendingType)
         }
     }
     fun pick(type: RootType) {
         pendingType = type
         picker.launch(null)
+    }
+    fun cancelPending() {
+        val uri = viewModel.cancelPending() ?: return
+        if (!pendingWasGranted) {
+            runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), grantFlags) }
+        }
+    }
+    // R18.0-01: Skip, close and Done all count as "setup completed" (no auto-open next launch).
+    val leave = {
+        cancelPending()
+        viewModel.markCompleted()
+        onExit()
+    }
+    // System back: drop a pending pick first, otherwise leave like Skip (BN-262).
+    BackHandler {
+        if (flow.pending != null) cancelPending() else leave()
     }
 
     Scaffold(
@@ -77,7 +97,7 @@ fun SetupScreen(
             TopAppBar(
                 title = { Text("Setup") },
                 actions = {
-                    IconButton(onClick = onExit) { Icon(Icons.Filled.Close, contentDescription = "Leave setup") }
+                    IconButton(onClick = leave) { Icon(Icons.Filled.Close, contentDescription = "Leave setup") }
                 },
             )
         },
@@ -87,22 +107,29 @@ fun SetupScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            when (flow.step) {
-                SetupStep.WELCOME -> Welcome(
+            val pending = flow.pending
+            when {
+                pending != null -> DryRunCard(
+                    pending = pending,
+                    canConfirm = flow.canConfirm,
+                    onConfirm = viewModel::confirm,
+                    onCancel = ::cancelPending,
+                )
+                flow.step == SetupStep.WELCOME -> Welcome(
                     hasMain = hasMain,
                     added = flow.mainAdded,
                     onPick = { pick(RootType.MAIN) },
                     onNext = viewModel::next,
-                    onSkip = onExit,
+                    onSkip = leave,
                 )
-                SetupStep.VARIANTS -> Variants(
+                flow.step == SetupStep.VARIANTS -> Variants(
                     added = flow.variantsAdded,
                     onPickInstrumentals = { pick(RootType.INSTRUMENTAL) },
                     onPickStems = { pick(RootType.STEMS) },
                     onNext = viewModel::next,
                 )
-                SetupStep.SCANNING -> Scanning(summary, onBrowse = onExit)
-                SetupStep.DONE -> Done(summary, onOpenHealth = onOpenHealth, onDone = onExit)
+                flow.step == SetupStep.SCANNING -> Scanning(summary, onBrowse = leave)
+                else -> Done(summary, onOpenHealth = onOpenHealth, onDone = leave)
             }
         }
     }
@@ -141,6 +168,74 @@ private fun Variants(added: Int, onPickInstrumentals: () -> Unit, onPickStems: (
     }
     if (added > 0) Text("$added folder(s) added.", style = MaterialTheme.typography.bodySmall)
     Button(onClick = onNext) { Text(if (added > 0) "Continue" else "Skip this step") }
+}
+
+/**
+ * R18.0-03 dry-run preview (BN-262): what a scan of the picked tree would take in, before anything
+ * is committed — "N matched / N orphans" plus a mirrored-tree example for a variant tree.
+ */
+@Composable
+private fun DryRunCard(pending: PendingRoot, canConfirm: Boolean, onConfirm: () -> Unit, onCancel: () -> Unit) {
+    val kind = when (pending.type) {
+        RootType.MAIN -> "main music folder"
+        RootType.INSTRUMENTAL -> "Instrumentals folder"
+        RootType.STEMS -> "Stems folder"
+    }
+    Text("Preview: $kind", style = MaterialTheme.typography.titleMedium)
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val preview = pending.preview
+            when {
+                preview == null -> {
+                    Text("Checking what a scan would find…", style = MaterialTheme.typography.bodyMedium)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                preview.error != null -> Text(
+                    "This folder could not be read: ${preview.error}",
+                    color = MaterialTheme.colorScheme.error,
+                )
+                else -> {
+                    previewLines(preview).forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                    if (preview.orphanSamples.isNotEmpty()) {
+                        Text("Unmatched, for example:", style = MaterialTheme.typography.labelMedium)
+                        preview.orphanSamples.forEach {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            if (pending.type != RootType.MAIN) {
+                Text(
+                    "Matching mirrors your main folder: Artist/Album/01 Song.flac ↔ " +
+                        if (pending.type == RootType.STEMS) "Artist/Album/01 Song (Stems)/drums.flac" else "Artist/Album/01 Song (Instrumental).flac",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = onConfirm, enabled = canConfirm) { Text("Add folder") }
+        TextButton(onClick = onCancel) { Text("Cancel") }
+    }
+}
+
+/** Plain-language preview lines; pure so the wording is unit-tested. */
+internal fun previewLines(preview: dev.trackforge.player.core.data.scan.ScanDryRunPreview): List<String> = buildList {
+    if (preview.rootExcluded) add("This folder holds a .nomedia file, so a scan would skip it entirely.")
+    when (preview.type) {
+        RootType.MAIN -> add("${preview.included} audio files would be scanned.")
+        RootType.INSTRUMENTAL, RootType.STEMS -> {
+            val unit = if (preview.type == RootType.STEMS) "stem sets" else "instrumentals"
+            add("${preview.matched} matched / ${preview.orphans} orphans")
+            add("${preview.included} $unit found; ${preview.matched} match a song in your main folders.")
+        }
+    }
+    if (preview.ignoredFiles > 0 || preview.excludedDirs > 0) {
+        add("Excluded by your rules: ${preview.ignoredFiles} files, ${preview.excludedDirs} folders (.nomedia, hidden folders, ignore patterns).")
+    } else {
+        add("Nothing is excluded by your rules.")
+    }
 }
 
 @Composable

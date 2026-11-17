@@ -61,6 +61,26 @@ class SettingsRegistryTest {
         }
     }
 
+    /** H3 (BN-263, BN-264): the M1 rows that now have consumers, and the honest M2 relabel. */
+    @Test
+    fun `engine stream options and about rows are available, the battery helper arrives in M2`() {
+        for (key in listOf("audio.aaudioPerfMode", "audio.resamplerQuality", "audio.bufferSize", "about.licenses", "about.ffmpegNotice")) {
+            assertThat(SettingsRegistry.require(key).availability).isEqualTo(SettingAvailability.Available)
+        }
+        assertThat(SettingsRegistry.require("audio.bufferSize").options.map { it.value })
+            .containsExactly("auto", "1x", "2x", "4x", "8x").inOrder()
+        val battery = SettingsRegistry.require("advanced.batteryOptimization")
+        assertThat(battery.availability.label).isEqualTo("Arrives in M2")
+        assertThat(battery.enabled).isFalse()
+    }
+
+    /** No row may still promise M1: M1 is the milestone being closed. */
+    @Test
+    fun `no registry row is labelled Arrives in M1`() {
+        val stale = SettingsRegistry.all.filter { it.availability == SettingAvailability.Planned("M1") }.map { it.key }
+        assertThat(stale).isEmpty()
+    }
+
     @Test
     fun `availability overrides only name registry keys`() {
         val keys = SettingsRegistry.all.map { it.key }.toSet()

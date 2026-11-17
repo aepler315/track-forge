@@ -62,10 +62,10 @@ private const val SQL_CHUNK = 500
 /** §4 [R4-01] relPath form: original case, Unicode NFC, `/`-separated (walk paths already use `/`). */
 internal fun portableRelPath(relPath: String): String = Normalizer.normalize(relPath, Normalizer.Form.NFC)
 
-private fun isAudioFile(path: String): Boolean =
+internal fun isAudioFile(path: String): Boolean =
     path.substringAfterLast('.', missingDelimiterValue = "").lowercase() in AUDIO_EXTENSIONS
 
-private fun parentOf(relPath: String): String = relPath.substringBeforeLast('/', missingDelimiterValue = "")
+internal fun parentOf(relPath: String): String = relPath.substringBeforeLast('/', missingDelimiterValue = "")
 
 /** §5 R5-36 / §6 R6-15: cue child normKey = source normKey + `#NN` (two-digit cue index). */
 internal fun cueChildNormKey(sourceNormKey: String, trackNo: Int): String =
@@ -652,6 +652,8 @@ class FolderScanner @Inject constructor(
             // R128 stays on its -23 LUFS reference here; ReplayGain.resolve adds the +5 dB.
             r128TrackGain = tags?.replayGain?.r128TrackGainDb,
             r128AlbumGain = tags?.replayGain?.r128AlbumGainDb,
+            // §11 [R11-28]: seeds practice BPM while practice_state.bpm is unset (BN-261).
+            tagBpm = tags?.bpm,
             // Keep the hidden-source flag through the rebuild so a cue source never flickers
             // into browse between this write and the cue pass (cue-embedded-and-robustness).
             isCueSource = settings.preferCueSplit && settings.hideCueSource && existing?.isCueSource == true,
@@ -797,7 +799,9 @@ class FolderScanner @Inject constructor(
             val sheet = try {
                 CueSheetParser.parse(CueSheetParser.decodeCueBytes(bytes))
             } catch (t: Throwable) {
-                Timber.w(t, "Broken cue: %s", cueNode.relPath)
+                // The URI, not the relPath: LogRedaction hashes URIs, while a relPath carries folder
+                // and song names into an exported log (§19.15, BN-268).
+                Timber.w(t, "Broken cue: %s", cueNode.docUri)
                 null
             }
             if (sheet == null || sheet.tracks.isEmpty() || sheet.fileNames.size > 1) {
@@ -934,6 +938,7 @@ class FolderScanner @Inject constructor(
                     rgAlbumPeak = sourceSong.rgAlbumPeak ?: sourceSong.rgTrackPeak,
                     r128TrackGain = sourceSong.r128TrackGain,
                     r128AlbumGain = sourceSong.r128AlbumGain ?: sourceSong.r128TrackGain,
+                    tagBpm = sourceSong.tagBpm,
                     isCueChild = true,
                     isCueSource = false,
                     cueSourceSongId = sourceSong.id,

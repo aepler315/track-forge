@@ -94,6 +94,8 @@ data class NowPlayingUiState(
     val techReadout: String = "",
     val showRating: Boolean = true,
     val showFavorite: Boolean = true,
+    /** §19.8 NP rows, art gestures and haptics (BN-265). */
+    val chrome: NowPlayingChrome = NowPlayingChrome(),
 )
 
 /**
@@ -257,11 +259,8 @@ class NowPlayingViewModel @Inject constructor(
                         pendingLoopB = pending.second,
                     )
                 }
-                val chromePrefs = combine(
-                    settings.observeValue(SettingsKeys.NP_RATING),
-                    settings.observeValue(SettingsKeys.NP_FAVORITE),
-                ) { ratingOn, favOn ->
-                    ChromePrefs(showRating = ratingOn != "false", showFavorite = favOn != "false")
+                val chromePrefs = combine(NowPlayingChrome.KEYS.map { settings.observeValue(it) }) { values ->
+                    NowPlayingChrome.parse(values.toList())
                 }
                 combine(base, lyricsRepository.observe(song.id), lyricsPrefs, techPrefs) { ui, lyrics, prefs, tech ->
                     val tempo = (ui.practiceState?.speedPct ?: 100) / 100f
@@ -288,7 +287,7 @@ class NowPlayingViewModel @Inject constructor(
                     )
                 }.let { inner ->
                     combine(inner, chromePrefs) { ui, chrome ->
-                        ui.copy(showRating = chrome.showRating, showFavorite = chrome.showFavorite)
+                        ui.copy(showRating = chrome.showRating, showFavorite = chrome.showFavorite, chrome = chrome)
                     }
                 }
             }
@@ -559,6 +558,18 @@ class NowPlayingViewModel @Inject constructor(
 
     fun tapTempo() = playbackController.tapTempo()
 
+    /**
+     * R18.4-10 queue peek: the next rows after the current one (as the phone sees them, private
+     * rows hidden by the presentation layer).
+     */
+    val upNext: StateFlow<List<Song>> = presentation.phone
+        .map { session ->
+            val index = session.queue.indexOfFirst { it.queueItem.id == session.currentEntry?.queueItem?.id }
+            session.queue.drop(index + 1).take(UP_NEXT_PEEK).map { it.song }
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     fun setTrim(songId: Long, trimDb: Float) = playbackController.setPracticeTrim(songId, trimDb)
 
     fun setChannelIso(songId: Long, iso: Int) = playbackController.setPracticeChannelIso(songId, iso)
@@ -653,10 +664,6 @@ class NowPlayingViewModel @Inject constructor(
         val state: PracticeState?
     )
 
-    private data class ChromePrefs(
-        val showRating: Boolean,
-        val showFavorite: Boolean,
-    )
 
     private data class TechPrefs(
         val show: Boolean,

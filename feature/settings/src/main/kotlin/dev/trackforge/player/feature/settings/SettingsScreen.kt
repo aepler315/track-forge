@@ -44,6 +44,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,7 +66,12 @@ import dev.trackforge.player.feature.folders.FolderRulesScreen
 import dev.trackforge.player.feature.folders.MusicRootsScreen
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import timber.log.Timber
+import dev.trackforge.player.core.settings.ExperimentalFlags
 import kotlinx.serialization.json.Json
 import kotlin.math.roundToInt
 
@@ -93,6 +99,19 @@ fun SettingsScreen(
         when {
             openEditorKey != null -> viewModel.closeEditor()
             else -> viewModel.closeSection()
+        }
+    }
+    val screenContext = LocalContext.current
+    val exportScope = rememberCoroutineScope()
+    // §19.15 Export logs (BN-266): FileProvider temporary grant, written off the main thread.
+    fun exportLogs() {
+        exportScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    LogShare.shareIntent(screenContext, viewModel.logExportText(appVersion(screenContext)))
+                }
+            }.onSuccess { screenContext.startActivity(it) }
+                .onFailure { Timber.e(it, "Log export failed") }
         }
     }
 
@@ -166,6 +185,15 @@ fun SettingsScreen(
             LicensesScreen(onBack = viewModel::closeEditor)
             return
         }
+        ExperimentalFlags.KEY -> {
+            val raw by viewModel.observeValue(ExperimentalFlags.KEY).collectAsState(initial = "")
+            ExperimentalFlagsScreen(
+                raw = raw,
+                onChange = { viewModel.setValue(ExperimentalFlags.KEY, it) },
+                onBack = viewModel::closeEditor,
+            )
+            return
+        }
     }
 
     if (openSection != null) {
@@ -178,7 +206,14 @@ fun SettingsScreen(
             actionMessage = uiState.actionMessage,
             onBack = viewModel::closeSection,
             onSetValue = viewModel::setValue,
-            onAction = { key -> if (key == RUN_SETUP_ACTION) onRunSetup() else viewModel.onAction(key) },
+            onAction = { key ->
+                when (key) {
+                    RUN_SETUP_ACTION -> onRunSetup()
+                    // §19.15 (BN-266): the share sheet needs the Activity, so the screen runs it.
+                    EXPORT_LOGS_ACTION -> exportLogs()
+                    else -> viewModel.onAction(key)
+                }
+            },
             onOpenEditor = viewModel::openEditor,
             onClearActionMessage = viewModel::clearActionMessage,
             privacy = privacy.takeIf { openSection == SettingsSection.PRIVACY },
@@ -738,8 +773,11 @@ private fun encodeJsonStringList(items: List<String>): String =
 /** Action keys with a handler in [SettingsViewModel.onAction]. */
 internal val AVAILABLE_ACTIONS = setOf(
     "library.quickRescan", "library.fullRescan", "library.stemSilenceScan", "advanced.clearWaveformCache",
-    RUN_SETUP_ACTION,
+    "advanced.vacuumDb", RUN_SETUP_ACTION, EXPORT_LOGS_ACTION,
 )
+
+/** Handled by the screen (share sheet), not by [SettingsViewModel.onAction] (BN-266). */
+internal const val EXPORT_LOGS_ACTION = "advanced.exportLogs"
 
 /** Handled by navigation (the Setup route), not by [SettingsViewModel.onAction]. */
 internal const val RUN_SETUP_ACTION = "library.runSetup"
@@ -750,6 +788,8 @@ private val ACTION_LABELS = mapOf(
     "library.quickRescan" to "Rescan",
     "library.stemSilenceScan" to "Scan stems",
     "advanced.clearWaveformCache" to "Clear cache",
+    "advanced.vacuumDb" to "Run",
+    EXPORT_LOGS_ACTION to "Export",
 )
 
 /** Actions that need an explicit confirmation first (§19.1 stem silence audit). */
@@ -792,4 +832,5 @@ private val WIRED_EDITORS = setOf(
     "privacy.privateFoldersInfo",
     "devices.perDeviceRules",
     LICENSES_KEY,
+    ExperimentalFlags.KEY,
 )
