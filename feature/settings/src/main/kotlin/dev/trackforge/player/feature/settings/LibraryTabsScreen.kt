@@ -60,7 +60,7 @@ class LibraryTabsViewModel @Inject constructor(
     }
 }
 
-/** §19.8 Library tabs: reorder + toggle the six library destinations. */
+/** §19.8 Library views: reorder + hide Artists, Albums, Songs (at least one stays visible). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryTabsScreen(
@@ -72,7 +72,7 @@ fun LibraryTabsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Library tabs") },
+                title = { Text("Library views") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")

@@ -3,6 +3,7 @@ package dev.trackforge.player.core.settings
 import dev.trackforge.player.core.database.dao.SettingsDao
 import dev.trackforge.player.core.model.SettingEntry
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -16,13 +17,20 @@ class DefaultSettingsRepository @Inject constructor(
 ) : SettingsRepository {
 
     override fun observeValue(key: String): Flow<String> {
-        val default = SettingsRegistry.get(key)?.defaultValue.orEmpty()
-        return settingsDao.observe(key).map { entry -> entry?.value ?: default }
+        // R19-06: a setting removed by an amendment is ignored on read.
+        if (SettingsRegistry.isRemoved(key)) return flowOf("")
+        val def = SettingsRegistry.get(key)
+        val default = def?.defaultValue.orEmpty()
+        return settingsDao.observe(key).map { entry ->
+            val raw = entry?.value ?: return@map default
+            def?.migrateValue(raw) ?: raw
+        }
     }
 
     override suspend fun setValue(key: String, value: String) {
+        if (SettingsRegistry.isRemoved(key)) return
         val def = SettingsRegistry.get(key)
-        val sanitized = def?.let { sanitize(it, value) } ?: value
+        val sanitized = def?.let { SettingsSanitizer.sanitize(it, value) } ?: value
         settingsDao.upsert(SettingEntry(key, sanitized))
     }
 
@@ -121,30 +129,6 @@ class DefaultSettingsRepository @Inject constructor(
         }.getOrElse {
             // Tolerate comma-separated drafts from the simple list editor UI.
             raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-        }
-    }
-
-    private fun sanitize(def: SettingDefinition, value: String): String {
-        return when (def.type) {
-            SettingControlType.TOGGLE -> value.toBooleanStrictOrNull()?.toString()
-                ?: def.defaultValue
-            SettingControlType.SLIDER -> {
-                when {
-                    def.intRange != null -> {
-                        val n = value.toIntOrNull() ?: def.defaultValue.toInt()
-                        n.coerceIn(def.intRange).toString()
-                    }
-                    def.floatRange != null -> {
-                        val n = value.toFloatOrNull() ?: def.defaultValue.toFloat()
-                        n.coerceIn(def.floatRange.start, def.floatRange.endInclusive).toString()
-                    }
-                    else -> value
-                }
-            }
-            SettingControlType.DROPDOWN -> {
-                if (def.options.any { it.value == value }) value else def.defaultValue
-            }
-            else -> value
         }
     }
 }
