@@ -16,6 +16,7 @@ import dev.trackforge.player.core.common.ArtSource
 import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.playback.ApplicationScope
+import dev.trackforge.player.core.data.playback.HeldRowPresentation
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.playback.PlaybackPresentation
 import dev.trackforge.player.core.data.playback.PlaybackSession
@@ -132,7 +133,9 @@ class WidgetUpdater @Inject constructor(
         val song = PrivacyFilter.publicSong(session.currentSong, folders, revealed)
         views.setTextViewText(R.id.widget_title, song?.title ?: song?.fileName ?: context.getString(R.string.widget_nothing))
         views.setTextColor(R.id.widget_title, fg)
-        views.setTextViewText(R.id.widget_artist, song?.artist.orEmpty())
+        // BN-215: a held row on an unreachable root reads "Storage not available", not its artist.
+        val secondLine = if (song != null) HeldRowPresentation.secondLine(session, song.artist) else null
+        views.setTextViewText(R.id.widget_artist, secondLine.orEmpty())
         views.setTextColor(R.id.widget_artist, fg)
         views.setImageViewResource(
             R.id.widget_play,
