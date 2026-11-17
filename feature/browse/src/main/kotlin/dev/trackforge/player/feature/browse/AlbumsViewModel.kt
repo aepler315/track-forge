@@ -1,5 +1,6 @@
 package dev.trackforge.player.feature.browse
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -33,10 +34,19 @@ class AlbumsViewModel @Inject constructor(
     statsRepository: StatsRepository,
     privacy: PrivacyController,
     private val playbackController: PlaybackController,
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
 
     private val sort = MutableStateFlow(AlbumSort.NAME)
-    private val selectedAlbum = MutableStateFlow<AlbumKey?>(null)
+
+    /**
+     * The list-detail selection (§18.0a [R18.0a-04]): kept in SavedStateHandle so recreation,
+     * fold/unfold, resize and process death keep the open album.
+     */
+    private val selectedAlbum = savedState.getStateFlow<String?>(KEY_ALBUM, null)
+
+    /** The open album, read straight from SavedStateHandle. */
+    val selectedAlbumKey: AlbumKey? get() = SavedAlbumKey.decode(selectedAlbum.value)
 
     val uiState: StateFlow<AlbumsUiState> = combine(
         combine(
@@ -48,7 +58,8 @@ class AlbumsViewModel @Inject constructor(
         sort,
         selectedAlbum,
         privacy.state,
-    ) { library, sort, albumKey, privacyState ->
+    ) { library, sort, encodedKey, privacyState ->
+        val albumKey = SavedAlbumKey.decode(encodedKey)
         val (allSongs, folders, counts) = library
         val songs = PrivacyFilter.visibleSongs(allSongs, folders, privacyState.revealed)
         AlbumsUiState(
@@ -67,11 +78,16 @@ class AlbumsViewModel @Inject constructor(
     }
 
     fun open(key: AlbumKey) {
-        selectedAlbum.value = key
+        savedState[KEY_ALBUM] = SavedAlbumKey.encode(key)
     }
 
+    /** Detail pane → list (§18.0b [R18.0b-04]). */
     fun close() {
-        selectedAlbum.value = null
+        savedState[KEY_ALBUM] = null
+    }
+
+    private companion object {
+        const val KEY_ALBUM = "albums.selected"
     }
 
     fun playIds(ids: List<Long>, shuffled: Boolean = false) {

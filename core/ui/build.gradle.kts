@@ -2,8 +2,6 @@ plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.ksp)
-    alias(libs.plugins.hilt)
 }
 
 android {
@@ -16,6 +14,10 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { it.useJUnitPlatform() }
+    }
 }
 
 dependencies {
@@ -26,9 +28,17 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons)
     implementation(libs.compose.foundation)
+    // M2-A2 (BN-418): list-detail panes for Library, Folders and Playlists (R18.0a-02).
+    api(libs.material3.adaptive)
+    api(libs.material3.adaptive.layout)
+    api(libs.material3.adaptive.navigation)
     implementation(libs.androidx.core.ktx)
-    implementation(libs.hilt.android)
-    ksp(libs.hilt.compiler)
     implementation(libs.timber)
     debugImplementation(libs.compose.ui.tooling)
+
+    testImplementation(project(":core:testing"))
+    testImplementation(libs.junit.vintage.engine)
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
+    testImplementation(libs.truth)
 }

@@ -1,5 +1,6 @@
 package dev.trackforge.player.feature.browse
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -35,11 +36,19 @@ class ArtistsViewModel @Inject constructor(
     statsRepository: StatsRepository,
     privacy: PrivacyController,
     private val playbackController: PlaybackController,
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
 
     private val sort = MutableStateFlow(ArtistSort.NAME)
-    private val selectedArtist = MutableStateFlow<String?>(null)
-    private val selectedAlbum = MutableStateFlow<AlbumKey?>(null)
+
+    /** List-detail selection, saved across recreation (§18.0a [R18.0a-04]). */
+    private val selectedArtist: StateFlow<String?> = savedState.getStateFlow(KEY_ARTIST, null)
+
+    /** An album opened from the artist page, saved the same way (encoded by [SavedAlbumKey]). */
+    private val selectedAlbum: StateFlow<String?> = savedState.getStateFlow(KEY_ALBUM, null)
+
+    val selectedArtistName: String? get() = selectedArtist.value
+    val selectedAlbumKey: AlbumKey? get() = SavedAlbumKey.decode(selectedAlbum.value)
 
     val uiState: StateFlow<ArtistsUiState> = combine(
         combine(
@@ -52,7 +61,8 @@ class ArtistsViewModel @Inject constructor(
         selectedArtist,
         selectedAlbum,
         privacy.state,
-    ) { library, sort, artistName, albumKey, privacyState ->
+    ) { library, sort, artistName, encodedAlbum, privacyState ->
+        val albumKey = SavedAlbumKey.decode(encodedAlbum)
         val (allSongs, folders, counts) = library
         val songs = PrivacyFilter.visibleSongs(allSongs, folders, privacyState.revealed)
         val page = artistName?.let { LibraryBrowse.artistPage(songs, it, folders, counts) }
@@ -73,20 +83,26 @@ class ArtistsViewModel @Inject constructor(
     }
 
     fun openArtist(name: String) {
-        selectedArtist.value = name
-        selectedAlbum.value = null
+        savedState[KEY_ARTIST] = name
+        savedState[KEY_ALBUM] = null
     }
 
     fun openAlbum(key: AlbumKey) {
-        selectedAlbum.value = key
+        savedState[KEY_ALBUM] = SavedAlbumKey.encode(key)
     }
 
+    /** Album page → artist page → list (detail pane → list, §18.0b [R18.0b-04]). */
     fun back() {
         if (selectedAlbum.value != null) {
-            selectedAlbum.value = null
+            savedState[KEY_ALBUM] = null
         } else {
-            selectedArtist.value = null
+            savedState[KEY_ARTIST] = null
         }
+    }
+
+    private companion object {
+        const val KEY_ARTIST = "artists.selected"
+        const val KEY_ALBUM = "artists.album"
     }
 
     fun playIds(ids: List<Long>, shuffled: Boolean = false) {

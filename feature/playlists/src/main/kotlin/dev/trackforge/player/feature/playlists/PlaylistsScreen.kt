@@ -38,6 +38,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -56,6 +58,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import dev.trackforge.player.core.common.M3u8Format
 import dev.trackforge.player.core.data.PlaylistItemEntry
 import dev.trackforge.player.core.model.Playlist
+import dev.trackforge.player.core.ui.AdaptiveListDetail
+import dev.trackforge.player.core.ui.EmptyDetailHint
 
 /** Playlists tab (§18.1): list, create/rename/delete, item play, play-all, m3u8 SAF import/export. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -75,40 +79,49 @@ fun PlaylistsScreen(viewModel: PlaylistsViewModel = hiltViewModel()) {
     }
     val selected = uiState.selected
     BackHandler(enabled = selected != null, onBack = viewModel::close)
-    if (selected != null) {
-        PlaylistDetail(
-            playlist = selected,
-            items = uiState.items,
-            onBack = viewModel::close,
-            onRename = viewModel::rename,
-            onDelete = viewModel::deleteSelected,
-            onPlayAll = { viewModel.playAll() },
-            onShuffle = { viewModel.playAll(shuffled = true) },
-            songs = songs,
-            onAddSongs = viewModel::addSongs,
-            onPlayItem = viewModel::playItem,
-            onRemoveItem = viewModel::removeItem,
-            onExport = { exportLauncher.launch(viewModel.exportFileName()) },
-        )
-    } else {
-        PlaylistList(
-            playlists = uiState.playlists,
-            onOpen = viewModel::open,
-            onCreate = viewModel::create,
-            onImport = { importLauncher.launch(M3u8Format.OPEN_MIME_TYPES) },
-        )
-    }
+    // §18.0a [R18.0a-02]: list-detail on medium/expanded. The selection is the ViewModel's
+    // SavedStateHandle "playlistId" (§18.0a [R18.0a-04]), driven only through open/close.
+    AdaptiveListDetail(
+        selection = selected,
+        list = {
+            PlaylistList(
+                playlists = uiState.playlists,
+                selectedId = selected?.id,
+                onOpen = viewModel::open,
+                onCreate = viewModel::create,
+                onImport = { importLauncher.launch(M3u8Format.OPEN_MIME_TYPES) },
+            )
+        },
+        detail = { playlist ->
+            PlaylistDetail(
+                playlist = playlist,
+                items = uiState.items,
+                onBack = viewModel::close,
+                onRename = viewModel::rename,
+                onDelete = viewModel::deleteSelected,
+                onPlayAll = { viewModel.playAll() },
+                onShuffle = { viewModel.playAll(shuffled = true) },
+                songs = songs,
+                onAddSongs = viewModel::addSongs,
+                onPlayItem = viewModel::playItem,
+                onRemoveItem = viewModel::removeItem,
+                onExport = { exportLauncher.launch(viewModel.exportFileName()) },
+            )
+        },
+        emptyDetail = { EmptyDetailHint("Select a playlist") },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlaylistList(
     playlists: List<Playlist>,
+    selectedId: Long?,
     onOpen: (Long) -> Unit,
     onCreate: (String) -> Unit,
     onImport: () -> Unit,
 ) {
-    var creating by remember { mutableStateOf(false) }
+    var creating by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -134,6 +147,11 @@ private fun PlaylistList(
                 items(playlists, key = { it.id }) { playlist ->
                     ListItem(
                         headlineContent = { Text(playlist.name) },
+                        colors = if (playlist.id == selectedId) {
+                            ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                        } else {
+                            ListItemDefaults.colors()
+                        },
                         modifier = Modifier.clickable { onOpen(playlist.id) },
                     )
                 }

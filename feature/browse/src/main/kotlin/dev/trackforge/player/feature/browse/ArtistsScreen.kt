@@ -27,45 +27,60 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import dev.trackforge.player.core.data.browse.AlbumKey
 import dev.trackforge.player.core.data.browse.ArtistPage
 import dev.trackforge.player.core.data.browse.ArtistSort
+import dev.trackforge.player.core.ui.AdaptiveListDetail
+import dev.trackforge.player.core.ui.EmptyDetailHint
 
-/** Artists tab (§18.1/§18.2): list → artist page (albums + loose files) → album page. */
+/**
+ * Artists view (§18.1/§18.2): list → artist page (albums + loose files) → album page. On
+ * medium/expanded widths the artist list stays beside the detail, which shows the artist page or
+ * an album opened from it (§18.0a [R18.0a-02]). Selection is saved in SavedStateHandle
+ * (§18.0a [R18.0a-04]); Back walks album → artist page → list (§18.0b [R18.0b-04]).
+ */
 @Composable
 fun ArtistsScreen(viewModel: ArtistsViewModel = hiltViewModel(), onAddMusic: () -> Unit = {}) {
     val uiState by viewModel.uiState.collectAsState()
     val album = uiState.album
     val page = uiState.page
     BackHandler(enabled = album != null || page != null, onBack = viewModel::back)
-    when {
-        album != null -> AlbumPageScreen(
-            page = album,
-            onBack = viewModel::back,
-            onPlay = { viewModel.playIds(album.songIds) },
-            onShuffle = { viewModel.playIds(album.songIds, shuffled = true) },
-            onPlaySong = viewModel::playSong,
-        )
-        page != null -> ArtistPageScreen(
-            page = page,
-            onBack = viewModel::back,
-            onPlay = { viewModel.playIds(page.allSongIds) },
-            onShuffle = { viewModel.playIds(page.allSongIds, shuffled = true) },
-            onOpenAlbum = viewModel::openAlbum,
-            onPlaySong = viewModel::playSong,
-        )
-        else -> ArtistList(
-            uiState = uiState,
-            onSort = viewModel::setSort,
-            onOpen = viewModel::openArtist,
-            onAddMusic = onAddMusic,
-        )
-    }
+    AdaptiveListDetail(
+        selection = album ?: page,
+        list = {
+            ArtistList(
+                uiState = uiState,
+                onSort = viewModel::setSort,
+                onOpen = viewModel::openArtist,
+                onAddMusic = onAddMusic,
+            )
+        },
+        detail = { _ ->
+            when {
+                album != null -> AlbumPageScreen(
+                    page = album,
+                    onBack = viewModel::back,
+                    onPlay = { viewModel.playIds(album.songIds) },
+                    onShuffle = { viewModel.playIds(album.songIds, shuffled = true) },
+                    onPlaySong = viewModel::playSong,
+                )
+                page != null -> ArtistPageScreen(
+                    page = page,
+                    onBack = viewModel::back,
+                    onPlay = { viewModel.playIds(page.allSongIds) },
+                    onShuffle = { viewModel.playIds(page.allSongIds, shuffled = true) },
+                    onOpenAlbum = viewModel::openAlbum,
+                    onPlaySong = viewModel::playSong,
+                )
+            }
+        },
+        emptyDetail = { EmptyDetailHint("Select an artist") },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -76,7 +91,7 @@ private fun ArtistList(
     onOpen: (String) -> Unit,
     onAddMusic: () -> Unit,
 ) {
-    var sortOpen by remember { mutableStateOf(false) }
+    var sortOpen by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         topBar = {
             TopAppBar(

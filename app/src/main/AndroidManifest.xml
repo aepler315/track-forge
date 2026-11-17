@@ -13,6 +13,10 @@
     <!-- §16 optional Biometric/PIN gate for revealing PRIVATE folders. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
+    <!-- §18.0b [R18.0b-04]: predictive back (enableOnBackInvokedCallback); Back goes through
+         OnBackPressedDispatcher only. §15 [R15-08] / §19.10 [R19.10-05]: cleartext traffic is
+         disabled app-wide by network_security_config. §18.0a [R18.0a-01]: no screenOrientation,
+         resizeableActivity=false or aspect-ratio lock on any activity. -->
     <application
         android:name=".TrackForgeApplication"
         android:icon="@mipmap/ic_launcher"
@@ -20,7 +24,10 @@
         android:label="TrackForge"
         android:allowBackup="true"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:enableOnBackInvokedCallback="true"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        tools:targetApi="33">
 
         <meta-data
             android:name="com.google.android.gms.car.application"

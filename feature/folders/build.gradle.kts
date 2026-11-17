@@ -24,6 +24,8 @@ dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:data"))
     implementation(project(":core:common"))
+    // M2-A2: adaptive list-detail (R18.0a-02).
+    implementation(project(":core:ui"))
     implementation(project(":core:settings"))
 
     implementation(platform(libs.compose.bom))
