@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.first
  * §9.4 context persistence that does not fit the `playback_state` row without a schema change:
  * the expanded id list behind a compact list context id, the context shuffle seed, and the queue
  * row where the current context started. Stored under internal (unregistered, never user-facing)
- * settings keys so it survives process death (R9-03) without a Room migration; see build notes.
+ * settings keys so it survives process death (R9-03) without a Room migration (BN-048).
  *
  * The row stores only `contextType` + a bounded `contextId` (≤ [PlaybackContext.MAX_CONTEXT_ID_LENGTH]),
  * so play events never copy an expanded list (§14).

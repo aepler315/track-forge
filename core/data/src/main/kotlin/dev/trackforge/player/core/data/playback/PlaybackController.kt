@@ -118,7 +118,7 @@ class PlaybackController @Inject constructor(
     /** §9 R9-08 session-scoped anti-repeat history, oldest → newest (never persisted). */
     private val recentPlayed = ArrayDeque<Long>()
 
-    /** In-memory eligibility filter for the global shuffle pool (privacy-visible songs). */
+    /** In-memory eligibility filter for the global shuffle pool (privacy-visible songs, BN-052). */
     private var globalEligible: Set<Long>? = null
 
     private var focusGate: FocusGate = FocusGate.AlwaysGranted
@@ -504,7 +504,7 @@ class PlaybackController @Inject constructor(
                 antiRepeatWindow(),
             )
             // With auto-continue off nothing would follow the first song; materialise the whole
-            // shuffled pool instead (build notes).
+            // shuffled pool instead (BN-051).
             val materialise = if (autoContinueOn.value) order.take(1) else order
             val id = queueRepository.startContext(materialise)
             contextStore.setContextStartItemId(id)
@@ -1391,7 +1391,7 @@ class PlaybackController @Inject constructor(
         // Hard cut. A gapless arm (or a pre-opened lane) for the target is dropped and the target
         // re-prepared: native BeginTransition(0) only promotes at drain, so reusing it here would
         // keep the old track audible (manual-skip-near-end). A native promote-now would avoid the
-        // reopen; see the P4 report.
+        // reopen (BN-053).
         dropPrefetch()
         if (kind != TransitionPolicy.Kind.Manual) nextPrepareAutomatic = true
         queueRepository.setCurrentItem(target.queueItem.id, positionMs = 0L)
