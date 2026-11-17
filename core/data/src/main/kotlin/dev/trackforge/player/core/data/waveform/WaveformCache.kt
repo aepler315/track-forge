@@ -14,9 +14,11 @@ import javax.inject.Singleton
 /** On-disk LRU of waveform peak files, keyed by songId+mtime (§11). */
 @Singleton
 class WaveformCache @Inject constructor(
-    @ApplicationContext context: Context,
+    @ApplicationContext private val context: Context,
 ) {
-    private val dir = File(context.cacheDir, "waveforms")
+    // Context.getCacheDir() stats/creates the directory. Resolved on first use (always inside an
+    // IO block) so constructing the singleton on the main thread does no disk I/O (R21.1-10, BN-210).
+    private val dir by lazy { File(context.cacheDir, "waveforms") }
     private val mutex = Mutex()
 
     suspend fun get(songId: Long, mtime: Long): WaveformPeaks? = withContext(Dispatchers.IO) {

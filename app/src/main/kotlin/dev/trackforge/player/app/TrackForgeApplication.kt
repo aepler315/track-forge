@@ -18,6 +18,7 @@ import dev.trackforge.player.core.data.output.DeviceAutomationController
 import dev.trackforge.player.core.data.output.OutputRouteController
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.data.playback.ApplicationScope
+import dev.trackforge.player.core.data.playback.NativeLibraryPreload
 import dev.trackforge.player.core.data.scan.LibraryChangeWatcher
 import dev.trackforge.player.core.data.scan.LibraryScanTriggers
 import dev.trackforge.player.core.data.stats.StatsScheduler
@@ -69,6 +70,9 @@ class TrackForgeApplication : Application(), Configuration.Provider {
     }
 
     override fun onCreate() {
+        // §21.1 [R21.1-10] / BN-210: System.loadLibrary for the engine runs on its own thread,
+        // overlapping injection and the first frame, instead of on the first main-thread engine call.
+        NativeLibraryPreload.start()
         // §21.1 [R21.1-10]: main-thread disk/network I/O is flagged in debug builds. Installed
         // before super.onCreate() so Hilt's eager graph (DB open, settings) is covered. Log
         // penalty only for now (BN-106): the first emulator run must count, not crash.

@@ -34,4 +34,21 @@ class WaveformCacheTest {
         cache.clear()
         assertThat(cache.get(3, 30)).isNull()
     }
+
+    @Test
+    fun `constructing the cache does not touch the cache directory`() {
+        val base = ApplicationProvider.getApplicationContext<Context>()
+        var cacheDirReads = 0
+        val counting = object : android.content.ContextWrapper(base) {
+            override fun getCacheDir(): java.io.File {
+                cacheDirReads++
+                return super.getCacheDir()
+            }
+        }
+        val cache = WaveformCache(counting)
+        // §21.1 [R21.1-10] / BN-210: Hilt builds this on the main thread at cold start.
+        assertThat(cacheDirReads).isEqualTo(0)
+        runBlocking { cache.sizeBytes() }
+        assertThat(cacheDirReads).isEqualTo(1)
+    }
 }

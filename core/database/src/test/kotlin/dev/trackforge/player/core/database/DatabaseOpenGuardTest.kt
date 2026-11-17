@@ -192,8 +192,33 @@ class DatabaseOpenGuardTest {
 
     @Test
     fun `production open refuses a database from a newer build`() {
-        createDb(AppDatabase.VERSION + 1, DatabaseModule.DATABASE_NAME)
-        assertThrows(DatabaseDowngradeException::class.java) { provide() }
+        val file = createDb(AppDatabase.VERSION + 1, DatabaseModule.DATABASE_NAME)
+        // BN-210: providing the database never reads the file; the refusal comes at the first open.
+        val db = provide()
+        try {
+            assertThrows(DatabaseDowngradeException::class.java) { db.openHelper.writableDatabase }
+            // Still refused on a retry, and the file is untouched.
+            assertThrows(DatabaseDowngradeException::class.java) { db.openHelper.readableDatabase }
+            assertThat(DatabaseOpenGuard.readUserVersion(file)).isEqualTo(AppDatabase.VERSION + 1)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `providing the database does no file work until the first open`() {
+        helper.createDatabase(DatabaseModule.DATABASE_NAME, AppMigrations.FIRST_SHIPPED_SCHEMA_VERSION).close()
+        val backups = File(context.noBackupFilesDir, DatabaseOpenGuard.BACKUP_DIR_NAME)
+
+        val db = provide()
+        try {
+            // §21.1 [R21.1-10]: the provider runs on the main thread, so no backup has been taken yet.
+            assertThat(backups.listFiles().orEmpty()).isEmpty()
+            assertThat(db.openHelper.writableDatabase.version).isEqualTo(AppDatabase.VERSION)
+            assertThat(backups.listFiles().orEmpty()).hasLength(1)
+        } finally {
+            db.close()
+        }
     }
 
     @Test
