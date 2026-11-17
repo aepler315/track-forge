@@ -314,7 +314,9 @@ class NowPlayingViewModel @Inject constructor(
 
     fun play() = playbackController.play()
     fun pause() = playbackController.pause()
-    fun togglePlayPause() = playbackController.togglePlayPause()
+    /** [fromPracticeTransport]: the Practice tools are open, so a Play press may count in (R11-20). */
+    fun togglePlayPause(fromPracticeTransport: Boolean = false) =
+        playbackController.togglePlayPause(fromPracticeTransport)
     fun skipToNext() = playbackController.skipToNext()
     fun skipToPrevious() = playbackController.skipToPrevious()
     fun seekTo(positionMs: Long) = playbackController.seekTo(positionMs)

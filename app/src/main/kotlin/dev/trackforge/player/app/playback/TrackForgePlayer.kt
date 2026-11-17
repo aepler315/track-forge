@@ -15,6 +15,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import dev.trackforge.player.core.common.ArtSource
 import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.PrivacyFilter
+import dev.trackforge.player.core.data.playback.HeldRowPresentation
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.playback.PlaybackSession
 import dev.trackforge.player.core.data.playback.PlaybackPresentation
@@ -78,6 +79,9 @@ class TrackForgePlayer(
         val session = latestSession
         val current = session.currentSong
         val song = current
+        // BN-124 exit / BN-215: a held restored row on an unreachable root is shown as unavailable
+        // (second line, no seekable position), not as an ordinary paused track.
+        val held = song != null && HeldRowPresentation.isHeld(session)
         val mediaItem = if (song != null) {
             MediaItem.Builder()
                 .setMediaId(song.id.toString())
@@ -85,8 +89,14 @@ class TrackForgePlayer(
                 .setMediaMetadata(
                     MediaMetadata.Builder()
                         .setTitle(song.title ?: song.fileName)
-                        .setArtist(song.artist)
+                        .setArtist(HeldRowPresentation.secondLine(session, song.artist))
                         .setAlbumTitle(song.album)
+                        .apply {
+                            if (held) {
+                                setSubtitle(HeldRowPresentation.LABEL)
+                                setExtras(android.os.Bundle().apply { putBoolean(HeldRowPresentation.EXTRA_UNAVAILABLE, true) })
+                            }
+                        }
                         .apply {
                             if (lockScreenArt) {
                                 ArtSource.coilModel(song.artSource)?.let { setArtworkUri(Uri.parse(it)) }
@@ -121,7 +131,8 @@ class TrackForgePlayer(
                 Player.Commands.Builder()
                     .add(Player.COMMAND_PLAY_PAUSE)
                     .add(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
-                    .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                    // Nothing is prepared for a held row: no seek bar (BN-215).
+                    .apply { if (!held) add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) }
                     .add(Player.COMMAND_SEEK_TO_PREVIOUS)
                     .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                     .add(Player.COMMAND_SEEK_TO_NEXT)
@@ -165,7 +176,7 @@ class TrackForgePlayer(
                         MediaItemData.Builder(uid)
                             .setMediaItem(mediaItem)
                             .setDurationUs(
-                                if (session.durationMs > 0L) {
+                                if (session.durationMs > 0L && !held) {
                                     session.durationMs * 1_000L
                                 } else {
                                     C.TIME_UNSET

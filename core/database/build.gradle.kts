@@ -54,6 +54,7 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.test.core.ktx)
     testImplementation(libs.junit.vintage.engine)
+    testImplementation(libs.mockk)
     androidTestImplementation(libs.room.testing)
     androidTestImplementation(libs.truth)
     androidTestImplementation(libs.kotlinx.coroutines.test)

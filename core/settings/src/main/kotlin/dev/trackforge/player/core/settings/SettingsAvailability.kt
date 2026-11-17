@@ -19,8 +19,6 @@ internal object SettingsAvailability {
 
     val overrides: Map<String, SettingAvailability> = buildMap {
         // 19.1 Library
-        put("library.runSetup", M1) // §18.0 Setup flow not built
-        put("library.cueSourcePrecedence", M1)
         put("library.compilationDisplay", M2)
         // 19.2 Variants & Stems
         put("variants.startupMode", M2)
@@ -30,15 +28,11 @@ internal object SettingsAvailability {
         put("variants.faderOrder", M3)
         put("variants.soloMode", M3)
         // 19.3 Playback & Queue
-        put("playback.tapAction", M1)
-        put("playback.playNextInsertion", M1) // BN-019
-        put("playback.repeat", M1)
         // 19.4 Audio Engine (no engine consumer for these stream options yet)
         put("audio.aaudioPerfMode", M1)
         put("audio.resamplerQuality", M1)
         put("audio.bufferSize", M1)
         // 19.5 EQ & Reverb
-        put("eq.spectrumOverlay", M1)
         // 19.6 Practice
         put("practice.tempoFineStep", M3)
         put("practice.metronomeSound", M3)

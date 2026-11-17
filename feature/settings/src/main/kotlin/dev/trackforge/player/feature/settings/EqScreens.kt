@@ -43,6 +43,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -280,6 +281,8 @@ fun EqBandEditorScreen(
     viewModel: EqBandEditorViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    // Lifecycle-aware: the engine's spectrum tap stops while the editor is in the background.
+    val spectrum by viewModel.spectrum.collectAsStateWithLifecycle()
     val model = uiState.model
     val draft = model.current
     var selected by remember { mutableStateOf<Int?>(null) }
@@ -332,8 +335,8 @@ fun EqBandEditorScreen(
                     onSelect = { selected = it },
                     onDrag = viewModel::dragBand,
                     modifier = Modifier.padding(horizontal = 16.dp),
-                    // Spectrum overlay hook (eq.spectrumOverlay): needs the FFT tap (BN-083).
-                    spectrumDb = null,
+                    // §12 R12-04 live spectrum overlay (eq.spectrumOverlay, BN-213).
+                    spectrumDb = spectrum,
                     engineRateHz = uiState.engineRateHz,
                 )
             }

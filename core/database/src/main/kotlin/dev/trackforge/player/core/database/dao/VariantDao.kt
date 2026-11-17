@@ -27,6 +27,10 @@ interface VariantDao {
     @Query("SELECT * FROM variants")
     suspend fun getAll(): List<Variant>
 
+    /** Matched instrumentals (§18.0 Setup completion card, BN-214). */
+    @Query("SELECT COUNT(*) FROM variants")
+    fun observeCount(): Flow<Int>
+
     @Query("SELECT * FROM variants WHERE docUri = :docUri LIMIT 1")
     suspend fun findByDocUri(docUri: String): Variant?
 

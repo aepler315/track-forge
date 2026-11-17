@@ -33,6 +33,10 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE missing = 0 AND excluded = 0 AND isCueSource = 0 AND $SONG_ROOT_ENABLED ORDER BY title")
     fun observeAll(): Flow<List<Song>>
 
+    /** Count of [observeAll]'s rows (§18.0 Setup completion card, BN-214). */
+    @Query("SELECT COUNT(*) FROM songs WHERE missing = 0 AND excluded = 0 AND isCueSource = 0 AND $SONG_ROOT_ENABLED")
+    fun observeBrowsableCount(): Flow<Int>
+
     @Query(
         "SELECT * FROM songs WHERE folderId = :folderId AND missing = 0 AND excluded = 0 AND isCueSource = 0 " +
             "AND $SONG_ROOT_ENABLED",

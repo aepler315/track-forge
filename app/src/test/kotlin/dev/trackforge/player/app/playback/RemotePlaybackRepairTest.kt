@@ -90,6 +90,38 @@ class RemotePlaybackRepairTest {
         } finally { player.release();scope.cancel() }
     }
 
+    /** BN-124 exit / BN-215: a held restored row on an unreachable root reads as unavailable remotely. */
+    @Test fun heldUnavailableRowIsNotAnOrdinaryPausedItem() {
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+        val current=QueueEntry(QueueItem(10,1,0,QueueItemSource.APPEND),song(1,1).copy(durationMs=60_000))
+        val sessions=MutableStateFlow(PlaybackSession(currentEntry=current,queue=listOf(current),isPlaying=false,positionMs=6_000,
+            currentUnavailable=SongAvailability.Reason.ROOT_UNAVAILABLE))
+        val settings=mockk<SettingsRepository> { every { observeValue(any()) } returns flowOf("true") }
+        val controller=mockk<PlaybackController>(relaxed=true) { every { session } returns sessions;every { engineError } returns MutableStateFlow(null) }
+        val library=mockk<LibraryRepository> { every { observeAllFolders() } returns flowOf(listOf(Folder(id=1,rootId=1,relPath="Public"))) }
+        val privacy=mockk<PrivacyController> { every { state } returns MutableStateFlow(PrivacyState(revealed=true)) }
+        val player=TrackForgePlayer(controller,scope,settings,privacy,library,PlaybackPresentation(controller,library,privacy,scope))
+        try {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val meta=player.mediaMetadata
+            assertThat(meta.title.toString()).isEqualTo("Title 1")
+            assertThat(meta.artist.toString()).isEqualTo(HeldRowPresentation.LABEL)
+            assertThat(meta.subtitle.toString()).isEqualTo(HeldRowPresentation.LABEL)
+            assertThat(meta.extras?.getBoolean(HeldRowPresentation.EXTRA_UNAVAILABLE)).isTrue()
+            assertThat(player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)).isFalse()
+            assertThat(player.duration).isEqualTo(androidx.media3.common.C.TIME_UNSET)
+            // Play stays available: it runs the normal skip-with-toast path.
+            assertThat(player.isCommandAvailable(Player.COMMAND_PLAY_PAUSE)).isTrue()
+
+            // The root comes back: an ordinary paused item again.
+            sessions.value=sessions.value.copy(currentUnavailable=null)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertThat(player.mediaMetadata.artist.toString()).isEqualTo("Artist")
+            assertThat(player.mediaMetadata.subtitle).isNull()
+            assertThat(player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)).isTrue()
+        } finally { player.release();scope.cancel() }
+    }
+
     @Test fun voiceAndBrowseResolveOnlyPublicPlayableIdentities() {
         val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
         val folders=MutableStateFlow(listOf(Folder(id=1,rootId=1,relPath="Public"),Folder(id=2,rootId=1,relPath="Private",flags=FolderFlag.PRIVATE.bit)))

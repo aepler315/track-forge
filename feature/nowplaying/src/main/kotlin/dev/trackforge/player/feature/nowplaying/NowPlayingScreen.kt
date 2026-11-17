@@ -337,7 +337,8 @@ fun NowPlayingScreen(
                 repeatMode = uiState.repeatMode,
                 onSeek = viewModel::seekTo,
                 onPrevious = viewModel::skipToPrevious,
-                onToggle = viewModel::togglePlayPause,
+                // R11-20: Play counts in only while the Practice tools are open (BN-211).
+                onToggle = { viewModel.togglePlayPause(fromPracticeTransport = showPractice) },
                 onNext = viewModel::skipToNext,
                 onJumpBack = viewModel::jumpBack,
                 onToggleShuffle = viewModel::toggleShuffle,

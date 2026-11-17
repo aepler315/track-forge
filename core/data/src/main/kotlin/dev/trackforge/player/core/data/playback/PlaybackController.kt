@@ -375,7 +375,8 @@ class PlaybackController @Inject constructor(
                         }
                         beginListen(entry.song)
                         if (playWhenReady.value && !audioEngine.state.value.isPlaying) {
-                            applyPracticeOverlay(entry.song, countIn = true)
+                            // R11-20: a queue advance or library play never counts in (BN-211).
+                            applyPracticeOverlay(entry.song, countIn = false)
                             audioEngine.play()
                         }
                         return@collect
@@ -396,7 +397,8 @@ class PlaybackController @Inject constructor(
                     )
                     if (heldUnavailable.value != null) return@collect
                     if (playWhenReady.value) {
-                        applyPracticeOverlay(entry.song, countIn = true)
+                        // R11-20: a queue advance or library play never counts in (BN-211).
+                        applyPracticeOverlay(entry.song, countIn = false)
                         audioEngine.play()
                     }
                 }
@@ -681,11 +683,17 @@ class PlaybackController @Inject constructor(
         }
     }
 
-    fun play() {
+    /**
+     * Starts playback. [fromPracticeTransport] is true only for a Play press on the Practice
+     * workspace transport: §11 [R11-20] / §8.7 [R8.7-07] count-in runs for that press alone, never
+     * for a library play, a resume from the notification, headset, widget or Auto, a seek, a loop
+     * wrap or a queue advance (BN-211).
+     */
+    fun play(fromPracticeTransport: Boolean = false) {
         scope.launch {
             if (!beginPlayIntent()) return@launch
             ensurePrepared()
-            applyPracticeOverlay(session.value.currentSong, countIn = true)
+            applyPracticeOverlay(session.value.currentSong, countIn = fromPracticeTransport)
             audioEngine.play()
         }
     }
@@ -704,8 +712,8 @@ class PlaybackController @Inject constructor(
         scope.launch { persistPositionNow() }
     }
 
-    fun togglePlayPause() {
-        if (audioEngine.state.value.isPlaying) pause() else play()
+    fun togglePlayPause(fromPracticeTransport: Boolean = false) {
+        if (audioEngine.state.value.isPlaying) pause() else play(fromPracticeTransport)
     }
 
     fun seekTo(positionMs: Long) {
@@ -2050,7 +2058,8 @@ class PlaybackController @Inject constructor(
     private suspend fun applyPracticeOverlay(target: Song?, countIn: Boolean) {
         val song = target ?: session.value.currentSong ?: return
         val st = currentPractice(song.id)
-        val bars = if (countIn) {
+        // R8.7-06: with no BPM (tag or tap tempo) the count-in is disabled, not run at a default tempo.
+        val bars = if (countIn && st.bpm > 1f) {
             val pos = session.value.positionMs
             val nearStart = pos <= 200L
             val loopStart = activeLoop?.startMs

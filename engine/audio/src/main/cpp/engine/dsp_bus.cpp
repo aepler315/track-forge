@@ -661,6 +661,7 @@ void DspBus::Process(const float* in, int inFrames, float* out, int outFrames, i
     if (targetUnity_ && inFrames == outFrames && RampsSettled()) {
         const size_t samples = static_cast<size_t>(outFrames) * static_cast<size_t>(channels);
         if (in != out) std::memcpy(out, in, samples * sizeof(float));
+        spectrum_.Write(out, outFrames, channels, params_.sampleRate);  // R8.1-07 (unity bus)
         return;
     }
 
@@ -778,6 +779,9 @@ void DspBus::ProcessPostStretch(float* io, int frames, int channels) {
         balR_.Snap(balR_.target);
         mono_.Snap(mono_.target);
     }
+
+    // R8.1-07 spectrum tap: post EQ/reverb/spatial, pre limiter/metronome/output gain (BN-213).
+    spectrum_.Write(io, frames, channels, params_.sampleRate);
 
     // Music-only lookahead limiter (§8.8), then the click bus (R8.1-11).
     if (params_.limiterOn) {
