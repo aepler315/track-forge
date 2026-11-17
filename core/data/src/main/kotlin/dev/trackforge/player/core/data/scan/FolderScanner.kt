@@ -2,6 +2,7 @@ package dev.trackforge.player.core.data.scan
 
 import dev.trackforge.player.core.common.ArtResolver
 import dev.trackforge.player.core.common.ArtSource
+import dev.trackforge.player.core.common.CueSheet
 import dev.trackforge.player.core.common.CueSheetParser
 import dev.trackforge.player.core.common.FolderImage
 import dev.trackforge.player.core.common.StemPackDetector
@@ -36,6 +37,7 @@ import dev.trackforge.player.core.model.Stem
 import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.StemSet
 import dev.trackforge.player.core.model.TagMaskField
+import dev.trackforge.player.core.model.TagValueField
 import dev.trackforge.player.core.model.Variant
 import dev.trackforge.player.core.model.VariantStatus
 import dev.trackforge.player.core.model.VariantType
@@ -69,6 +71,10 @@ private fun parentOf(relPath: String): String = relPath.substringBeforeLast('/',
 internal fun cueChildNormKey(sourceNormKey: String, trackNo: Int): String =
     sourceNormKey + "#" + trackNo.toString().padStart(2, '0')
 
+/** §19.1 Cue source precedence (sidecar | embedded); the other source fills in when absent. */
+internal const val CUE_SOURCE_PRECEDENCE_KEY = "library.cueSourcePrecedence"
+internal const val CUE_SOURCE_EMBEDDED = "embedded"
+
 /** Snapshot of the §19.1 scanner-rule settings taken once per [FolderScanner.scanAll] run. */
 private data class ScanSettings(
     val instrumentalSuffixes: List<String>,
@@ -81,6 +87,7 @@ private data class ScanSettings(
     val preferCueSplit: Boolean,
     val hideCueSource: Boolean,
     val variantMapping: String,
+    val cueSourcePrecedence: String = "sidecar",
 ) {
     val filter = ScanFilter(
         respectNoMedia = respectNoMedia,
@@ -293,6 +300,7 @@ class FolderScanner @Inject constructor(
         preferCueSplit = settingsRepository.preferCueSplit.first(),
         hideCueSource = settingsRepository.hideCueSource.first(),
         variantMapping = settingsRepository.observeValue(SettingsKeys.VARIANT_MAPPING).first(),
+        cueSourcePrecedence = settingsRepository.observeValue(CUE_SOURCE_PRECEDENCE_KEY).first(),
     )
 
     /**
@@ -326,6 +334,18 @@ class FolderScanner @Inject constructor(
             return null
         }
         return walk
+    }
+
+    /**
+     * Per-MAIN-root scan state shared by the persist and cue passes: what this scan read from
+     * each source file (embedded cue, list values), keyed by portable relPath.
+     */
+    private class MainRootState {
+        /** relPaths whose tags were read in this scan (the QUICK fast path skips the rest). */
+        val tagsRead = HashSet<String>()
+        val embeddedCues = HashMap<String, EmbeddedCue>()
+        /** `song_tag_values` written for each source this scan (cue children inherit them). */
+        val tagValues = HashMap<String, List<SongTagValue>>()
     }
 
     private class PendingFile(
@@ -444,6 +464,7 @@ class FolderScanner @Inject constructor(
         val present = HashMap<String, Song>() // relPath → row (cueTrackNo 0) as written this scan
         // R5-19: portable relPaths dropped by the minimum-duration rule in this scan.
         val durationExcluded = HashSet<String>()
+        val state = MainRootState()
         var done = 0
         progress(0, pending.size)
         for ((folderRelPath, files) in pending.groupBy { parentOf(it.node.relPath) }) {
@@ -458,7 +479,7 @@ class FolderScanner @Inject constructor(
                 for (file in files) {
                     persistMainFile(
                         root, file, folder, folders, tagsFor[file.node.docUri], imagesByFolder, byIdentity, session,
-                        seenIds, present, durationExcluded,
+                        seenIds, present, durationExcluded, state,
                     )
                 }
             }
@@ -467,7 +488,7 @@ class FolderScanner @Inject constructor(
         }
 
         if (settings.preferCueSplit) {
-            resolveCueSheets(root, walk, audioFiles, byIdentity, byDocUri, present, seenIds, session)
+            resolveCueSheets(root, walk, audioFiles, byIdentity, byDocUri, present, seenIds, session, state)
         } else {
             // R5-35: cue-split off — cue sheets are ignored and every source is one song again.
             for (song in present.values.filter { it.isCueSource }) songDao.setCueSource(song.id, false)
@@ -514,6 +535,7 @@ class FolderScanner @Inject constructor(
         seenIds: MutableSet<Long>,
         present: MutableMap<String, Song>,
         durationExcluded: MutableSet<String>,
+        state: MainRootState,
     ) {
         val settings = session.settings
         val node = file.node
@@ -541,6 +563,8 @@ class FolderScanner @Inject constructor(
             durationExcluded += file.relPath
             return
         }
+        state.tagsRead += file.relPath
+        tags?.embeddedCue?.let { state.embeddedCues[file.relPath] = it }
 
         val folderRelPath = parentOf(node.relPath)
         val fileName = node.relPath.substringAfterLast('/')
@@ -562,6 +586,7 @@ class FolderScanner @Inject constructor(
                         docUri = node.docUri,
                         codec = tags?.codec,
                         sampleRate = tags?.sampleRate,
+                        bitDepth = tags?.bitDepth,
                         durationMs = tags?.durationMs,
                         status = VariantStatus.OK,
                         rootId = root.id,
@@ -617,12 +642,20 @@ class FolderScanner @Inject constructor(
             durationMs = tags?.durationMs ?: 0,
             codec = tags?.codec,
             sampleRate = tags?.sampleRate,
+            bitDepth = tags?.bitDepth,
             bitrate = tags?.bitrate,
             channels = tags?.channels,
+            rgTrackGain = tags?.replayGain?.trackGainDb,
+            rgTrackPeak = tags?.replayGain?.trackPeak,
+            rgAlbumGain = tags?.replayGain?.albumGainDb,
+            rgAlbumPeak = tags?.replayGain?.albumPeak,
+            // R128 stays on its -23 LUFS reference here; ReplayGain.resolve adds the +5 dB.
+            r128TrackGain = tags?.replayGain?.r128TrackGainDb,
+            r128AlbumGain = tags?.replayGain?.r128AlbumGainDb,
             // Keep the hidden-source flag through the rebuild so a cue source never flickers
             // into browse between this write and the cue pass (cue-embedded-and-robustness).
             isCueSource = settings.preferCueSplit && settings.hideCueSource && existing?.isCueSource == true,
-            rating = existing?.rating ?: 0,
+            rating = scannedRating(existing, tags),
             ratingSource = existing?.ratingSource ?: RatingSource.TAG,
             ratingUpdatedAt = existing?.ratingUpdatedAt,
             favorite = existing?.favorite ?: false,
@@ -635,7 +668,9 @@ class FolderScanner @Inject constructor(
             relPath = relPath,
             cueTrackNo = 0,
         )
-        val songId = writeSong(song, existing)
+        val values = listValues(song, tags, mask)
+        val songId = writeSong(song, existing, values)
+        state.tagValues[relPath] = values
         val written = song.copy(id = songId)
         session.index.put(SongKeyRow(songId, normKey, root.id, missing = false))
         byIdentity[relPath to 0] = written
@@ -674,11 +709,38 @@ class FolderScanner @Inject constructor(
      * (rootId, relPath, cueTrackNo) already exists is silently dropped. Callers pass the row
      * found by identity; a defensive re-lookup covers a row that appeared since the prefetch.
      */
-    private suspend fun writeSong(song: Song, existing: Song?): Long {
+    private suspend fun writeSong(song: Song, existing: Song?, values: List<SongTagValue>? = null): Long {
         val id = upsertSong(song, existing)
         // §4 song_tag_values follow the scalar display columns in the same transaction (R5-28).
-        songTagValueDao?.replaceForSong(id, SongTagValue.fromScalars(song.copy(id = id)))
+        songTagValueDao?.replaceForSong(id, values ?: SongTagValue.fromScalars(song.copy(id = id)))
         return id
+    }
+
+    /**
+     * §15 R15-25 / §5 R5-31: a scan changes the rating only while it is TAG-sourced, and only
+     * when the reader produced a usable value (null = no information / ignored value).
+     */
+    private fun scannedRating(existing: Song?, tags: ExtractedTags?): Int {
+        if (existing?.ratingSource == RatingSource.USER) return existing.rating
+        return tags?.rating ?: existing?.rating ?: 0
+    }
+
+    /**
+     * §5 R5-28 ordered list values for `song_tag_values`. A tag-masked field (§5 tag mask)
+     * follows its derived scalar: a single value, or nothing when the field is blanked.
+     */
+    private fun listValues(song: Song, tags: ExtractedTags?, mask: Set<TagMaskField>): List<SongTagValue> {
+        fun field(masked: Boolean, scalar: String?, list: List<String>?): List<String> =
+            if (masked || tags == null) listOfNotNull(scalar?.takeIf { it.isNotBlank() }) else list.orEmpty()
+        val lists = listOf(
+            TagValueField.ARTIST to field(TagMaskField.ARTIST in mask, song.artist, tags?.artists),
+            TagValueField.ALBUM_ARTIST to field(TagMaskField.ALBUM_ARTIST in mask, song.albumArtist, tags?.albumArtists),
+            TagValueField.GENRE to field(TagMaskField.GENRE in mask, song.genre, tags?.genres),
+            TagValueField.COMPOSER to field(TagMaskField.COMPOSER in mask, song.composer, tags?.composers),
+        )
+        return lists.flatMap { (field, values) ->
+            values.filter { it.isNotBlank() }.mapIndexed { ordinal, value -> SongTagValue(song.id, field, ordinal, value) }
+        }
     }
 
     private suspend fun upsertSong(song: Song, existing: Song?): Long {
@@ -704,9 +766,12 @@ class FolderScanner @Inject constructor(
     }
 
     /**
-     * §5 cue support: sidecar `.cue` next to a main audio file becomes one [Song] row per TRACK
-     * with cueStartMs/cueEndMs. Source row is flagged [Song.isCueSource] when hide is on.
-     * A multi-FILE sheet or an unresolvable FILE goes to Health as a broken cue (R5-38).
+     * §5 cue support (R5-34..R5-38). Sidecar `.cue` files and embedded cues (FLAC CUESHEET
+     * block, then a CUESHEET tag) both become one child [Song] per TRACK with cueStartMs/
+     * cueEndMs; when a source has both, the §19.1 Cue source precedence decides (default
+     * sidecar) and the other source is used only when the preferred one is absent. The source
+     * row is flagged [Song.isCueSource] when hide is on. A multi-FILE sidecar or an
+     * unresolvable FILE goes to Health as a broken cue (R5-38).
      */
     private suspend fun resolveCueSheets(
         root: Root,
@@ -717,10 +782,15 @@ class FolderScanner @Inject constructor(
         present: MutableMap<String, Song>,
         seenIds: MutableSet<Long>,
         session: ScanSession,
+        state: MainRootState,
     ) {
         val settings = session.settings
         val audioByDir = audioFiles.groupBy { parentOf(it.relPath) }
+        val audioByRelPath = audioFiles.associateBy { portableRelPath(it.relPath) }
         val hiddenSources = HashSet<Long>()
+
+        // 1. Sidecar sheets, resolved to their source file (first sheet per source wins).
+        val sidecars = LinkedHashMap<String, CueSheet>()
         val cueFiles = walk.files.filter { it.relPath.lowercase().endsWith(".cue") }
         for (cueNode in cueFiles) {
             val bytes = fileTreeSource.readBytes(cueNode.docUri) ?: continue
@@ -747,82 +817,159 @@ class FolderScanner @Inject constructor(
                         .equals(cueName.substringBeforeLast('.'), ignoreCase = true)
                 }
             val sourceRelPath = sourceNode?.let { portableRelPath(it.relPath) }
-            val sourceSong = sourceRelPath?.let { present[it] }
-            if (sourceNode == null || sourceSong == null) {
+            if (sourceRelPath == null || present[sourceRelPath] == null) {
                 session.health.flag(HealthIssueType.BROKEN_CUE, cueNode.docUri, cueNode.relPath, root.id)
                 continue
             }
             session.health.clear(HealthIssueType.BROKEN_CUE, cueNode.docUri)
+            sidecars.putIfAbsent(sourceRelPath, sheet)
+        }
 
-            val sourceDuration = sourceSong.durationMs
-            val tracksWithEnds = sheet.tracks.map { track ->
-                track.copy(endMs = track.endMs ?: sourceDuration.takeIf { it > 0 })
+        // 2. Choose per source: preferred kind first, the other when the preferred is absent.
+        val preferEmbedded = settings.cueSourcePrecedence == CUE_SOURCE_EMBEDDED
+        val withChildren = byIdentity.keys.filter { it.second > 0 }.mapTo(HashSet()) { it.first }
+        val chosen = LinkedHashMap<String, CueSheet>()
+        for ((relPath, song) in present.entries.toList()) {
+            val sidecar = sidecars[relPath]
+            if (sidecar != null && !preferEmbedded) {
+                chosen[relPath] = sidecar
+                continue
             }
-            transactions.run {
-                for (track in tracksWithEnds) {
-                    val childDocUri = "${sourceSong.docUri}#cue=${track.number}"
-                    val existing = byIdentity[sourceRelPath!! to track.number] ?: byDocUri[childDocUri]?.takeIf { it.cueTrackNo == track.number }
-                    val endMs = track.endMs
-                    val durationMs = if (endMs != null && endMs > track.startMs) endMs - track.startMs else 0L
-                    val normKey = cueChildNormKey(sourceSong.normKey, track.number)
-                    val child = Song(
-                        id = existing?.id ?: 0,
-                        folderId = sourceSong.folderId,
-                        normKey = normKey,
-                        fileName = sourceSong.fileName,
-                        docUri = childDocUri,
-                        title = track.title ?: "Track ${track.number}",
-                        artist = track.performer ?: sourceSong.artist,
-                        albumArtist = sourceSong.albumArtist,
-                        album = sheet.title ?: sourceSong.album,
-                        trackNo = track.number,
-                        trackTotal = tracksWithEnds.size,
-                        discNo = sourceSong.discNo,
-                        year = sourceSong.year,
-                        genre = sourceSong.genre,
-                        composer = sourceSong.composer,
-                        comment = sourceSong.comment,
-                        durationMs = durationMs,
-                        codec = sourceSong.codec,
-                        sampleRate = sourceSong.sampleRate,
-                        bitDepth = sourceSong.bitDepth,
-                        bitrate = sourceSong.bitrate,
-                        channels = sourceSong.channels,
-                        isCueChild = true,
-                        isCueSource = false,
-                        cueSourceSongId = sourceSong.id,
-                        cueStartMs = track.startMs,
-                        cueEndMs = track.endMs,
-                        artSource = sourceSong.artSource,
-                        rating = existing?.rating ?: 0,
-                        ratingSource = existing?.ratingSource ?: RatingSource.TAG,
-                        ratingUpdatedAt = existing?.ratingUpdatedAt,
-                        favorite = existing?.favorite ?: false,
-                        addedAt = existing?.addedAt ?: System.currentTimeMillis(),
-                        fileMtime = sourceNode.mtime,
-                        fileSize = sourceNode.size,
-                        missing = false,
-                        rootId = root.id,
-                        relPath = sourceRelPath,
-                        cueTrackNo = track.number,
-                    )
-                    val id = writeSong(child, existing)
-                    byIdentity[sourceRelPath to track.number] = child.copy(id = id)
-                    session.index.put(SongKeyRow(id, normKey, root.id, missing = false))
-                    seenIds += id
-                }
+            val embedded = embeddedSheet(relPath, song, withChildren, state, session)
+            (embedded ?: sidecar)?.let { chosen[relPath] = it }
+        }
 
-                // Hide the continuous source file when the setting is on (default).
-                if (sourceSong.isCueSource != settings.hideCueSource) {
-                    songDao.setCueSource(sourceSong.id, settings.hideCueSource)
-                    present[sourceRelPath!!] = sourceSong.copy(isCueSource = settings.hideCueSource)
-                }
-            }
+        // 3. One child row per TRACK, the same generator for both kinds.
+        for ((sourceRelPath, sheet) in chosen) {
+            val sourceNode = audioByRelPath[sourceRelPath] ?: continue
+            val sourceSong = present[sourceRelPath] ?: continue
+            writeCueChildren(
+                root, sourceNode, sourceRelPath, sourceSong, sheet, byIdentity, byDocUri, present, seenIds, session, state,
+            )
             if (settings.hideCueSource) hiddenSources += sourceSong.id
         }
         // A source whose sheet vanished (or broke) is a plain song again.
         for (song in present.values) {
             if (song.isCueSource && song.id !in hiddenSources) songDao.setCueSource(song.id, false)
+        }
+    }
+
+    /**
+     * The embedded cue of [relPath] as a [CueSheet]. A file whose tags this scan did not read
+     * (QUICK fast path) is re-read only when it already has cue children — otherwise those rows
+     * would go missing at reconciliation — so unchanged non-cue files cost nothing.
+     */
+    private suspend fun embeddedSheet(
+        relPath: String,
+        song: Song,
+        withChildren: Set<String>,
+        state: MainRootState,
+        session: ScanSession,
+    ): CueSheet? {
+        val cue = if (relPath in state.tagsRead) {
+            state.embeddedCues[relPath]
+        } else {
+            if (relPath !in withChildren) return null
+            extractTags(song.docUri, session)?.embeddedCue
+        }
+        return EmbeddedCueSheets.toCueSheet(cue)
+    }
+
+    private suspend fun writeCueChildren(
+        root: Root,
+        sourceNode: TreeNode,
+        sourceRelPath: String,
+        sourceSong: Song,
+        sheet: CueSheet,
+        byIdentity: HashMap<Pair<String, Int>, Song>,
+        byDocUri: Map<String, Song>,
+        present: MutableMap<String, Song>,
+        seenIds: MutableSet<Long>,
+        session: ScanSession,
+        state: MainRootState,
+    ) {
+        val settings = session.settings
+        val sourceDuration = sourceSong.durationMs
+        val tracksWithEnds = sheet.tracks.map { track ->
+            track.copy(endMs = track.endMs ?: sourceDuration.takeIf { it > 0 })
+        }
+        // Children inherit the source's list values (R5-37: TRACK, then cue-global, then file tags).
+        val sourceValues = state.tagValues[sourceRelPath]
+            ?: songTagValueDao?.getForSong(sourceSong.id)
+            ?: SongTagValue.fromScalars(sourceSong)
+        transactions.run {
+            for (track in tracksWithEnds) {
+                val childDocUri = "${sourceSong.docUri}#cue=${track.number}"
+                val existing = byIdentity[sourceRelPath to track.number] ?: byDocUri[childDocUri]?.takeIf { it.cueTrackNo == track.number }
+                val endMs = track.endMs
+                val durationMs = if (endMs != null && endMs > track.startMs) endMs - track.startMs else 0L
+                val normKey = cueChildNormKey(sourceSong.normKey, track.number)
+                val child = Song(
+                    id = existing?.id ?: 0,
+                    folderId = sourceSong.folderId,
+                    normKey = normKey,
+                    fileName = sourceSong.fileName,
+                    docUri = childDocUri,
+                    title = track.title ?: "Track ${track.number}",
+                    artist = track.performer ?: sourceSong.artist,
+                    albumArtist = sourceSong.albumArtist,
+                    album = sheet.title ?: sourceSong.album,
+                    trackNo = track.number,
+                    trackTotal = tracksWithEnds.size,
+                    discNo = sourceSong.discNo,
+                    year = sourceSong.year,
+                    genre = sourceSong.genre,
+                    composer = sourceSong.composer,
+                    comment = sourceSong.comment,
+                    durationMs = durationMs,
+                    codec = sourceSong.codec,
+                    sampleRate = sourceSong.sampleRate,
+                    bitDepth = sourceSong.bitDepth,
+                    bitrate = sourceSong.bitrate,
+                    channels = sourceSong.channels,
+                    // The image's gains describe the whole album image (BN: cue children).
+                    rgTrackGain = sourceSong.rgTrackGain,
+                    rgTrackPeak = sourceSong.rgTrackPeak,
+                    rgAlbumGain = sourceSong.rgAlbumGain ?: sourceSong.rgTrackGain,
+                    rgAlbumPeak = sourceSong.rgAlbumPeak ?: sourceSong.rgTrackPeak,
+                    r128TrackGain = sourceSong.r128TrackGain,
+                    r128AlbumGain = sourceSong.r128AlbumGain ?: sourceSong.r128TrackGain,
+                    isCueChild = true,
+                    isCueSource = false,
+                    cueSourceSongId = sourceSong.id,
+                    cueStartMs = track.startMs,
+                    cueEndMs = track.endMs,
+                    artSource = sourceSong.artSource,
+                    rating = existing?.rating ?: 0,
+                    ratingSource = existing?.ratingSource ?: RatingSource.TAG,
+                    ratingUpdatedAt = existing?.ratingUpdatedAt,
+                    favorite = existing?.favorite ?: false,
+                    addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+                    fileMtime = sourceNode.mtime,
+                    fileSize = sourceNode.size,
+                    missing = false,
+                    rootId = root.id,
+                    relPath = sourceRelPath,
+                    cueTrackNo = track.number,
+                )
+                val performer = track.performer
+                val childValues = if (performer == null) {
+                    sourceValues
+                } else {
+                    sourceValues.filter { it.field != TagValueField.ARTIST } +
+                        SongTagValue(0, TagValueField.ARTIST, 0, performer)
+                }
+                val id = writeSong(child, existing, childValues.map { it.copy(songId = 0) })
+                byIdentity[sourceRelPath to track.number] = child.copy(id = id)
+                session.index.put(SongKeyRow(id, normKey, root.id, missing = false))
+                seenIds += id
+            }
+
+            // Hide the continuous source file when the setting is on (default).
+            if (sourceSong.isCueSource != settings.hideCueSource) {
+                songDao.setCueSource(sourceSong.id, settings.hideCueSource)
+                present[sourceRelPath] = sourceSong.copy(isCueSource = settings.hideCueSource)
+            }
         }
     }
 
@@ -942,6 +1089,7 @@ class FolderScanner @Inject constructor(
                             docUri = node.docUri,
                             codec = file.tags?.codec,
                             sampleRate = file.tags?.sampleRate,
+                            bitDepth = file.tags?.bitDepth,
                             durationMs = duration,
                             status = VariantStatus.OK,
                             rootId = root.id,

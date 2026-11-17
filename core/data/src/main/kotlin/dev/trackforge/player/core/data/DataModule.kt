@@ -14,7 +14,7 @@ import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.playback.AudioEngine
 import dev.trackforge.player.core.data.playback.NativeAudioEngine
 import dev.trackforge.player.core.data.scan.FileTreeSource
-import dev.trackforge.player.core.data.scan.MediaMetadataRetrieverTagExtractor
+import dev.trackforge.player.core.data.scan.TagLibTagExtractor
 import dev.trackforge.player.core.data.scan.SafFileTreeSource
 import dev.trackforge.player.core.data.scan.RootAccess
 import dev.trackforge.player.core.data.scan.RoomScanTransactionRunner
@@ -75,7 +75,7 @@ abstract class DataModule {
     abstract fun bindScanTransactionRunner(impl: RoomScanTransactionRunner): ScanTransactionRunner
 
     @Binds
-    abstract fun bindTagExtractor(impl: MediaMetadataRetrieverTagExtractor): TagExtractor
+    abstract fun bindTagExtractor(impl: TagLibTagExtractor): TagExtractor
 
     @Binds
     abstract fun bindWaveformPregenerator(impl: DefaultWaveformPregenerator): WaveformPregenerator
