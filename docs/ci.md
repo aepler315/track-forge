@@ -35,8 +35,10 @@ Then pick the names above. They appear only after the workflow has run once on a
 
 ## Caching
 
-- **Gradle**: `gradle/actions/setup-gradle@v5` with its open-source cache, which covers the
-  wrapper, dependencies and the local build cache. Pushes on any branch write the cache and pull
+- **Gradle**: `gradle/actions/setup-gradle@v5`, which covers the wrapper, dependencies and the
+  local build cache. v5 is the last MIT-licensed caching release. v6 moved caching into the
+  proprietary `gradle-actions-caching` component, under Gradle's terms of use. If you move to v6,
+  set `cache-provider: basic` (the MIT provider, v6.1+) unless the owner accepts those terms. Pushes on any branch write the cache and pull
   requests only read it. Writes are not limited to `main`, because `main` rarely runs CI.
 - **NDK and CMake**: `actions/cache` keeps `$ANDROID_HOME/ndk/<NDK_VERSION>` and
   `cmake/<CMAKE_VERSION>`, keyed on both versions. On a hit, `sdkmanager` skips them.
