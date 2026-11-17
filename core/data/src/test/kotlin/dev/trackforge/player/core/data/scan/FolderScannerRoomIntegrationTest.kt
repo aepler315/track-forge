@@ -62,7 +62,7 @@ class FolderScannerRoomIntegrationTest {
     }
 
     @Test
-    fun `scanAll persists matched song, instrumental variant, and stems through real Room`() = runBlocking {
+    fun `scanAll persists matched song, instrumental variant, and stems through real Room`() = runBlocking<Unit> {
         db.rootDao().upsert(mainRoot)
         db.rootDao().upsert(instrumentalRoot)
         db.rootDao().upsert(stemsRoot)
@@ -109,7 +109,7 @@ class FolderScannerRoomIntegrationTest {
     }
 
     @Test
-    fun `a vanished file is marked missing on rescan and resurrected when it returns`() = runBlocking {
+    fun `a vanished file is marked missing on rescan and resurrected when it returns`() = runBlocking<Unit> {
         db.rootDao().upsert(mainRoot)
         fun scannerFor(currentTree: Map<String, List<FileTreeEntry>>) = FolderScanner(
             fileTreeSource = FakeFileTreeSource(currentTree),
@@ -154,7 +154,7 @@ class FolderScannerRoomIntegrationTest {
     }
 
     @Test
-    fun `scanAll reads the instrumental suffix from settings, not a hardcoded default`() = runBlocking {
+    fun `scanAll reads the instrumental suffix from settings, not a hardcoded default`() = runBlocking<Unit> {
         val customTree = mapOf(
             "main" to listOf(file("main/Song.flac", "Song.flac")),
             "inst" to listOf(file("inst/Song (Inst Version).flac", "Song (Inst Version).flac")),
@@ -187,7 +187,7 @@ class FolderScannerRoomIntegrationTest {
     }
 
     @Test
-    fun `per-root mapping does not attach an inst tree pinned to a different main`() = runBlocking {
+    fun `per-root mapping does not attach an inst tree pinned to a different main`() = runBlocking<Unit> {
         val mainA = db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
         val mainB = db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "other", sortOrder = 1))
         db.rootDao().upsert(

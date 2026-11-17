@@ -82,8 +82,9 @@ class MusicRootsRoomIntegrationTest {
     }
 
     @Test
-    fun `deleteRoot drops songs variants stems folders and clears mappedMainRootId`() = runBlocking {
-        val mainId = repository.addRoot(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
+    fun `removeRoot soft-disables the root and keeps songs variants stems folders and mapping`() = runBlocking {
+        val mainTree = "content://com.android.externalstorage.documents/tree/primary%3AMain"
+        val mainId = repository.addRoot(Root(type = RootType.MAIN, treeUri = mainTree, sortOrder = 0))
         val instId = repository.addRoot(
             Root(type = RootType.INSTRUMENTAL, treeUri = "inst", sortOrder = 1, mappedMainRootId = mainId),
         )
@@ -91,7 +92,7 @@ class MusicRootsRoomIntegrationTest {
 
         val mainFolder = db.folderDao().upsert(Folder(rootId = mainId, relPath = "Artist"))
         val otherFolder = db.folderDao().upsert(Folder(rootId = otherId, relPath = "Keep"))
-        val songId = db.songDao().upsert(song(folderId = mainFolder, fileName = "Gone.flac"))
+        val songId = db.songDao().upsert(song(folderId = mainFolder, fileName = "Gone.flac").copy(rootId = mainId, relPath = "Artist/Gone.flac"))
         db.songDao().upsert(song(folderId = otherFolder, fileName = "Keep.flac"))
         db.variantDao().upsert(Variant(songId = songId, type = VariantType.INSTRUMENTAL, docUri = "inst/Gone.flac"))
         val stemSetId = db.stemSetDao().upsert(StemSet(songId = songId, dirDocUri = "stems/Gone", dirRelPath = "Gone"))
@@ -100,18 +101,46 @@ class MusicRootsRoomIntegrationTest {
         )
         db.savedMixDao().upsert(SavedMix(songId = songId, mix = "{}"))
 
-        repository.deleteRoot(mainId)
+        repository.removeRoot(mainId)
 
+        // §5 R5-21: the row stays (disabled), sortOrder and the variant mapping are untouched.
         val roots = db.rootDao().getAll()
-        assertThat(roots.map { it.id }).containsExactly(instId, otherId).inOrder()
-        assertThat(roots.map { it.sortOrder }).containsExactly(0, 1).inOrder()
-        assertThat(roots.single { it.id == instId }.mappedMainRootId).isNull()
+        assertThat(roots.map { it.id }).containsExactly(mainId, instId, otherId).inOrder()
+        assertThat(roots.single { it.id == mainId }.enabled).isFalse()
+        assertThat(roots.single { it.id == instId }.mappedMainRootId).isEqualTo(mainId)
 
-        assertThat(db.folderDao().getAll().map { it.id }).containsExactly(otherFolder)
+        // Hidden from browse, but every row and all user data are kept.
         assertThat(db.songDao().observeAll().first().map { it.fileName }).containsExactly("Keep.flac")
-        assertThat(db.variantDao().getBySong(songId)).isEmpty()
-        assertThat(db.stemSetDao().getBySong(songId)).isNull()
-        assertThat(db.savedMixDao().get(songId)).isNull()
+        assertThat(db.songDao().getById(songId)).isNotNull()
+        assertThat(db.folderDao().getAll().map { it.id }).containsExactly(mainFolder, otherFolder)
+        assertThat(db.variantDao().getBySong(songId)).hasSize(1)
+        assertThat(db.stemSetDao().getBySong(songId)).isNotNull()
+        assertThat(db.savedMixDao().get(songId)).isNotNull()
+
+        // Re-adding the same tree re-enables the row and its songs come back with the same id.
+        assertThat(repository.addRoot(Root(type = RootType.MAIN, treeUri = mainTree))).isEqualTo(mainId)
+        assertThat(db.songDao().observeAll().first().map { it.id }).contains(songId)
+    }
+
+    @Test
+    fun `rebindRoot re-points an access-lost root at the re-picked tree and keeps its id`() = runBlocking {
+        val oldTree = "content://com.android.externalstorage.documents/tree/primary%3AMusic"
+        val id = repository.addRoot(MusicRoots.append(emptyList(), oldTree, RootType.MAIN))
+        db.rootDao().setAvailability(id, dev.trackforge.player.core.model.RootAvailability.PERMISSION_LOST)
+
+        val newTree = "content://com.android.externalstorage.documents/tree/1234-ABCD%3AMusic"
+        assertThat(repository.rebindRoot(id, newTree)).isTrue()
+
+        val root = db.rootDao().getById(id)!!
+        assertThat(root.treeUri).isEqualTo(newTree)
+        assertThat(root.rootKey).isEqualTo("1234-ABCD:Music")
+        assertThat(root.availability).isEqualTo(dev.trackforge.player.core.model.RootAvailability.OK)
+
+        // A tree that already belongs to another root is refused.
+        val otherTree = "content://com.android.externalstorage.documents/tree/primary%3AOther"
+        repository.addRoot(MusicRoots.append(db.rootDao().getAll(), otherTree, RootType.MAIN))
+        assertThat(repository.rebindRoot(id, otherTree)).isFalse()
+        assertThat(db.rootDao().getById(id)!!.treeUri).isEqualTo(newTree)
     }
 
     private fun song(folderId: Long, fileName: String) = Song(

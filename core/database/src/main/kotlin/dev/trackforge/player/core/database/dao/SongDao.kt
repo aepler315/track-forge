@@ -18,6 +18,15 @@ internal const val SONG_ROOT_ENABLED =
     "NOT EXISTS (SELECT 1 FROM roots r WHERE r.enabled = 0 AND r.id = " +
         "COALESCE(songs.rootId, (SELECT f.rootId FROM folders f WHERE f.id = songs.folderId)))"
 
+/** §5 scan prefetch: one row per song for the in-memory normKey index (no per-file lookups). */
+data class SongKeyRow(
+    val id: Long,
+    val normKey: String,
+    /** Identity root, else the folder's root for rows whose identity is unresolved. */
+    val rootId: Long?,
+    val missing: Boolean,
+)
+
 @Dao
 interface SongDao {
     /** Browsable library: present, not a hidden cue source, root enabled. */
@@ -59,6 +68,40 @@ interface SongDao {
 
     @Query("SELECT songs.* FROM songs JOIN folders ON songs.folderId = folders.id WHERE folders.rootId = :rootId")
     suspend fun getByRoot(rootId: Long): List<Song>
+
+    /**
+     * §5 scan prefetch for one root: identity rows (`rootId`, on the unique-index prefix) plus
+     * legacy rows whose identity is unresolved but whose folder belongs to the root.
+     */
+    @Query(
+        "SELECT * FROM songs WHERE rootId = :rootId OR " +
+            "(rootId IS NULL AND folderId IN (SELECT id FROM folders WHERE rootId = :rootId))",
+    )
+    suspend fun getByRootForScan(rootId: Long): List<Song>
+
+    @Query(
+        "SELECT id, normKey, missing, " +
+            "COALESCE(rootId, (SELECT f.rootId FROM folders f WHERE f.id = songs.folderId)) AS rootId " +
+            "FROM songs ORDER BY id",
+    )
+    suspend fun getKeyIndex(): List<SongKeyRow>
+
+    /** §5 R5-18: a moved cue source carries its children (same old relPath, cueTrackNo > 0). */
+    @Query(
+        "UPDATE songs SET relPath = :newRelPath, folderId = :folderId " +
+            "WHERE rootId = :rootId AND relPath = :oldRelPath AND cueTrackNo > 0",
+    )
+    suspend fun repointCueChildren(rootId: Long, oldRelPath: String, newRelPath: String, folderId: Long)
+
+    /** Quick-scan fast path for an unchanged file: refresh the docUri cache and clear missing. */
+    @Query("UPDATE songs SET docUri = :docUri, missing = 0 WHERE id = :id")
+    suspend fun refreshPresent(id: Long, docUri: String)
+
+    @Query("UPDATE songs SET isCueSource = :isCueSource WHERE id = :id")
+    suspend fun setCueSource(id: Long, isCueSource: Boolean)
+
+    @Query("SELECT DISTINCT folderId FROM songs WHERE folderId IN (SELECT id FROM folders WHERE rootId = :rootId)")
+    suspend fun folderIdsInRoot(rootId: Long): List<Long>
 
     @Query("SELECT * FROM songs WHERE missing = 1 ORDER BY fileName")
     fun observeMissing(): Flow<List<Song>>

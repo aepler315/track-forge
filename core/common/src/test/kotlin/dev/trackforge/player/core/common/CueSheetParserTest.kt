@@ -65,4 +65,39 @@ class CueSheetParserTest {
         val decoded = CueSheetParser.decodeCueBytes(win)
         assertThat(decoded).contains("Caf")
     }
+
+    @Test
+    fun `a leading BOM does not hide the first command`() {
+        val sheet = CueSheetParser.parse(
+            "﻿TITLE \"Album\"\nFILE \"a.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n",
+        )
+        assertThat(sheet.title).isEqualTo("Album")
+        assertThat(sheet.tracks).hasSize(1)
+
+        val bytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "TITLE \"X\"".toByteArray()
+        assertThat(CueSheetParser.decodeCueBytes(bytes)).isEqualTo("TITLE \"X\"")
+    }
+
+    @Test
+    fun `multi-FILE sheets record each track's FILE and end tracks per file`() {
+        val sheet = CueSheetParser.parse(
+            """
+            FILE "Disc1.flac" WAVE
+              TRACK 01 AUDIO
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                INDEX 01 03:00:00
+            FILE "Disc2.flac" WAVE
+              TRACK 03 AUDIO
+                INDEX 01 00:00:00
+            """.trimIndent(),
+        )
+        assertThat(sheet.fileNames).containsExactly("Disc1.flac", "Disc2.flac").inOrder()
+        assertThat(sheet.fileName).isEqualTo("Disc1.flac")
+        assertThat(sheet.tracks.map { it.fileName }).containsExactly("Disc1.flac", "Disc1.flac", "Disc2.flac").inOrder()
+        assertThat(sheet.tracks[0].endMs).isEqualTo(180_000L)
+        // Track 02 is the last of Disc1: it ends at that file's end, not at Disc2's 00:00:00.
+        assertThat(sheet.tracks[1].endMs).isNull()
+        assertThat(sheet.tracks[2].endMs).isNull()
+    }
 }

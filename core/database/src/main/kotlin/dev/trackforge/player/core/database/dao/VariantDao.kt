@@ -24,6 +24,9 @@ interface VariantDao {
     )
     suspend fun getPlayableBySong(songId: Long): List<Variant>
 
+    @Query("SELECT * FROM variants")
+    suspend fun getAll(): List<Variant>
+
     @Query("SELECT * FROM variants WHERE docUri = :docUri LIMIT 1")
     suspend fun findByDocUri(docUri: String): Variant?
 

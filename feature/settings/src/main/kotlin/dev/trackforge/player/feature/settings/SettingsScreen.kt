@@ -719,7 +719,7 @@ private fun encodeJsonStringList(items: List<String>): String =
 
 /** Action keys with a handler in [SettingsViewModel.onAction]. */
 internal val AVAILABLE_ACTIONS = setOf(
-    "library.fullRescan", "library.stemSilenceScan", "advanced.clearWaveformCache",
+    "library.quickRescan", "library.fullRescan", "library.stemSilenceScan", "advanced.clearWaveformCache",
 )
 
 private val ACTION_LABELS = mapOf(

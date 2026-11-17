@@ -25,6 +25,7 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.PrivacyFilter
+import dev.trackforge.player.core.data.folders.FolderTree
 import dev.trackforge.player.core.data.playback.PlaybackContext
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.privacy.PrivacyController
@@ -47,10 +48,10 @@ class FolderBrowseViewModel @Inject constructor(
     val state = combine(library.observeAllFolders(), library.observeAllSongs(), library.observeRoots(), privacy.state) {
         folders, songs, roots, privacyState ->
         val rootIds = roots.filter { it.enabled && it.type == RootType.MAIN }.map { it.id }.toSet()
-        FolderBrowseState(
-            PrivacyFilter.visibleFolders(folders, privacyState.revealed).filter { it.rootId in rootIds },
-            PrivacyFilter.visibleSongs(songs, folders, privacyState.revealed),
-        )
+        val visibleSongs = PrivacyFilter.visibleSongs(songs, folders, privacyState.revealed)
+        val visibleFolders = PrivacyFilter.visibleFolders(folders, privacyState.revealed).filter { it.rootId in rootIds }
+        // Empty/stale folder rows (kept for rules or missing songs) are hidden from browse.
+        FolderBrowseState(FolderTree.populated(visibleFolders, visibleSongs), visibleSongs)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FolderBrowseState())
 
     fun play(songId: Long, ids: List<Long>) {
