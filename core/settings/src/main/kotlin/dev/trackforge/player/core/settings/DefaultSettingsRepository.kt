@@ -38,7 +38,7 @@ class DefaultSettingsRepository @Inject constructor(
     override suspend fun purgeRemovedKeys() {
         // SettingsDao has no delete (P1 schema); blanking the row erases the value, and reads of
         // removed keys are already ignored. Untouched when nothing is stored, so no table churn.
-        for (key in SettingsRegistry.removed) {
+        for (key in SettingsRegistry.purgeOnUpgrade) {
             val stored = settingsDao.observe(key).first()?.value ?: continue
             if (stored.isNotEmpty()) settingsDao.upsert(SettingEntry(key, ""))
         }

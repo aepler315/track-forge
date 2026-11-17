@@ -38,6 +38,13 @@ object SettingsRegistry {
 
     fun isRemoved(key: String): Boolean = key in removed
 
+    /**
+     * Removed keys whose stored value must be erased on upgrade (R19.10-02: the Genius secret).
+     * Other removed keys are only ignored (R19-06), so their values stay available to a later
+     * migration (e.g. the old root pickers into typed Music roots).
+     */
+    val purgeOnUpgrade: Set<String> = setOf("meta.geniusKey")
+
     fun require(key: String): SettingDefinition =
         byKey[key] ?: error("Unknown setting key: $key")
 

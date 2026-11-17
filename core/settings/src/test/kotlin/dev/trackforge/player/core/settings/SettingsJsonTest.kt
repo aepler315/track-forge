@@ -94,12 +94,14 @@ class SettingsJsonTest {
     }
 
     @Test
-    fun `purge erases a stored removed secret and leaves absent keys alone`() = runTest {
+    fun `purge erases the stored Genius secret only`() = runTest {
         val dao = MapDao()
         dao.upsert(SettingEntry("meta.geniusKey", "secret"))
+        dao.upsert(SettingEntry("library.stemsRoot", "content://tree/stems"))
         val repo = DefaultSettingsRepository(dao)
         repo.purgeRemovedKeys()
         assertThat(dao.rows["meta.geniusKey"]!!.value!!.value).isEmpty()
-        assertThat(dao.rows["library.stemsRoot"]?.value).isNull()
+        // Removed but not purged: kept for a later typed-roots migration (R19-06 ignore only).
+        assertThat(dao.rows["library.stemsRoot"]!!.value!!.value).isEqualTo("content://tree/stems")
     }
 }
