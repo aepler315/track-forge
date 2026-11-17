@@ -26,7 +26,7 @@ Kotlin/C++ code comments cite its `§` sections throughout.
 
 Prerequisites (see `gradle/libs.versions.toml` for pinned versions):
 
-- JDK 17 (Gradle daemon JVM pinned via `gradle/gradle-daemon-jvm.properties`)
+- JDK 17 or 21 for the build; the Gradle daemon needs a JDK 21 of any vendor (`gradle/gradle-daemon-jvm.properties`; Android Studio's jbr qualifies)
 - Android SDK 35 + **NDK r28.2.13676358** + CMake ≥ 3.22.1
 - `local.properties` with `sdk.dir=...`
 
