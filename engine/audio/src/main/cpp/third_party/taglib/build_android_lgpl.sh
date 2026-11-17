@@ -150,7 +150,7 @@ build_abi() {
 
 ABIS=("$@")
 if [[ ${#ABIS[@]} -eq 0 ]]; then
-  ABIS=(arm64-v8a armeabi-v7a x86_64 x86)
+  ABIS=(arm64-v8a armeabi-v7a x86_64)  # R1-05: x86 is not shipped
 fi
 for abi in "${ABIS[@]}"; do
   build_abi "${abi}"

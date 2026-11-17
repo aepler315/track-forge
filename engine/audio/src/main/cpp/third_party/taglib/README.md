@@ -10,7 +10,7 @@ Design plan §2 / §5 / §15: scan-time tag reading goes through TagLib 2, shipp
 | TagLib | 2.1.1 release tarball (utfcpp bundled) |
 | SHA-256 | `3716d31f7c83cbf17b67c8cf44dd82b2a2f17e6780472287a16823e70305ddba` |
 | NDK | 28.2.13676358 (r28c), `android.toolchain.cmake`, API 26, `c++_shared` |
-| ABIs | arm64-v8a, armeabi-v7a, x86_64, x86 (all of `:engine:audio` abiFilters) |
+| ABIs | arm64-v8a, armeabi-v7a, x86_64 (all of `:engine:audio` abiFilters; x86 dropped by BN-192) |
 | Options | shared, hidden visibility, `WITH_ZLIB=OFF`, no bindings/tests/examples |
 | ELF gates | SONAME exactly `libtag.so`; every LOAD segment aligned 0x4000 (16 KB pages) |
 

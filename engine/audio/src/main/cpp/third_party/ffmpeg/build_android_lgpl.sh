@@ -198,11 +198,23 @@ configure_abi() {
   rm -rf "${out_dir}/include"
   cp -a "${prefix}/include" "${out_dir}/include"
 
-  # License report
-  if [[ -f "${build_dir}/ffbuild/config.log" ]]; then
-    grep -E "LICENSE|gpl|nonfree|CONFIGURATION" "${build_dir}/ffbuild/config.log" \
-      | head -n 40 > "${out_dir}/LICENSE_REPORT.txt" || true
+  # Licence gate (§2 [R2-11], [RB-03], BN-191; replaces the old `|| true` report of BN-014):
+  # config.h must say CONFIG_GPL = CONFIG_NONFREE = CONFIG_VERSION3 = 0, or the build fails.
+  local config_h="${build_dir}/config.h"
+  if [[ ! -f "${config_h}" ]]; then
+    echo "ERROR: ${config_h} missing; cannot verify the FFmpeg licence" >&2
+    exit 1
   fi
+  local flag value
+  for flag in CONFIG_GPL CONFIG_NONFREE CONFIG_VERSION3; do
+    value="$(sed -n "s/^#define ${flag} \([0-9]\)$/\1/p" "${config_h}")"
+    if [[ "${value}" != "0" ]]; then
+      echo "ERROR: ${abi} FFmpeg ${flag}=${value:-missing}; the build must be LGPL-2.1-or-later only" >&2
+      exit 1
+    fi
+  done
+  grep -E '^#define (CONFIG_GPL|CONFIG_NONFREE|CONFIG_VERSION3|FFMPEG_LICENSE|FFMPEG_CONFIGURATION) ' \
+    "${config_h}" > "${out_dir}/LICENSE_REPORT.txt"
   if [[ -f "${SRC_DIR}/COPYING.LGPLv2.1" ]]; then
     cp "${SRC_DIR}/COPYING.LGPLv2.1" "${out_dir}/COPYING.LGPLv2.1"
   fi
@@ -213,7 +225,7 @@ configure_abi() {
 
 ABIS=("$@")
 if [[ ${#ABIS[@]} -eq 0 ]]; then
-  ABIS=(arm64-v8a armeabi-v7a x86_64 x86)
+  ABIS=(arm64-v8a armeabi-v7a x86_64)  # R1-05: x86 is not shipped
 fi
 
 for abi in "${ABIS[@]}"; do

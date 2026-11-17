@@ -18,6 +18,7 @@
 *.pro text eol=lf
 *.json text eol=lf
 *.sh text eol=lf
+*.diff text eol=lf
 *.1 text eol=lf
 gradlew text eol=lf
 .gitignore text eol=lf
