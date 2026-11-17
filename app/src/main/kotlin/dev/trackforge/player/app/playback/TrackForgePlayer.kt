@@ -18,6 +18,7 @@ import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.playback.PlaybackSession
 import dev.trackforge.player.core.data.playback.PlaybackPresentation
+import dev.trackforge.player.core.data.playback.SessionTimeline
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.RepeatMode
@@ -155,10 +156,13 @@ class TrackForgePlayer(
             .setShuffleModeEnabled(session.playbackState.shuffleMode != ShuffleMode.OFF)
 
         if (mediaItem != null) {
+            // R9.1-02: uid = the queue row, not the song, so the same song queued twice in a row
+            // is still a media item transition. The full H+1+N+K playlist is BN-204.
+            val uid: Any = session.currentEntry?.queueItem?.let(SessionTimeline::uid) ?: mediaItem.mediaId
             builder
                 .setPlaylist(
                     listOf(
-                        MediaItemData.Builder(mediaItem.mediaId)
+                        MediaItemData.Builder(uid)
                             .setMediaItem(mediaItem)
                             .setDurationUs(
                                 if (session.durationMs > 0L) {

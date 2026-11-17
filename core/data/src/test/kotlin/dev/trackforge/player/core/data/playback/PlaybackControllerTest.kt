@@ -2378,7 +2378,7 @@ class PlaybackControllerTest {
      * In-memory queue for controller tests — avoids Room/Robolectric so pure Jupiter can run
      * the transport logic.
      */
-    private class FakeQueueRepository : QueueRepository {
+    internal class FakeQueueRepository : QueueRepository {
         private val songs = linkedMapOf<Long, Song>()
         private val items = MutableStateFlow<List<QueueItem>>(emptyList())
         private val playback = MutableStateFlow(PlaybackState())
@@ -2529,7 +2529,7 @@ class PlaybackControllerTest {
     }
 
     /** Registry defaults only — enough for prepare-time DSP config. */
-    private class FakeSettingsRepository : SettingsRepository {
+    internal class FakeSettingsRepository : SettingsRepository {
         private val values = MutableStateFlow(
             mapOf(
                 "audio.replayGainMode" to "smart",
@@ -2671,7 +2671,7 @@ class PlaybackControllerTest {
         }
     }
 
-    private class FakeLibraryRepository : LibraryRepository {
+    internal class FakeLibraryRepository : LibraryRepository {
         val instrumentals = mutableMapOf<Long, String>()
         val stems = mutableMapOf<Long, List<Stem>>()
         val favorites = mutableMapOf<Long, Boolean>()

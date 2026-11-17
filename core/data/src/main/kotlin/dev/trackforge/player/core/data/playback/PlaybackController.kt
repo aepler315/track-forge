@@ -116,6 +116,9 @@ class PlaybackController @Inject constructor(
     /** Next prepare comes from an automatic advance — long-track memory must not apply (R9-13). */
     private var nextPrepareAutomatic = false
 
+    /** §8.3b [R8.3b-05] consecutive items whose audio could not be opened or decoded. */
+    private var consecutiveDecodeFailures = 0
+
     /**
      * §5 R5-05 / R5-21: unreachable and removed roots, held hot (no per-tick root reads). Songs of
      * either are skipped at prepare with a toast.
@@ -2283,6 +2286,12 @@ class PlaybackController @Inject constructor(
         activeWindow = resolved.window
         // Engine duration = absolute EOS; start = absolute seek (cue + silence + resume).
         audioEngine.prepare(variantUri, resolved.window.endMs, resolved.absoluteStartMs)
+        val failure = audioEngine.state.value.error
+        if (failure != null && failure.stage == EngineFailureStage.PREPARE && failure.uri == variantUri) {
+            onDecodeFailure(entry)
+            return
+        }
+        consecutiveDecodeFailures = 0
         audioEngine.setWindowEnd(engineWindowEndMs(song, resolved.window))
         beginListen(song)
         Timber.d(
@@ -2377,6 +2386,46 @@ class PlaybackController @Inject constructor(
         }
         _notices.tryEmit("Can't play \"$label\": $why.")
         return false
+    }
+
+    /**
+     * §8.3b [R8.3b-05], §21.3 [R21.3-15]: the current item could not be opened or decoded. Hard-cut
+     * to the next playable item (no listen is recorded for the failed one); after
+     * [MAX_CONSECUTIVE_DECODE_FAILURES] in a row, stop with the engine error latched so the
+     * session reports a PlaybackException. The Library Health "decode failures" record is not
+     * written yet (BN-203).
+     */
+    private suspend fun onDecodeFailure(entry: QueueEntry) {
+        consecutiveDecodeFailures += 1
+        val label = entry.song.title ?: entry.song.fileName
+        if (consecutiveDecodeFailures >= MAX_CONSECUTIVE_DECODE_FAILURES) {
+            Timber.w("Stopping: %d items in a row could not be decoded", consecutiveDecodeFailures)
+            consecutiveDecodeFailures = 0
+            playWhenReady.value = false
+            _notices.tryEmit("Playback stopped: $MAX_CONSECUTIVE_DECODE_FAILURES songs in a row could not be played.")
+            return
+        }
+        val entries = queueRepository.observeQueueWithSongs().first()
+        val index = entries.indexOfFirst { it.queueItem.id == entry.queueItem.id }
+        val state = queueRepository.observePlaybackState().first()
+        val next = UnplayableSkip.nextPlayableIndex(entries.size, index, state.repeatMode == RepeatMode.QUEUE) {
+            unplayableReason(entries[it].song) == null
+        }
+        val targetId = when {
+            next != null -> entries[next].queueItem.id
+            index >= 0 -> resolveAutoContinue(entries, state, index)
+                ?.takeIf { unplayableReason(it) == null }
+                ?.let { materialiseAuto(it.id) }
+            else -> null
+        }
+        if (targetId == null) {
+            playWhenReady.value = false
+            _notices.tryEmit("Can't play \"$label\": it could not be decoded.")
+            return
+        }
+        _notices.tryEmit("Skipped \"$label\": it could not be decoded.")
+        nextPrepareAutomatic = true
+        queueRepository.setCurrentItem(targetId, 0L)
     }
 
     /** §10: auto-skip songs that lack the active variant; null playable → fall back to Main. */
@@ -2569,6 +2618,7 @@ class PlaybackController @Inject constructor(
 
     private companion object {
         const val RESTART_THRESHOLD_MS = 3_000L
+        const val MAX_CONSECUTIVE_DECODE_FAILURES = 3
         const val POSITION_PERSIST_QUANTUM_MS = 2_000L
         const val LONG_TRACK_PERSIST_MS = 10_000L
         const val PREFETCH_MARGIN_MS = 1_000L
