@@ -17,6 +17,7 @@ import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -108,6 +109,8 @@ class SetupViewModel @Inject constructor(
 
     /** R18.0-01: Setup was finished or skipped; it no longer opens by itself (BN-262). */
     fun markCompleted() {
-        viewModelScope.launch { settings.setValue(SettingsKeys.SETUP_COMPLETED, "true") }
+        // NonCancellable: leaving Setup pops this destination and clears the ViewModel; the write
+        // must not be dropped with viewModelScope (BN-268).
+        viewModelScope.launch(NonCancellable) { settings.setValue(SettingsKeys.SETUP_COMPLETED, "true") }
     }
 }

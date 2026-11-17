@@ -799,7 +799,9 @@ class FolderScanner @Inject constructor(
             val sheet = try {
                 CueSheetParser.parse(CueSheetParser.decodeCueBytes(bytes))
             } catch (t: Throwable) {
-                Timber.w(t, "Broken cue: %s", cueNode.relPath)
+                // The URI, not the relPath: LogRedaction hashes URIs, while a relPath carries folder
+                // and song names into an exported log (§19.15, BN-268).
+                Timber.w(t, "Broken cue: %s", cueNode.docUri)
                 null
             }
             if (sheet == null || sheet.tracks.isEmpty() || sheet.fileNames.size > 1) {
