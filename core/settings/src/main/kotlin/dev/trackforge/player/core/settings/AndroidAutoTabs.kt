@@ -7,12 +7,14 @@ import kotlinx.serialization.json.jsonPrimitive
 /**
  * §17 / §19.12 Android Auto browse tabs. Stored as a JSON string array.
  * Blank/invalid → Artists, Albums, Playlists, Songs. Empty selection falls back to that default.
+ * §19.12 offers exactly Artists · Albums · Playlists · Songs (M2-A4, BN-445): a stored legacy
+ * `folders` id is ignored on read, never offered.
  */
 object AndroidAutoTabs {
     const val KEY = "devices.androidAutoTabs"
     const val ENABLED_KEY = "devices.androidAuto"
 
-    val ALL = listOf("artists", "albums", "playlists", "songs", "folders")
+    val ALL = listOf("artists", "albums", "playlists", "songs")
     val DEFAULT = listOf("artists", "albums", "playlists", "songs")
 
     fun parse(raw: String): List<String> {
@@ -32,7 +34,6 @@ object AndroidAutoTabs {
         "albums" -> "Albums"
         "playlists" -> "Playlists"
         "songs" -> "Songs"
-        "folders" -> "Folders"
         else -> id
     }
 }

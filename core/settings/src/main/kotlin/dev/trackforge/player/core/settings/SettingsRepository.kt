@@ -19,6 +19,17 @@ interface SettingsRepository {
      */
     suspend fun purgeRemovedKeys() {}
 
+    /**
+     * R4-15 / R15-05 one-time migration source: plaintext values that M1 builds stored in the
+     * settings table under `secret` keys (`meta.discogsToken`, `meta.musixmatchKey`, …). The
+     * SecretStore (core:data) moves each one into Keystore-encrypted storage and then calls
+     * [eraseLegacySecret]. Empty once migrated.
+     */
+    suspend fun legacySecretValues(): Map<String, String> = emptyMap()
+
+    /** Erases a migrated secret's plaintext row from the settings table (BN-451). */
+    suspend fun eraseLegacySecret(key: String) {}
+
     // --- Convenience typed accessors for live consumers -------------------------
 
     val instrumentalSuffixes: Flow<List<String>>

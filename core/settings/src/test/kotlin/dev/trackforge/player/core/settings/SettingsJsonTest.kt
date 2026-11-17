@@ -27,13 +27,17 @@ class SettingsJsonTest {
 
     @Test
     fun `export then import round-trips values, internal keys included, secrets excluded`() = runTest {
-        val source = DefaultSettingsRepository(MapDao())
+        val sourceDao = MapDao()
+        val source = DefaultSettingsRepository(sourceDao)
         source.setValue("playback.gapless", "false")
         source.setValue(SettingsKeys.IGNORE_PATTERNS, """["*.tmp"]""")
         source.setValue("reverb.library", """[{"id":"x"}]""")
+        // R4-15: a secret write never reaches the settings table.
         source.setValue("meta.discogsToken", "secret-token")
+        assertThat(sourceDao.rows["meta.discogsToken"]?.value).isNull()
 
-        val exported = SettingsJson.export(source)
+        // R19-04: presence comes from the SecretStore; the export records only that.
+        val exported = SettingsJson.export(source) { it == SettingsKeys.DISCOGS_TOKEN }
         assertThat(exported).doesNotContain("secret-token")
         val root = Json.parseToJsonElement(exported).jsonObject
         assertThat(root["format"]!!.jsonPrimitive.content).isEqualTo(SettingsJson.FORMAT)
@@ -103,5 +107,34 @@ class SettingsJsonTest {
         assertThat(dao.rows["meta.geniusKey"]!!.value!!.value).isEmpty()
         // Removed but not purged: kept for a later typed-roots migration (R19-06 ignore only).
         assertThat(dao.rows["library.stemsRoot"]!!.value!!.value).isEqualTo("content://tree/stems")
+    }
+
+    /** M2-A4 (R4-15, R15-05): migration source for the SecretStore, then the row is blanked. */
+    @Test
+    fun `legacy plaintext secrets are read once and erased`() = runTest {
+        val dao = MapDao()
+        dao.upsert(SettingEntry(SettingsKeys.DISCOGS_TOKEN, "tok"))
+        dao.upsert(SettingEntry(SettingsKeys.MUSIXMATCH_KEY, ""))
+        val repo = DefaultSettingsRepository(dao)
+        assertThat(repo.observeValue(SettingsKeys.DISCOGS_TOKEN).first()).isEmpty()
+        assertThat(repo.legacySecretValues()).containsExactly(SettingsKeys.DISCOGS_TOKEN, "tok")
+        repo.eraseLegacySecret(SettingsKeys.DISCOGS_TOKEN)
+        assertThat(dao.rows[SettingsKeys.DISCOGS_TOKEN]!!.value!!.value).isEmpty()
+        assertThat(repo.legacySecretValues()).isEmpty()
+    }
+
+    /** R19.13-01: Reveal private folders is session-scoped, never persisted or exported. */
+    @Test
+    fun `session-only reveal is never stored or exported`() = runTest {
+        val dao = MapDao()
+        val repo = DefaultSettingsRepository(dao)
+        repo.setValue(SettingsKeys.PRIVACY_REVEAL_PRIVATE, "true")
+        assertThat(dao.rows[SettingsKeys.PRIVACY_REVEAL_PRIVATE]?.value).isNull()
+        assertThat(repo.observeValue(SettingsKeys.PRIVACY_REVEAL_PRIVATE).first()).isEqualTo("false")
+        val settings = Json.parseToJsonElement(SettingsJson.export(repo)).jsonObject["settings"]!!.jsonObject
+        assertThat(settings.keys).doesNotContain(SettingsKeys.PRIVACY_REVEAL_PRIVATE)
+        assertThat(settings.keys).contains(SettingsKeys.HISTORY_CLEARED_BEFORE)
+        assertThat(settings[SettingsKeys.RECENT_SEARCH_QUERIES]!!.jsonObject["value"]!!.jsonPrimitive.content)
+            .isEqualTo(RecentSearches.encode(emptyList()))
     }
 }

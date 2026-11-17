@@ -41,14 +41,22 @@ object SettingsJson {
 
     data class ImportResult(val applied: List<String>, val rejected: List<String>)
 
-    fun isExportable(def: SettingDefinition): Boolean = def.type in valueTypes && !def.masked
+    fun isExportable(def: SettingDefinition): Boolean =
+        def.type in valueTypes && !def.secret && !def.sessionOnly
 
-    suspend fun export(repository: SettingsRepository): String {
-        val credentials = mutableListOf<String>()
+    /**
+     * [credentials] answers whether a `secret` key holds a value in the SecretStore (R19-04:
+     * the export records only "credential present"); the settings table never holds secrets.
+     */
+    suspend fun export(
+        repository: SettingsRepository,
+        credentials: CredentialPresence = CredentialPresence.NONE,
+    ): String {
+        val present = mutableListOf<String>()
         val settings = buildJsonObject {
             for (def in SettingsRegistry.all) {
-                if (def.masked) {
-                    if (repository.observeValue(def.key).first().isNotBlank()) credentials += def.key
+                if (def.secret) {
+                    if (credentials.isPresent(def.key)) present += def.key
                     continue
                 }
                 if (!isExportable(def)) continue
@@ -62,7 +70,7 @@ object SettingsJson {
             put("format", FORMAT)
             put("version", VERSION)
             put("settings", settings)
-            put("credentialsPresent", buildJsonArray { credentials.forEach { add(JsonPrimitive(it)) } })
+            put("credentialsPresent", buildJsonArray { present.forEach { add(JsonPrimitive(it)) } })
         }
         return json.encodeToString(JsonObject.serializer(), root)
     }
@@ -98,5 +106,17 @@ object SettingsJson {
     private fun entry(type: String, value: String) = buildJsonObject {
         put("type", type)
         put("value", value)
+    }
+}
+
+/**
+ * R19-04 / R4-15: answers "credential present" for a `secret` key without revealing it.
+ * Implemented by the Keystore-backed SecretStore in core:data.
+ */
+fun interface CredentialPresence {
+    suspend fun isPresent(key: String): Boolean
+
+    companion object {
+        val NONE = CredentialPresence { false }
     }
 }

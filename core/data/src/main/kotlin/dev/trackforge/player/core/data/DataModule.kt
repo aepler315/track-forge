@@ -35,12 +35,19 @@ import dev.trackforge.player.core.data.lyrics.DefaultLyricsRepository
 import dev.trackforge.player.core.data.lyrics.HttpLrclibClient
 import dev.trackforge.player.core.data.lyrics.LrclibClient
 import dev.trackforge.player.core.data.lyrics.LyricsRepository
+import dev.trackforge.player.core.data.net.HttpTransport
+import dev.trackforge.player.core.data.net.UrlConnectionTransport
+import dev.trackforge.player.core.data.secrets.AndroidKeystoreKeyProvider
+import dev.trackforge.player.core.data.secrets.KeystoreSecretStore
+import dev.trackforge.player.core.data.secrets.SecretKeyProvider
+import dev.trackforge.player.core.data.secrets.SecretStore
 import dev.trackforge.player.core.data.tags.DefaultTagEditorRepository
 import dev.trackforge.player.core.data.tags.MetadataLookup
 import dev.trackforge.player.core.data.tags.MusicBrainzLookup
 import dev.trackforge.player.core.data.tags.TagEditorRepository
 import dev.trackforge.player.core.data.waveform.DefaultWaveformPregenerator
 import dev.trackforge.player.core.data.waveform.WaveformPregenerator
+import dev.trackforge.player.core.settings.CredentialPresence
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -106,6 +113,21 @@ abstract class DataModule {
 
     @Binds
     abstract fun bindLrclibClient(impl: HttpLrclibClient): LrclibClient
+
+    /** §15 [R15-09] shared online client's network seam (HTTPS only). */
+    @Binds
+    abstract fun bindHttpTransport(impl: UrlConnectionTransport): HttpTransport
+
+    /** §4 [R4-15] secrets: Keystore AES-GCM under noBackupFilesDir. */
+    @Binds
+    abstract fun bindSecretStore(impl: KeystoreSecretStore): SecretStore
+
+    @Binds
+    abstract fun bindSecretKeyProvider(impl: AndroidKeystoreKeyProvider): SecretKeyProvider
+
+    /** R19-04: settings export asks the SecretStore whether a credential is present. */
+    @Binds
+    abstract fun bindCredentialPresence(impl: KeystoreSecretStore): CredentialPresence
 
     /**
      * Production engine: Oboe + decode lane via [NativeAudioEngine]. Unit tests construct

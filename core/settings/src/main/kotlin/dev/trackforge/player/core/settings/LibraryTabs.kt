@@ -23,6 +23,12 @@ data class LibraryTab(
  * so the legacy folders/playlists/queue entries of the stored six-id list are tolerated on
  * parse but never customize navigation ([libraryViews]). Stored as JSON
  * `[{"id":"artists","on":true}, ...]` under the unchanged key `ui.libraryTabs` (R19-06).
+ *
+ * Requirements: §18.1 [R18.1-02] reorderable, hideable Artists · Albums · Songs with at least
+ * one view available, and §19.8 [R19.8-01] the editor refuses to hide the last one
+ * ([toggleLibraryView]); §18.1 [R18.1-03] / §19.8 [R19.8-02] the legacy six-tab value is read
+ * as-is, folders/playlists/queue ids are ignored (never deleted) and the stored value is not
+ * rewritten by reading it ([parse], [libraryViews]).
  */
 object LibraryTabs {
     val VIEW_IDS = setOf("songs", "albums", "artists")

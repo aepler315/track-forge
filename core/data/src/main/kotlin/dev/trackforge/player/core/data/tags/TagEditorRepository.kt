@@ -8,9 +8,7 @@ import dev.trackforge.player.core.database.dao.TagBackupDao
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.model.SongTagValue
 import dev.trackforge.player.core.model.TagBackup
-import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
-import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -30,7 +28,9 @@ interface TagEditorRepository {
 class DefaultTagEditorRepository @Inject constructor(
     private val songDao: SongDao,
     private val tagBackupDao: TagBackupDao,
-    private val settings: SettingsRepository,
+    // No setting gates tag writes any more (R19.10-06); kept so the D1 write path and the
+    // existing call sites need no constructor change.
+    @Suppress("unused") private val settings: SettingsRepository,
     private val lookup: MetadataLookup,
     /** §4 `song_tag_values` follow every edit of the scalar list columns (§5 [R5-28]; null in tests). */
     private val songTagValueDao: SongTagValueDao? = null,
@@ -42,10 +42,9 @@ class DefaultTagEditorRepository @Inject constructor(
 
     override suspend fun save(songId: Long, fields: TagFields) {
         val song = songDao.getById(songId) ?: return
-        val backupOn = settings.observeValue(SettingsKeys.BACKUP_TAGS_BEFORE_WRITE).first()
-            .ifBlank { "true" }
-            .toBooleanStrictOrNull() ?: true
-        if (backupOn && tagBackupDao.get(songId) == null) {
+        // §19.10 [R19.10-06]: the backup before the first write is unconditional; the old toggle
+        // (meta.backupTagsBeforeWrite) is a removed key and its stored value is ignored (BN-446).
+        if (tagBackupDao.get(songId) == null) {
             tagBackupDao.insertIfAbsent(
                 TagBackup(
                     songId = songId,

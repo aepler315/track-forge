@@ -8,7 +8,7 @@ import dev.trackforge.player.core.common.TagFields
 import dev.trackforge.player.core.database.AppDatabase
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.settings.DefaultSettingsRepository
-import dev.trackforge.player.core.settings.SettingsKeys
+import dev.trackforge.player.core.model.SettingEntry
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -78,16 +78,17 @@ class TagEditorRoomIntegrationTest {
     }
 
     @Test
-    fun `backup is skipped when the setting is off`() = runBlocking {
+    fun `backup is unconditional even with a stale stored toggle value`() = runBlocking {
+        // §19.10 [R19.10-06]: meta.backupTagsBeforeWrite is a removed key; an M1 "false" is ignored.
+        db.settingsDao().upsert(SettingEntry("meta.backupTagsBeforeWrite", "false"))
         val songId = db.songDao().upsert(sample(title = "Original"))
         val settings = DefaultSettingsRepository(db.settingsDao())
-        settings.setValue(SettingsKeys.BACKUP_TAGS_BEFORE_WRITE, "false")
         val editor = DefaultTagEditorRepository(db.songDao(), db.tagBackupDao(), settings, RecordingLookup())
 
         editor.save(songId, TagFields(title = "Edited"))
-        assertThat(editor.hasBackup(songId)).isFalse()
-        assertThat(editor.restore(songId)).isFalse()
-        assertThat(db.songDao().getById(songId)!!.title).isEqualTo("Edited")
+        assertThat(editor.hasBackup(songId)).isTrue()
+        assertThat(editor.restore(songId)).isTrue()
+        assertThat(db.songDao().getById(songId)!!.title).isEqualTo("Original")
         Unit
     }
 

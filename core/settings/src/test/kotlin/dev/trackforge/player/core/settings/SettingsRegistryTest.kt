@@ -1,6 +1,7 @@
 package dev.trackforge.player.core.settings
 
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import org.junit.jupiter.api.Test
 import java.io.File
 
@@ -117,6 +118,78 @@ class SettingsRegistryTest {
         assertThat(SettingsRegistry.isRemoved("meta.geniusKey")).isTrue()
     }
 
+    /** M2-A4 (BN-449): each key is held back by exactly one area file or the later-milestone map. */
+    @Test
+    fun `availability areas are disjoint and name only registry keys`() {
+        val keys = SettingsRegistry.all.map { it.key }.toSet()
+        val seen = mutableMapOf<String, String>()
+        val lists = SettingsAvailability.areas + ("later" to SettingsAvailability.later)
+        for ((area, map) in lists) {
+            for (key in map.keys) {
+                assertWithMessage("$key is in $area and ${seen[key]}").that(seen.put(key, area)).isNull()
+                assertWithMessage("$key ($area) is not a registry key").that(keys).contains(key)
+            }
+        }
+        assertThat(SettingsAvailability.areas.keys).containsExactly(
+            "Search", "LibraryUi", "Variants", "Art", "Lyrics", "Tags", "StatsHistory", "Privacy", "Devices", "AutoWidgets",
+        ).inOrder()
+        // Area files hold M2 rows only; M3/M4/deferred rows stay in SettingsAvailability.later.
+        for ((area, map) in SettingsAvailability.areas) {
+            for ((key, a) in map) assertWithMessage("$key in $area").that(a).isEqualTo(SettingAvailability.Planned("M2"))
+        }
+    }
+
+    /** §19 M2 inventory pass (M2-A4): the rows the brief lists exist with their §19 shape. */
+    @Test
+    fun `M2 inventory rows are declared`() {
+        fun def(key: String) = SettingsRegistry.require(key)
+        assertThat(def(SettingsKeys.IGNORE_ARTICLES).section).isEqualTo(SettingsSection.INTERFACE)
+        assertThat(def(SettingsKeys.IGNORE_ARTICLES).defaultValue).isEqualTo("true")
+        assertThat(def(SettingsKeys.DETECT_STEM_PACKS).defaultValue).isEqualTo("true")
+        assertThat(def(SettingsKeys.VARIANT_OFFSET_NUDGE_MS).intRange).isEqualTo(-2000..2000)
+        assertThat(def(SettingsKeys.VARIANT_OFFSET_NUDGE_MS).availability).isEqualTo(SettingAvailability.Planned("M3"))
+        assertThat(def(SettingsKeys.CLEAR_HISTORY).type).isEqualTo(SettingControlType.ACTION)
+        assertThat(SettingsRegistry.isInternal(SettingsKeys.HISTORY_CLEARED_BEFORE)).isTrue()
+        assertThat(SettingsRegistry.isInternal(SettingsKeys.STATS_ROLLUP_WATERMARK)).isTrue()
+        assertThat(SettingsRegistry.isInternal(SettingsKeys.RECENT_SEARCH_QUERIES)).isTrue()
+        assertThat(def(SettingsKeys.PRIVACY_BLOCK_SCREENSHOTS).defaultValue).isEqualTo("false")
+        assertThat(def(SettingsKeys.PRIVACY_REVEAL_DURATION).options.map { it.value })
+            .containsExactly("until_close", "5", "15", "60").inOrder()
+        assertThat(def("privacy.threatModelInfo").type).isEqualTo(SettingControlType.INFO)
+        assertThat(def("stats.scrobbleEligibilityInfo").availability).isEqualTo(SettingAvailability.Planned("M4"))
+        assertThat(def("stats.scrobbleVariants").availability).isEqualTo(SettingAvailability.Planned("M4"))
+        assertThat(def("ui.lockScreenArt").title).isEqualTo("Artwork on system surfaces")
+        assertThat(def(SettingsKeys.DENSITY).title).isEqualTo("Per-view density")
+    }
+
+    /** §19.10 [R19.10-06]: tag backups are unconditional; the toggle became an info row. */
+    @Test
+    fun `tag backup toggle is removed and replaced by an always-on info row`() {
+        assertThat(SettingsRegistry.isRemoved("meta.backupTagsBeforeWrite")).isTrue()
+        assertThat(SettingsRegistry.get("meta.backupTagsBeforeWrite")).isNull()
+        assertThat(SettingsRegistry.require("meta.backupTagsInfo").type).isEqualTo(SettingControlType.INFO)
+        assertThat(SettingsRegistry.purgeOnUpgrade).contains("meta.backupTagsBeforeWrite")
+    }
+
+    /** §14 [R14-18]: the exclusions info row states EXCL_STATS is a reversible query-time filter. */
+    @Test
+    fun `stats exclusions info states the reversible query-time filter`() {
+        val summary = SettingsRegistry.require("stats.exclusionsInfo").summary!!
+        assertThat(summary).contains("still recorded")
+        assertThat(summary).contains("not recoverable")
+        assertThat(summary).doesNotContain("write no play events")
+    }
+
+    /** §19 [R19-04] / [R19.10-01]: key and token rows are secrets. */
+    @Test
+    fun `every key and token row is a secret`() {
+        assertThat(SettingsRegistry.secretKeys).containsExactly(
+            SettingsKeys.DISCOGS_TOKEN, SettingsKeys.MUSIXMATCH_KEY,
+            "stats.listenBrainzToken", "stats.lastfmKey", "stats.lastfmSecret",
+        )
+        for (key in SettingsRegistry.secretKeys) assertThat(SettingsJson.isExportable(SettingsRegistry.require(key))).isFalse()
+    }
+
     @Test
     fun `quick and full rescan are separate available rows`() {
         assertThat(SettingsRegistry.require("library.fullRescan").enabled).isTrue()
@@ -161,9 +234,14 @@ class SettingsRegistryTest {
     fun `every available key has a consumer outside the registry`() {
         val root = projectRoot()
         val excluded = setOf("SettingsRegistry.kt", "SettingsAvailability.kt", "SettingsKeys.kt")
+        // The per-area availability files hold key literals too; a key flipped there must not
+        // count as its own consumer (M2-A4 split, BN-449).
         val sources = root.walkTopDown()
-            .onEnter { it.name !in setOf("build", ".gradle", ".git", ".claude", "test", "androidTest") }
-            .filter { it.isFile && it.extension == "kt" && it.name !in excluded && it.path.contains("src${File.separator}main") }
+            .onEnter { it.name !in setOf("build", ".gradle", ".git", ".claude", "test", "androidTest", "availability") }
+            .filter {
+                it.isFile && it.extension == "kt" && it.name !in excluded && !it.name.endsWith("Availability.kt") &&
+                    it.path.contains("src${File.separator}main")
+            }
             .map { it.readText() }
             .toList()
         assertThat(sources).isNotEmpty()
