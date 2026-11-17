@@ -228,6 +228,8 @@ class PlaybackController @Inject constructor(
                     libraryFolders = folders
                     librarySeen = true
                     poolCache = null
+                    prefetchPlan = null
+                    prefetchFailedUri = null
                 }
         }
 
@@ -1473,21 +1475,15 @@ class PlaybackController @Inject constructor(
             clearPrefetchState()
         }
 
-        var target = resolveNext(entries, state, index) ?: return
-        if (target is NextTarget.Row && target.wrapsQueue && reshuffleOnWrap()) {
-            // §9 reshuffle-on-wrap runs before the wrap target is pre-opened.
-            target = reshuffleForWrap() ?: return
-            return // the queue changed; the next tick resolves against the new order
-        }
+        // §21.1: next() is resolved once per next() identity, not on every 100 ms poll.
+        val key = NextKey.of(entries.map { it.queueItem }, state)
+        val plan = prefetchPlan?.takeIf { it.key == key && it.policy == policy }
+            ?: planPrefetch(key, policy, entries, state, index, current)
+            ?: return
+        val target = plan.target ?: return
         val next = target.song
-        if (next.missing || next.docUri == current.song.docUri) return
-
-        val variantUri = resolveVariantUri(next, state.variantMode)
-        val shuffled = state.shuffleMode != ShuffleMode.OFF
-        val kind = TransitionRules.automaticKind(state.shuffleMode)
-        val xf = TransitionRules.crossfadeMs(kind, policy, current.song, next, shuffled)
-        // Gapless off and no crossfade: no pre-open, no arm — hard prepare at EOS.
-        if (!policy.gapless && xf <= 0L) return
+        val variantUri = plan.variantUri
+        val xf = plan.xf
 
         val lead = TransitionPolicy.prepareLeadMs(xf)
         if (remaining <= lead && prefetchedNextUri != variantUri && prefetchFailedUri != variantUri) {
@@ -1510,11 +1506,15 @@ class PlaybackController @Inject constructor(
             } catch (t: Throwable) {
                 Timber.e(t, "prepareNext failed")
                 clearPrefetchState()
+                nextWindow = null
                 prefetchFailedUri = variantUri
                 return
             }
             if (!audioEngine.state.value.hasNextPrepared) {
+                // NativeAudioEngine swallows open errors: no lane = failed; never retry per tick.
+                clearPrefetchState()
                 prefetchFailedUri = variantUri
+                return
             }
         }
 
@@ -1554,6 +1554,50 @@ class PlaybackController @Inject constructor(
         }
     }
 
+    /** Cached next() for the prefetch tick (target null = nothing to pre-open for this key). */
+    private data class PrefetchPlan(
+        val key: NextKey,
+        val policy: TransitionPolicy.Settings,
+        val target: NextTarget?,
+        val variantUri: String,
+        val xf: Long,
+    )
+
+    /**
+     * Resolve next() for the tick and cache it. Returns null when the queue was just reshuffled
+     * for a wrap (the next tick resolves against the new order).
+     */
+    private suspend fun planPrefetch(
+        key: NextKey,
+        policy: TransitionPolicy.Settings,
+        entries: List<QueueEntry>,
+        state: PlaybackState,
+        index: Int,
+        current: QueueEntry,
+    ): PrefetchPlan? {
+        val target = resolveNext(entries, state, index)
+        if (target is NextTarget.Row && target.wrapsQueue && reshuffleOnWrap()) {
+            // §9 reshuffle-on-wrap runs before the wrap target is pre-opened.
+            reshuffleForWrap()
+            return null
+        }
+        val none = PrefetchPlan(key, policy, target = null, variantUri = "", xf = 0L)
+        val plan = when {
+            target == null -> none
+            target.song.missing || target.song.docUri == current.song.docUri -> none
+            else -> {
+                val variantUri = resolveVariantUri(target.song, state.variantMode)
+                val shuffled = state.shuffleMode != ShuffleMode.OFF
+                val kind = TransitionRules.automaticKind(state.shuffleMode)
+                val xf = TransitionRules.crossfadeMs(kind, policy, current.song, target.song, shuffled)
+                // Gapless off and no crossfade: no pre-open, no arm — hard prepare at EOS.
+                if (!policy.gapless && xf <= 0L) none else PrefetchPlan(key, policy, target, variantUri, xf)
+            }
+        }
+        prefetchPlan = plan
+        return plan
+    }
+
     private suspend fun adoptTransitionedTrack(kind: TransitionPolicy.Kind) {
         val eng = audioEngine.state.value
         if (!eng.transitionComplete) return
@@ -1581,7 +1625,13 @@ class PlaybackController @Inject constructor(
                 activeWindow = it
                 nextWindow = null
             }
-            if (state.currentQueueItemId != entry.queueItem.id) {
+            // Crossfades switched the current row (and closed A's listen) when the fade started;
+            // only a gapless promotion still has A as the current row here.
+            val hostAlreadySwitched = state.currentQueueItemId == entry.queueItem.id
+            if (!hostAlreadySwitched && kind != TransitionPolicy.Kind.Manual) {
+                finishListen(ListenEndReason.NATURAL)
+            }
+            if (!hostAlreadySwitched) {
                 val display = activeWindow.toDisplay(eng.positionMs)
                 queueRepository.setCurrentItem(entry.queueItem.id, positionMs = display)
             }
@@ -1589,9 +1639,6 @@ class PlaybackController @Inject constructor(
             val pushDsp = !dspPushedForNext
             clearPrefetchState()
             if (pushDsp) applyDspForSong(entry.song)
-            if (kind != TransitionPolicy.Kind.Manual) {
-                finishListen(ListenEndReason.NATURAL)
-            }
             stopTrainerIfSongChanged(entry.song.id)
             beginListen(entry.song)
             Timber.d("Adopted transitioned track kind=%s uri=%s", kind, uri)
@@ -1609,10 +1656,13 @@ class PlaybackController @Inject constructor(
         if (key != pending) dropPrefetch()
     }
 
+    private var prefetchPlan: PrefetchPlan? = null
+
     /** Cancel the engine's pending lane and forget it (R9.3-02). */
     private fun dropPrefetch() {
         val hadLane = prefetchedNextUri != null || audioEngine.state.value.hasNextPrepared
         clearPrefetchState()
+        prefetchFailedUri = null
         nextWindow = null
         if (hadLane) audioEngine.cancelNext()
     }
@@ -1622,8 +1672,8 @@ class PlaybackController @Inject constructor(
         prefetchedNextItemId = null
         prefetchedAutoSongId = null
         prefetchedKey = null
+        prefetchPlan = null
         gaplessArmed = false
-        prefetchFailedUri = null
         dspPushedForNext = false
     }
 
@@ -1648,9 +1698,11 @@ class PlaybackController @Inject constructor(
         val newState = state.copy(shuffleMode = mode)
         val reorderedContext = if (mode != ShuffleMode.OFF) {
             contextStore.setSeed(Random.nextLong())
+            // Reorders rows that are already queued; EXCL_SHUFFLE is applied where songs enter
+            // the queue (global pools / auto-continue), so nothing is dropped or tail-appended here.
             val ids = shuffleIds(
                 context.map { it.song.id },
-                honorShuffleExclusions = PlaybackContext.honorsShuffleExclusions(state.contextType),
+                honorShuffleExclusions = false,
                 mode = mode,
                 recent = recentPlayed.toList(),
             )
@@ -1969,6 +2021,7 @@ class PlaybackController @Inject constructor(
         }
         lastPersistedPositionMs = -1L
         clearPrefetchState()
+        prefetchFailedUri = null
         nextWindow = null
         applyDspForSong(song)
         activeWindow = resolved.window
@@ -2000,6 +2053,7 @@ class PlaybackController @Inject constructor(
         }
         lastPersistedPositionMs = -1L
         clearPrefetchState()
+        prefetchFailedUri = null
         nextWindow = null
         applyDspForSong(song)
         activeWindow = window

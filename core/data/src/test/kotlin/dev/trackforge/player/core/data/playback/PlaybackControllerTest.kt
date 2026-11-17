@@ -62,7 +62,7 @@ class PlaybackControllerTest {
 
     private fun controller(
         queue: FakeQueueRepository,
-        engine: SimulatedAudioEngine,
+        engine: AudioEngine,
         scope: TestScope,
         library: FakeLibraryRepository = FakeLibraryRepository(),
         settings: FakeSettingsRepository = FakeSettingsRepository(),
@@ -1633,6 +1633,69 @@ class PlaybackControllerTest {
         r.run()
         assertThat(r.controller.stopAfterCurrent.value).isFalse()
         assertThat(gain.totalDb).isEqualTo(0f)
+    }
+    /** Engine whose next-lane open always fails silently (like NativeAudioEngine's caught errors). */
+    private class NoNextLaneEngine(private val sim: SimulatedAudioEngine) : AudioEngine by sim {
+        var prepareNextCalls = 0
+        override suspend fun prepareNext(uri: String, durationMs: Long, startPositionMs: Long) {
+            prepareNextCalls += 1
+        }
+    }
+
+    @Test
+    fun `a failed next-lane open is not retried every tick`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val sim = SimulatedAudioEngine(scope)
+        val engine = NoNextLaneEngine(sim)
+        queue.seedSongs(track(1), track(2))
+        val controller = controller(queue, engine, scope)
+        controller.playSong(1, contextType = null)
+        scope.runCurrent()
+        queue.addToQueue(2)
+        scope.runCurrent()
+        scope.advanceTimeBy(5_000)
+        scope.runCurrent()
+        assertThat(engine.prepareNextCalls).isEqualTo(1)
+        // EOS still advances with a hard prepare.
+        scope.advanceTimeBy(5_400)
+        scope.runCurrent()
+        assertThat(controller.session.value.currentSong?.id).isEqualTo(2L)
+    }
+
+    @Test
+    fun `natural-end crossfade closes the outgoing listen exactly once`() = runTest {
+        val settings = FakeSettingsRepository().apply {
+            put("playback.crossfadeNaturalSec", "3")
+            put("playback.skipCrossfadeGapless", "false")
+        }
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val listens = mockk<ListenRecorder>(relaxed = true)
+        queue.seedSongs(track(1), track(2))
+        val controller = controller(queue, engine, scope, settings = settings, listenRecorder = listens)
+        controller.playSong(1, contextType = null)
+        scope.runCurrent()
+        queue.addToQueue(2)
+        scope.runCurrent()
+        clearMocks(listens, answers = false)
+        scope.advanceTimeBy(7_400)
+        scope.runCurrent()
+        assertThat(controller.session.value.currentSong?.id).isEqualTo(2L)
+        verify(exactly = 1) {
+            listens.finish(
+                reason = ListenEndReason.NATURAL,
+                positionMs = any(),
+                variantMode = any(),
+                stemsAltered = any(),
+                tempoAtPlay = any(),
+                pitchAtPlay = any(),
+                outputDeviceKey = any(),
+                contextType = any(),
+                contextId = any(),
+            )
+        }
     }
     private fun drumlessProfile() = StemProfile(
         id = 1,
