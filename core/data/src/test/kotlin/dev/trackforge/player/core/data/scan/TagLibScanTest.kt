@@ -58,6 +58,7 @@ class TagLibScanTest {
             r128AlbumGainDb = -3f,
         ),
         rating = rating,
+        bpm = 126.5f,
     )
 
     @Test
@@ -79,6 +80,8 @@ class TagLibScanTest {
         assertThat(song.r128AlbumGain).isEqualTo(-3f)
         assertThat(song.rating).isEqualTo(6)
         assertThat(song.ratingSource).isEqualTo(RatingSource.TAG)
+        // §11 R11-28 (BN-261): the BPM tag is kept as songs.tagBpm.
+        assertThat(song.tagBpm).isEqualTo(126.5f)
 
         val values = db.songTagValueDao().getForSong(song.id)
         assertThat(values.filter { it.field == TagValueField.ARTIST }.sortedBy { it.ordinal }.map { it.value })
@@ -130,7 +133,7 @@ class TagLibScanTest {
         // Gapless by construction: each child ends exactly where the next starts.
         children.zipWithNext().forEach { (a, b) -> assertThat(a.cueEndMs).isEqualTo(b.cueStartMs) }
         assertThat(children.map { it.normKey }).containsExactly("image#01", "image#02", "image#03").inOrder()
-        assertThat(children.all { it.bitDepth == 24 && it.rgAlbumGain == -7f }).isTrue()
+        assertThat(children.all { it.bitDepth == 24 && it.rgAlbumGain == -7f && it.tagBpm == 126.5f }).isTrue()
         // Children inherit the source's list values.
         val childArtists = db.songTagValueDao().getForSong(children[0].id).filter { it.field == TagValueField.ARTIST }
         assertThat(childArtists.sortedBy { it.ordinal }.map { it.value }).containsExactly("A", "B").inOrder()

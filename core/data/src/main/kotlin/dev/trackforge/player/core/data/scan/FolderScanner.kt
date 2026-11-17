@@ -652,6 +652,8 @@ class FolderScanner @Inject constructor(
             // R128 stays on its -23 LUFS reference here; ReplayGain.resolve adds the +5 dB.
             r128TrackGain = tags?.replayGain?.r128TrackGainDb,
             r128AlbumGain = tags?.replayGain?.r128AlbumGainDb,
+            // §11 [R11-28]: seeds practice BPM while practice_state.bpm is unset (BN-261).
+            tagBpm = tags?.bpm,
             // Keep the hidden-source flag through the rebuild so a cue source never flickers
             // into browse between this write and the cue pass (cue-embedded-and-robustness).
             isCueSource = settings.preferCueSplit && settings.hideCueSource && existing?.isCueSource == true,
@@ -934,6 +936,7 @@ class FolderScanner @Inject constructor(
                     rgAlbumPeak = sourceSong.rgAlbumPeak ?: sourceSong.rgTrackPeak,
                     r128TrackGain = sourceSong.r128TrackGain,
                     r128AlbumGain = sourceSong.r128AlbumGain ?: sourceSong.r128TrackGain,
+                    tagBpm = sourceSong.tagBpm,
                     isCueChild = true,
                     isCueSource = false,
                     cueSourceSongId = sourceSong.id,

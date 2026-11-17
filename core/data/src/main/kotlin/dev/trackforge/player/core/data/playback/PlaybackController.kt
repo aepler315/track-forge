@@ -912,7 +912,7 @@ class PlaybackController @Inject constructor(
             tapWallMs.addLast(now)
             while (tapWallMs.size > 8) tapWallMs.removeFirst()
             val intervals = tapWallMs.zipWithNext { a, b -> b - a }
-            val practice = currentPractice(song.id)
+            val practice = currentPractice(song)
             val result = TapTempo.fromTaps(
                 intervals,
                 lastSourceMs = session.value.positionMs,
@@ -2086,7 +2086,7 @@ class PlaybackController @Inject constructor(
 
     private suspend fun applyPracticeOverlay(target: Song?, countIn: Boolean) {
         val song = target ?: session.value.currentSong ?: return
-        val st = currentPractice(song.id)
+        val st = currentPractice(song)
         // R8.7-06: with no BPM (tag or tap tempo) the count-in is disabled, not run at a default tempo.
         val bars = if (countIn && st.bpm > 1f) {
             val pos = session.value.positionMs
@@ -2166,7 +2166,7 @@ class PlaybackController @Inject constructor(
             null
         }
         val practice = practiceStore.effective.value?.takeIf { it.songId == song.id }
-            ?: currentPractice(song.id)
+            ?: currentPractice(song)
         return dspBuilder.build(song, profile, practice, albumContext = albumContextFor(song))
     }
 
@@ -2196,10 +2196,11 @@ class PlaybackController @Inject constructor(
 
     private suspend fun formantDefault(): Boolean = practiceStore.formantDefault()
 
-    private suspend fun currentPractice(songId: Long): PracticeState = practiceStore.current(songId)
+    /** R11-28 / R8.7-06: the song's tag BPM seeds an unset practice BPM (BN-261, BN-211 exit). */
+    private suspend fun currentPractice(song: Song): PracticeState = practiceStore.current(song.id, song.tagBpm)
 
-    private suspend fun loadPracticeSession(songId: Long) {
-        currentLoops = practiceStore.loadSession(songId)
+    private suspend fun loadPracticeSession(song: Song) {
+        currentLoops = practiceStore.loadSession(song.id, song.tagBpm)
         refreshActiveLoop()
     }
 
@@ -2292,7 +2293,7 @@ class PlaybackController @Inject constructor(
             mixSongId = song.id
             loadMixLayers(song.id, keepTweaks = false)
         }
-        loadPracticeSession(song.id)
+        loadPracticeSession(song)
         val startMs = resolveStartMs(song, displayStartMs, explicitStart)
 
         val mode = queueRepository.observePlaybackState().first().variantMode

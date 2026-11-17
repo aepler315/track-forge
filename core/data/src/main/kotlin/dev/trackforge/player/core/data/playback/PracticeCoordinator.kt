@@ -32,16 +32,19 @@ class PracticeCoordinator(
     suspend fun formantDefault(): Boolean =
         settings.observeValue(SettingsKeys.FORMANT_PRESERVE).first().toBooleanStrictOrNull() ?: true
 
-    /** Effective practice state: in-session override, else stored state folded through memory. */
-    suspend fun current(songId: Long): PracticeState {
+    /**
+     * Effective practice state: in-session override, else stored state folded through memory.
+     * [tagBpm] (the song's `songs.tagBpm`) seeds an unset BPM (§11 [R11-28], BN-261).
+     */
+    suspend fun current(songId: Long, tagBpm: Float? = null): PracticeState {
         val sessionState = _effective.value?.takeIf { it.songId == songId }
-        if (sessionState != null) return sessionState
+        if (sessionState != null) return PracticeMemory.withTagBpm(sessionState, tagBpm)
         val stored = try {
             practiceRepository.observeState(songId).first()
         } catch (_: Throwable) {
             PracticeMemory.defaults(songId, formantDefault())
         }
-        return PracticeMemory.effective(stored, memoryOn(), formantDefault())
+        return PracticeMemory.withTagBpm(PracticeMemory.effective(stored, memoryOn(), formantDefault()), tagBpm)
     }
 
     /** Publish the in-session state without persisting (refreshActiveLoop stays with the caller). */
@@ -88,14 +91,17 @@ class PracticeCoordinator(
         if (persist && memoryOn()) persist(state)
     }
 
-    /** Load the stored session for a song; returns its loops for the controller's loop runtime. */
-    suspend fun loadSession(songId: Long): List<PracticeLoop> {
+    /**
+     * Load the stored session for a song; returns its loops for the controller's loop runtime.
+     * [tagBpm] seeds an unset BPM, so the Practice tools and the count-in agree (BN-261).
+     */
+    suspend fun loadSession(songId: Long, tagBpm: Float? = null): List<PracticeLoop> {
         val stored = try {
             practiceRepository.observeState(songId).first()
         } catch (_: Throwable) {
             PracticeMemory.defaults(songId, formantDefault())
         }
-        _effective.value = PracticeMemory.effective(stored, memoryOn(), formantDefault())
+        _effective.value = PracticeMemory.withTagBpm(PracticeMemory.effective(stored, memoryOn(), formantDefault()), tagBpm)
         return try {
             practiceRepository.observeLoops(songId).first()
         } catch (_: Throwable) {

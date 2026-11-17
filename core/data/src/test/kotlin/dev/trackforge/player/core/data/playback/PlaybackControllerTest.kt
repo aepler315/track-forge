@@ -166,14 +166,14 @@ class PlaybackControllerTest {
 
     // --- R11-20 count-in only from the Practice transport (BN-211, G4 first-track lateness) ---
 
-    private fun countInRig(bpm: Float): Triple<TestScope, SimulatedAudioEngine, PlaybackController> {
+    private fun countInRig(bpm: Float, tagBpm: Float? = null): Triple<TestScope, SimulatedAudioEngine, PlaybackController> {
         val scope = TestScope(StandardTestDispatcher())
         val queue = FakeQueueRepository()
         val engine = SimulatedAudioEngine(scope)
         val practice = FakePracticeRepository().apply { state.value = PracticeState(songId = 0, bpm = bpm) }
         val settings = FakeSettingsRepository().apply { put(SettingsKeys.COUNT_IN_BARS, "1") }
         val controller = controller(queue, engine, scope, settings = settings, practice = practice)
-        queue.seedSongs(sampleSong(id = 1, durationMs = 10_000))
+        queue.seedSongs(sampleSong(id = 1, durationMs = 10_000).copy(tagBpm = tagBpm))
         controller.playSong(1)
         scope.runCurrent()
         return Triple(scope, engine, controller)
@@ -220,6 +220,33 @@ class PlaybackControllerTest {
         controller.play(fromPracticeTransport = true)
         scope.runCurrent()
         assertThat(engine.lastCountInBeats).isEqualTo(0)
+    }
+
+    /** R11-28 / R8.7-06 (BN-261, BN-211 exit): the tag BPM feeds the count-in while practice BPM is unset. */
+    @Test
+    fun `practice transport count-in uses the song tag BPM when no BPM is stored`() = runTest {
+        val (scope, engine, controller) = countInRig(bpm = 0f, tagBpm = 100f)
+        assertThat(controller.effectivePractice.value?.bpm).isEqualTo(100f)
+        controller.pause()
+        controller.seekTo(0)
+        scope.runCurrent()
+
+        controller.play(fromPracticeTransport = true)
+        scope.runCurrent()
+        assertThat(engine.lastCountInBeats).isEqualTo(4)
+        assertThat(engine.lastBpm).isEqualTo(100f)
+    }
+
+    @Test
+    fun `a stored or tapped BPM wins over the tag BPM`() = runTest {
+        val (scope, engine, controller) = countInRig(bpm = 90f, tagBpm = 140f)
+        controller.pause()
+        controller.seekTo(0)
+        scope.runCurrent()
+
+        controller.play(fromPracticeTransport = true)
+        scope.runCurrent()
+        assertThat(engine.lastBpm).isEqualTo(90f)
     }
 
     @Test

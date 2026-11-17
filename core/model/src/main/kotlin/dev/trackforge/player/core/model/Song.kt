@@ -88,4 +88,9 @@ data class Song(
     val ratingSource: RatingSource = RatingSource.TAG,
     /** Epoch ms of the last in-app rating edit; null = never edited in-app. */
     val ratingUpdatedAt: Long? = null,
+    /**
+     * §4 `songs.tagBpm` / §11 [R11-28]: the scanned BPM tag (TBPM / Vorbis BPM / MP4 `tmpo`),
+     * null when absent. Seeds `practice_state.bpm` while that is unset; tap tempo overrides it.
+     */
+    val tagBpm: Float? = null,
 )
