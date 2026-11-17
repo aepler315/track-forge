@@ -32,6 +32,7 @@ const char* EngineVersion() {
 
 class Engine::Impl : public oboe::AudioStreamDataCallback {
     friend class Engine;
+    struct LoopCommand { bool on = false; int64_t start_ms = 0; int64_t end_ms = 0; };
 
 public:
     Impl() { DspBus::Instance(); maintenance_ = std::thread([this] { Maintain(); }); }
@@ -76,6 +77,7 @@ public:
         }
         has_primary_.store(false, std::memory_order_release);
         ClearLoopUnlocked();
+        DropPendingLoopUnlocked();
     }
 
     bool PrepareFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
@@ -120,6 +122,7 @@ public:
         const int64_t clamped = ClampMs(start_position_ms, duration_ms_.load(std::memory_order_relaxed));
         position_ms_.store(clamped, std::memory_order_release);
         ClearLoopUnlocked();
+        DropPendingLoopUnlocked();
         return opened;
     }
 
@@ -311,6 +314,7 @@ public:
         ended_.store(false, std::memory_order_release);
         transition_complete_.store(false, std::memory_order_release);
         ClearLoopUnlocked();
+        DropPendingLoopUnlocked();
     }
 
     int64_t PositionMs() const { return position_ms_.load(std::memory_order_acquire); }
@@ -323,9 +327,10 @@ public:
     int FailureCode() const { return failure_.load(std::memory_order_acquire); }
     bool IsBuffering() const { return buffering_.load(std::memory_order_acquire); }
     bool Ended() const { return ended_.load(std::memory_order_acquire); }
-    std::string PreparedUri() const { std::lock_guard<std::mutex> lock(mutex_); RealtimeGate::Write snapshot(gate_); return prepared_uri_; }
+    // Lock-free: polled ~10 Hz by the host and must never take the realtime gate.
+    std::string PreparedUri() const { return prepared_uri_.Read(); }
     bool HasNextPrepared() const { return has_next_.load(std::memory_order_acquire); }
-    std::string NextUri() const { std::lock_guard<std::mutex> lock(mutex_); RealtimeGate::Write snapshot(gate_); return has_next_.load() ? next_uri_ : ""; }
+    std::string NextUri() const { return has_next_.load(std::memory_order_acquire) ? next_uri_.Read() : std::string(); }
     bool TransitionComplete() const {
         return transition_complete_.load(std::memory_order_acquire);
     }
@@ -338,18 +343,31 @@ public:
             ClearLoop();
             return;
         }
-        std::lock_guard<std::mutex> lock(mutex_);
-        RealtimeGate::Write publication(gate_);
-        loop_start_ms_.store(start_ms < 0 ? 0 : start_ms, std::memory_order_release);
-        loop_end_ms_.store(end_ms, std::memory_order_release);
+        // Delivered through a mailbox consumed at the next buffer start: loop edits
+        // never take the realtime gate, so they cannot make the callback skip.
+        loop_mailbox_.Publish(LoopCommand{true, start_ms < 0 ? 0 : start_ms, end_ms});
+    }
+
+    void ClearLoop() {
+        loop_mailbox_.Publish(LoopCommand{false, 0, 0});
+    }
+
+    /** Callback (buffer start): adopt the latest loop edit. */
+    void ApplyLoopCommandRealtime(const LoopCommand& cmd) {
+        if (!cmd.on) {
+            ClearLoopUnlocked();
+            return;
+        }
+        loop_start_ms_.store(cmd.start_ms, std::memory_order_release);
+        loop_end_ms_.store(cmd.end_ms, std::memory_order_release);
         wrap_captured_frames_.store(0, std::memory_order_release);
         loop_on_.store(true, std::memory_order_release);
     }
 
-    void ClearLoop() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        RealtimeGate::Write publication(gate_);
-        ClearLoopUnlocked();
+    /** Control thread under the gate: forget loop edits queued for the old track. */
+    void DropPendingLoopUnlocked() {
+        LoopCommand stale;
+        loop_mailbox_.Consume(stale);
     }
 
     int64_t LoopWrapCount() const {
@@ -530,8 +548,11 @@ public:
             std::memset(out, 0, static_cast<size_t>(numFrames) * kChannelCount * sizeof(float));
             buffering_.store(true, std::memory_order_release);
             callbackUnderruns.fetch_add(1, std::memory_order_relaxed);
+            callbackGateSkips.fetch_add(1, std::memory_order_relaxed);
             return oboe::DataCallbackResult::Continue;
         }
+        LoopCommand loop;
+        if (loop_mailbox_.Consume(loop)) ApplyLoopCommandRealtime(loop);
         if (const int command = promotion_.load(std::memory_order_acquire)) PromoteRealtime(command);
         for (int offset = 0; offset < numFrames; offset += 256) {
             Render(out + offset * kChannelCount, std::min(256, numFrames - offset));
@@ -1270,8 +1291,8 @@ private:
     std::atomic<int> incoming_stem_count_{0};
     std::string incoming_logical_uri_;
     int64_t incoming_duration_ms_ = 0;
-    std::string prepared_uri_;
-    std::string next_uri_;
+    PublishedText prepared_uri_;
+    PublishedText next_uri_;
     int64_t next_duration_ms_ = 0;
 
     std::atomic<int64_t> duration_ms_{0};
@@ -1287,6 +1308,7 @@ private:
     std::atomic<int64_t> xfade_pos_frames_{0};
     std::atomic<bool> transition_complete_{false};
 
+    LatestValue<LoopCommand> loop_mailbox_;
     std::atomic<bool> loop_on_{false};
     std::atomic<int64_t> loop_start_ms_{0};
     std::atomic<int64_t> loop_end_ms_{0};

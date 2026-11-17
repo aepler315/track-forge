@@ -112,6 +112,23 @@ int main() {
  controls.join();e.Release();::close(fdA);::close(fdB);
  oboe::failOpen=true;CHECK(e.PrepareFd(fixture("output.wav",true),"output",1000,0));e.Play();CHECK(!e.IsPlaying());CHECK(e.FailureCode()==3);oboe::failOpen=false;e.Release();
  oboe::failStart=true;CHECK(e.PrepareFd(fixture("start.wav",true),"start",1000,0));e.Play();CHECK(!e.IsPlaying());CHECK(e.FailureCode()==3);oboe::failStart=false;e.Release();
+ // Polled getters and loop edits never take the realtime gate (no silent callbacks).
+ { const int fd=fixture("poll.wav",true); CHECK(e.PrepareFd(fd,"poll",1000,0)); e.Play();
+   std::this_thread::sleep_for(std::chrono::milliseconds(30));
+   const int64_t skipsBefore=callbackGateSkips.load();
+   std::atomic<bool> run{true};
+   std::thread renderer([&]{ while(run.load()) { render(256); std::this_thread::sleep_for(std::chrono::microseconds(500)); } });
+   for(int i=0;i<400;++i) {
+     CHECK(e.PreparedUri()=="poll"); CHECK(e.NextUri().empty());
+     e.SetLoop(100,400); e.ClearLoop();
+     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+   }
+   e.SetLoop(100,400);
+   std::this_thread::sleep_for(std::chrono::milliseconds(5));
+   run.store(false); renderer.join();
+   CHECK(callbackGateSkips.load()==skipsBefore);
+   e.Release(); ::close(fd);
+ }
  // Stem fader moves ramp over ~20 ms instead of stepping (§8.3 smoothing).
  { DspParams plain; plain.limiterOn=false; plain.ditherOn=false; DspConfigure(plain);
    const int s1=fixture("ramp1.wav",true), s2=fixture("ramp2.wav",true);
