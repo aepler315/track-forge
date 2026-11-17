@@ -249,7 +249,7 @@ class DatabaseOpenGuardDeviceTest {
 
         val db = provide()
         try {
-            assertThat(db.openHelper.writableDatabase.version).isEqualTo(11)
+            assertThat(db.openHelper.writableDatabase.version).isEqualTo(AppDatabase.VERSION)
             db.openHelper.writableDatabase.query("SELECT eventUuid FROM play_events").use {
                 assertThat(it.moveToFirst()).isTrue()
                 assertThat(it.getString(0)).isNotEmpty()
@@ -259,7 +259,7 @@ class DatabaseOpenGuardDeviceTest {
         }
 
         val sets = File(context.noBackupFilesDir, DatabaseOpenGuard.BACKUP_DIR_NAME).listFiles().orEmpty()
-        assertThat(sets.map { it.name }.single()).endsWith("-v10-to-v11")
+        assertThat(sets.map { it.name }.single()).endsWith("-v10-to-v${AppDatabase.VERSION}")
         val copy = File(sets.single(), DatabaseModule.DATABASE_NAME)
         assertThat(DatabaseOpenGuard.readUserVersion(copy)).isEqualTo(10)
     }
