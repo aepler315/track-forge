@@ -612,6 +612,68 @@ void TestSpareFrontSwappedInOffThreadClear() {
     CHECK(!bus.HasDirtyFront());
 }
 
+// R8.1-01 skip-mashing race: a crossfade completes (outgoing front dirty, the
+// maintenance thread has not run), the next crossfade goes live, then the host
+// cancels it and starts another before any callback consumed the cancel. The
+// cancel must not rotate a dirty spare into front B, and a promotion must never
+// make a dirty front the current one (the callback would process it while the
+// clearing thread writes to it).
+void TestCancelThenBeginNeverAdoptsDirtySpare() {
+    DspBus bus;
+    Configure(bus, Plain());
+    DspParams b = Plain();
+    b.trimDb = -6.0206f;
+    bus.ConfigureNext(b);
+    std::vector<float> in(static_cast<size_t>(kBlock) * 4, 0.25f), out(in.size());
+    const int64_t missesBefore = bus.SpareFrontMisses();
+    allocations = 0;
+    AsCallback([&] {
+        bus.SourceFramesFor(kBlock);
+        bus.ProcessFront(1, in.data(), bus.SourceFramesForNext(kBlock), out.data(), kBlock, 2);
+        bus.PromoteNext(/*crossfade=*/true, 0);  // A released dirty, no clear yet
+    });
+    CHECK(bus.HasDirtyFront());
+    DspParams c = Plain();
+    c.trimDb = -12.0412f;
+    bus.ConfigureNext(c);
+    AsCallback([&] {
+        bus.SourceFramesFor(kBlock);
+        bus.ProcessFront(1, in.data(), bus.SourceFramesForNext(kBlock), out.data(), kBlock, 2);  // C live
+    });
+    // Control thread, between two callbacks: cancel C, then begin D (gate held).
+    bus.CancelNext();
+    bus.PrepareNextFront();
+    DspParams d = Plain();
+    d.trimDb = -18.0618f;
+    bus.ConfigureNext(d);
+    AsCallback([&] {
+        bus.SourceFramesFor(kBlock);  // consumes the cancel, then D's ConfigureNext
+        bus.ProcessFront(1, in.data(), bus.SourceFramesForNext(kBlock), out.data(), kBlock, 2);
+    });
+    CHECK(bus.SpareFrontMisses() == missesBefore);  // D's crossfade sounded
+    CHECK(PeakAbs(out) > 0.f);
+    CHECK_NEAR(bus.FrontGain(1), 0.125, 1e-6);
+    AsCallback([&] { bus.PromoteNext(true, 0); });
+    CHECK(bus.ActiveFrontClean());
+    CHECK_NEAR(bus.FrontGain(0), 0.125, 1e-6);  // D carries on as the current song
+    CHECK(allocations == 0);
+
+    // Defence in depth: even if front B is dirty at a crossfade promotion, the
+    // current front stays clean (the promotion degrades to a step and is counted).
+    bus.ServiceSpareFronts();
+    bus.ConfigureNext(c);
+    AsCallback([&] {
+        bus.SourceFramesFor(kBlock);
+        bus.ProcessFront(1, in.data(), bus.SourceFramesForNext(kBlock), out.data(), kBlock, 2);
+        bus.PromoteNext(true, 0);  // released dirty
+        bus.PromoteNext(true, 0);  // back-to-back, no clear and no PrepareNextFront
+        bus.PromoteNext(true, 0);  // front B is dirty here
+    });
+    CHECK(bus.ActiveFrontClean());
+    bus.ServiceSpareFronts();
+    CHECK(!bus.HasDirtyFront());
+}
+
 /** Steady low shelf +6 dB (DC gain ≈ 2) for the swap tests. */
 DspParams ShelfOn(uint32_t gen) {
     DspParams p = Plain();
@@ -717,6 +779,7 @@ void TestEqSwapCrossfadesChains() {
 
 int main() {
     TestSpareFrontSwappedInOffThreadClear();
+    TestCancelThenBeginNeverAdoptsDirtySpare();
     TestEqSwapCrossfadesChains();
     TestDiscontinuityKeepsEqStopClearsIt();
     TestDualFrontEndsKeepPerSongGain();

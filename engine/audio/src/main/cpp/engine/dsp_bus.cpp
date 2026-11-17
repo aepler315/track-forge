@@ -311,9 +311,9 @@ int DspBus::ServiceSpareFronts() {
 }
 
 void DspBus::PrepareNextFront() {
-    if (FrontClean(next_)) return;
-    fronts_[next_].Clear();
-    frontDirty_[next_].store(false, std::memory_order_release);
+    // Every dirty front, not only front B: a cancel still in the mailbox rotates
+    // the spare into front B at the next buffer, so the spare must be clean too.
+    ServiceSpareFronts();
 }
 
 void DspBus::AdoptPendingNext() {
@@ -376,7 +376,12 @@ void DspBus::PromoteNext(bool crossfade, int splitFrame) {
     // drain the mailboxes first (a stale current-song snapshot must not land after
     // the step), exactly as the next buffer boundary would.
     ApplyPending();
-    if (crossfade) {
+    if (crossfade && !FrontClean(next_)) {
+        // Front B is still owned by the clearing thread (it never sounded): the
+        // current front must never become one, so degrade to a step and count it.
+        spareMisses_.fetch_add(1, std::memory_order_relaxed);
+        if (nextConfigured_) fronts_[active_].ScheduleStep(nextParams_, splitFrame);
+    } else if (crossfade) {
         // Front B carries on as the current song (R8.1-01). The outgoing front is
         // released dirty and cleared off the callback; the pre-cleared spare
         // becomes front B. Only indices change here: no memset, no allocation.

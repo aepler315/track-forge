@@ -247,12 +247,15 @@ public:
     int ServiceSpareFronts();
     /**
      * Control thread, callback excluded (engine gate held), before a crossfade
-     * starts: make sure front B is clean, clearing it here if the worker has not
-     * yet (back-to-back transitions).
+     * starts: clear every dirty front here if the maintenance thread has not yet
+     * (back-to-back transitions). The spare is included: a cancel still waiting in
+     * the mailbox rotates it into front B at the next buffer.
      */
     void PrepareNextFront();
     /** Callback needed front B while it was still dirty (rendered silent). Diagnostic. */
     int64_t SpareFrontMisses() const { return spareMisses_.load(std::memory_order_relaxed); }
+    /** Tests: the current song's front is never one the clearing thread owns. */
+    bool ActiveFrontClean() const { return FrontClean(active_); }
 
     /** Limiter lookahead in frames at the current rate (latency model, §8.3a). */
     int LimiterDelayFrames() const { return limDelayFrames_; }
