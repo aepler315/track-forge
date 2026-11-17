@@ -32,3 +32,8 @@ if(UNIX)
   target_link_libraries(lane_tests PRIVATE pthread)
 endif()
 add_test(NAME decode_lane COMMAND lane_tests)
+
+# §8.6 output policy helpers (pure functions).
+add_executable(output_tests output_tests.cpp)
+target_include_directories(output_tests PRIVATE ${ENGINE})
+add_test(NAME output_policy COMMAND output_tests)

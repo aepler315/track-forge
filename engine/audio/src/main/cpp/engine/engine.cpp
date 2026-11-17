@@ -1,6 +1,7 @@
 #include "trackforge_engine.h"
 #include "decode_lane.h"
 #include "loop_xfade.h"
+#include "output_policy.h"
 #include "realtime_handoff.h"
 #include <thread>
 #include <chrono>
@@ -17,10 +18,33 @@
 #include <unistd.h>
 #include <vector>
 
+#if defined(__ANDROID__)
+#include <android/api-level.h>
+#endif
+
 namespace trackforge {
 namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
+// Render/convert chunk (frames); the callback renders in chunks of this size.
+constexpr int kRenderChunk = 256;
+
+int DeviceApiLevel() {
+#if defined(__ANDROID__)
+    return android_get_device_api_level();
+#else
+    return 34;
+#endif
+}
+
+int IntegerBitsOf(oboe::AudioFormat format) {
+    switch (format) {
+        case oboe::AudioFormat::I16: return 16;
+        case oboe::AudioFormat::I24: return 24;
+        case oboe::AudioFormat::I32: return 32;
+        default: return 0;
+    }
+}
 
 }  // namespace
 
@@ -30,7 +54,7 @@ const char* EngineVersion() {
 
 // --- Engine::Impl -------------------------------------------------------------
 
-class Engine::Impl : public oboe::AudioStreamDataCallback {
+class Engine::Impl : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
     friend class Engine;
     struct LoopCommand { bool on = false; int64_t start_ms = 0; int64_t end_ms = 0; };
 
@@ -103,7 +127,7 @@ public:
         ended_.store(false, std::memory_order_release);
         transition_complete_.store(false, std::memory_order_release);
 
-        primary_ = std::make_unique<DecodeLane>();
+        primary_ = NewLaneUnlocked();
         const bool opened = primary_->Open(fd >= 0 ? ::dup(fd) : -1, prepared_uri_.c_str(), duration_ms, start_position_ms);
         has_primary_.store(opened, std::memory_order_release);
         failure_.store(opened ? 0 : 1, std::memory_order_release);
@@ -113,9 +137,9 @@ public:
         }
 
 
-        const int rate = primary_->SourceSampleRate();
-        if (rate > 0) desired_sample_rate_ = rate;
-        if (stream_ && stream_->getSampleRate() != desired_sample_rate_) {
+        // §8.6: a hard prepare is a discontinuity — adopt the policy rate for this source.
+        desired_sample_rate_ = ChooseOutputRate(primary_->SourceSampleRate(), output_config_);
+        if (stream_ && stream_requested_rate_ != desired_sample_rate_) {
             CloseStreamUnlocked();
         }
 
@@ -128,7 +152,7 @@ public:
 
     bool PrepareNextFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
-        auto candidate = std::make_unique<DecodeLane>();
+        auto candidate = NewLaneUnlocked();
         if (!candidate->Open(fd >= 0 ? ::dup(fd) : -1, uri, duration_ms, start_position_ms)) return false;
         candidate->SetOutputRate(sample_rate_);
         candidate->Start();
@@ -178,6 +202,48 @@ public:
         ended_.store(false, std::memory_order_release);
     }
 
+    /**
+     * §9 manual skip with a 0 ms crossfade onto the prepared next track: promote it
+     * now, whatever the primary position, as a hard skip (§8.10: DSP history is
+     * cleared). Raises TransitionComplete. The outgoing lanes are released after the
+     * gate is dropped so worker joins and FD closes never stall the callback.
+     */
+    bool PromoteNextNow() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_ptr<DecodeLane> retired;
+        std::unique_ptr<DecodeLane> retiredStems[kMaxStemLanes];
+        {
+            RealtimeGate::Write publication(gate_);
+            if (!has_next_.load(std::memory_order_acquire) || !next_) return false;
+            if (next_->DecodeFailed()) {
+                failure_.store(4, std::memory_order_release);
+                AbortTransitionUnlocked();
+                has_next_.store(false, std::memory_order_release);
+                return false;
+            }
+            retired = std::move(primary_);
+            for (int i = 0; i < kMaxStemLanes; ++i) retiredStems[i] = std::move(stem_lanes_[i]);
+            stem_count_.store(0, std::memory_order_release);
+            primary_ = std::move(next_);
+            prepared_uri_ = next_uri_;
+            next_uri_.clear();
+            duration_ms_.store(next_duration_ms_, std::memory_order_release);
+            next_duration_ms_ = 0;
+            has_primary_.store(true, std::memory_order_release);
+            has_next_.store(false, std::memory_order_release);
+            if (sample_rate_ > 0) primary_->SetOutputRate(sample_rate_);
+            if (playing_.load(std::memory_order_relaxed)) primary_->Start();
+            position_ms_.store(primary_->PositionMs(), std::memory_order_release);
+            ended_.store(false, std::memory_order_release);
+            AbortTransitionUnlocked();
+            ClearLoopUnlocked();
+            DropPendingLoopUnlocked();
+            DspBus::Instance().RequestDiscontinuity();
+            transition_complete_.store(true, std::memory_order_release);
+        }
+        return true;  // retired lanes are destroyed here, outside the gate
+    }
+
     void CancelNext() {
         std::lock_guard<std::mutex> lock(mutex_);
         RealtimeGate::Write publication(gate_);
@@ -205,6 +271,13 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
         RealtimeGate::Write publication(gate_);
             if (!has_primary_.load() && StemCountUnlocked() == 0) { failure_.store(1); return; }
+            // R8.6-06 / R8.6-02: a start from stopped/paused is a discontinuity, so a
+            // pending rate (e.g. after a gapless rate mismatch) or auto perf-mode
+            // change is adopted here, never while playback is continuous.
+            if (!playing_.load(std::memory_order_acquire) && StreamNeedsReopenUnlocked()) {
+                CloseStreamUnlocked();
+                desired_sample_rate_ = ChooseOutputRate(CurrentSourceRateUnlocked(), output_config_);
+            }
             if (!EnsureStreamLocked()) return;
             if (StemCountUnlocked() > 0) {
                 StartStemsUnlocked();
@@ -477,6 +550,11 @@ public:
 
     void RebuildStream(int sample_rate_override_hz, bool resume_playing, int64_t resume_position_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
+        RebuildStreamLocked(sample_rate_override_hz, resume_playing, resume_position_ms);
+    }
+
+    /** mutex_ held. Close/reopen the stream (§8.6.1 rate reopen), keep lanes, re-seek. */
+    void RebuildStreamLocked(int sample_rate_override_hz, bool resume_playing, int64_t resume_position_ms) {
         RealtimeGate::Write publication(gate_);
         const bool was_playing = playing_.load(std::memory_order_acquire) || resume_playing;
         int64_t pos = resume_position_ms;
@@ -499,12 +577,13 @@ public:
         }
         CloseStreamUnlocked();
 
-        if (sample_rate_override_hz > 0) {
-            desired_sample_rate_ = sample_rate_override_hz;
-        } else if (has_primary_.load(std::memory_order_acquire) && primary_) {
-            const int src = primary_->SourceSampleRate();
-            if (src > 0) desired_sample_rate_ = src;
+        {
+            OutputConfig policy = output_config_;
+            if (sample_rate_override_hz > 0) policy.forcedRateHz = sample_rate_override_hz;
+            desired_sample_rate_ = ChooseOutputRate(CurrentSourceRateUnlocked(), policy);
         }
+        // §8.6.1 / §8.10 rate reopen: stretch flushed, limiter drained, reverb cleared.
+        DspBus::Instance().RequestDiscontinuity();
 
         if (!EnsureStreamLocked()) {
             return;
@@ -542,10 +621,9 @@ public:
         void* audioData,
         int32_t numFrames) override {
         RealtimeScope realtime;
-        auto* out = static_cast<float*>(audioData);
         RealtimeGate::Read read(gate_);
         if (!read) {
-            std::memset(out, 0, static_cast<size_t>(numFrames) * kChannelCount * sizeof(float));
+            std::memset(audioData, 0, static_cast<size_t>(numFrames) * kChannelCount * stream_bytes_per_sample_);
             buffering_.store(true, std::memory_order_release);
             callbackUnderruns.fetch_add(1, std::memory_order_relaxed);
             callbackGateSkips.fetch_add(1, std::memory_order_relaxed);
@@ -554,8 +632,23 @@ public:
         LoopCommand loop;
         if (loop_mailbox_.Consume(loop)) ApplyLoopCommandRealtime(loop);
         if (const int command = promotion_.load(std::memory_order_acquire)) PromoteRealtime(command);
-        for (int offset = 0; offset < numFrames; offset += 256) {
-            Render(out + offset * kChannelCount, std::min(256, numFrames - offset));
+        if (stream_bits_ == 0) {
+            auto* out = static_cast<float*>(audioData);
+            for (int offset = 0; offset < numFrames; offset += kRenderChunk) {
+                Render(out + offset * kChannelCount, std::min(kRenderChunk, numFrames - offset));
+            }
+            return oboe::DataCallbackResult::Continue;
+        }
+        // Integer delivery (R8.6-07): render float (dithered by the bus), then convert.
+        auto* bytes = static_cast<uint8_t*>(audioData);
+        for (int offset = 0; offset < numFrames; offset += kRenderChunk) {
+            const int n = std::min(kRenderChunk, numFrames - offset);
+            Render(convert_scratch_.data(), n);
+            const size_t samples = static_cast<size_t>(n) * kChannelCount;
+            uint8_t* dst = bytes + static_cast<size_t>(offset) * kChannelCount * stream_bytes_per_sample_;
+            if (stream_bits_ == 16) ConvertFloatToI16(convert_scratch_.data(), reinterpret_cast<int16_t*>(dst), samples);
+            else if (stream_bits_ == 24) ConvertFloatToI24Packed(convert_scratch_.data(), dst, samples);
+            else ConvertFloatToI32(convert_scratch_.data(), reinterpret_cast<int32_t*>(dst), samples);
         }
         return oboe::DataCallbackResult::Continue;
     }
@@ -804,6 +897,12 @@ private:
 
     void Maintain() {
         while (maintenance_run_.load(std::memory_order_acquire)) {
+            if (rebuild_requested_.exchange(false, std::memory_order_acq_rel)) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (stream_) {
+                    RebuildStreamLocked(0, false, position_ms_.load(std::memory_order_acquire));
+                }
+            }
             if (retirement_pending_.load(std::memory_order_acquire)) {
                 std::unique_ptr<DecodeLane> retired;
                 std::unique_ptr<DecodeLane> retiredStems[kMaxStemLanes];
@@ -1025,7 +1124,7 @@ private:
             if (fd < 0) { valid = false; continue; }
             const char* uri = (uris && uris[i]) ? uris[i] : "";
             const int64_t dur = durations_ms ? durations_ms[i] : 0;
-            stem_lanes_[i] = std::make_unique<DecodeLane>();
+            stem_lanes_[i] = NewLaneUnlocked();
             valid = stem_lanes_[i]->Open(fd >= 0 ? ::dup(fd) : -1, uri, dur, start_position_ms) && valid;
             stem_gains_[i].store(1.f, std::memory_order_relaxed);
             int64_t lane_dur = stem_lanes_[i]->DurationMs();
@@ -1040,8 +1139,8 @@ private:
         failure_.store(valid ? 0 : 1, std::memory_order_release);
         if (!valid) ClearStemsUnlocked();
 
-        if (first_rate > 0) desired_sample_rate_ = first_rate;
-        if (stream_ && stream_->getSampleRate() != desired_sample_rate_) {
+        desired_sample_rate_ = ChooseOutputRate(first_rate, output_config_);
+        if (stream_ && stream_requested_rate_ != desired_sample_rate_) {
             CloseStreamUnlocked();
         }
         if (sample_rate_ > 0) {
@@ -1068,7 +1167,7 @@ private:
         int64_t duration = 0;
         for (int i=0; i<count; ++i) {
             if (i >= kMaxStemLanes) continue;
-            candidates[i] = std::make_unique<DecodeLane>();
+            candidates[i] = NewLaneUnlocked();
             const bool opened = candidates[i]->Open(fds[i] >= 0 ? ::dup(fds[i]) : -1, uris[i], durations_ms[i], start_position_ms);
             valid = valid && opened;
             if (opened) {
@@ -1218,26 +1317,86 @@ private:
         transition_complete_.store(true, std::memory_order_release);
     }
 
+    /** Performance mode for the next stream open (R8.6-02). */
+    oboe::PerformanceMode WantedPerformanceModeUnlocked() const {
+        switch (output_config_.perfMode) {
+            case OutputConfig::kPerfLowLatency: return oboe::PerformanceMode::LowLatency;
+            case OutputConfig::kPerfPowerSaving: return oboe::PerformanceMode::PowerSaving;
+            default:
+                // Auto: PowerSaving for plain playback; LowLatency while the click bus
+                // (metronome / count-in) is active. Applied only when the stream opens.
+                return DspBus::Instance().ClickBusActive() ? oboe::PerformanceMode::LowLatency
+                                                           : oboe::PerformanceMode::PowerSaving;
+        }
+    }
+
+    oboe::AudioFormat WantedFormatUnlocked() const {
+        switch (RequestedIntegerBits(output_config_.bitDepth, DeviceApiLevel())) {
+            case 16: return oboe::AudioFormat::I16;
+            case 24: return oboe::AudioFormat::I24;
+            default: return oboe::AudioFormat::Float;
+        }
+    }
+
+    bool TryOpenStreamUnlocked(int rate, oboe::PerformanceMode perf, oboe::AudioFormat format) {
+        oboe::AudioStreamBuilder builder;
+        builder.setDirection(oboe::Direction::Output)
+            ->setPerformanceMode(perf)
+            ->setSharingMode(oboe::SharingMode::Shared)
+            ->setFormat(format)
+            ->setChannelCount(kChannelCount)
+            ->setSampleRate(rate)
+            ->setDataCallback(this)
+            ->setErrorCallback(this);
+        if (builder.openStream(stream_) != oboe::Result::OK) {
+            stream_.reset();
+            return false;
+        }
+        return true;
+    }
+
     bool EnsureStreamLocked() {
         if (stream_) return true;
 
-        oboe::AudioStreamBuilder builder;
-        builder.setDirection(oboe::Direction::Output)
-            ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-            ->setSharingMode(oboe::SharingMode::Shared)
-            ->setFormat(oboe::AudioFormat::Float)
-            ->setChannelCount(kChannelCount)
-            ->setSampleRate(desired_sample_rate_)
-            ->setDataCallback(this);
-
-        oboe::Result result = builder.openStream(stream_);
-        if (result != oboe::Result::OK) {
-            stream_.reset();
+        const oboe::PerformanceMode perf = WantedPerformanceModeUnlocked();
+        const oboe::AudioFormat format = WantedFormatUnlocked();
+        // §8.6: requested rate, then the closest other listed rate, then the device default.
+        bool opened = TryOpenStreamUnlocked(desired_sample_rate_, perf, format);
+        if (!opened) {
+            const int alternate = AlternateRate(desired_sample_rate_, output_config_);
+            if (alternate > 0) opened = TryOpenStreamUnlocked(alternate, perf, format);
+        }
+        if (!opened) opened = TryOpenStreamUnlocked(oboe::kUnspecified, perf, format);
+        if (!opened && format != oboe::AudioFormat::Float) {
+            opened = TryOpenStreamUnlocked(oboe::kUnspecified, perf, oboe::AudioFormat::Float);
+        }
+        if (!opened) {
             failure_.store(3, std::memory_order_release);
             return false;
         }
+        stream_requested_rate_ = desired_sample_rate_;
         sample_rate_ = stream_->getSampleRate() > 0 ? stream_->getSampleRate() : desired_sample_rate_;
         channel_count_ = stream_->getChannelCount() > 0 ? stream_->getChannelCount() : kChannelCount;
+        // Read back what was actually negotiated; convert only to that format.
+        stream_bits_ = IntegerBitsOf(stream_->getFormat());
+        stream_bytes_per_sample_ = stream_bits_ == 16 ? 2u : (stream_bits_ == 24 ? 3u : 4u);
+        stream_perf_ = stream_->getPerformanceMode();
+        const int burst = stream_->getFramesPerBurst();
+        int buffer = RoundBufferFrames(output_config_.bufferFrames, burst, stream_->getBufferCapacityInFrames());
+        if (buffer == 0 && stream_perf_ == oboe::PerformanceMode::LowLatency && burst > 0) {
+            buffer = RoundBufferFrames(2 * burst, burst, stream_->getBufferCapacityInFrames());
+        }
+        if (buffer > 0) stream_->setBufferSizeInFrames(buffer);
+        info_rate_.store(sample_rate_, std::memory_order_release);
+        info_bits_.store(stream_bits_, std::memory_order_release);
+        info_burst_.store(burst, std::memory_order_release);
+        info_buffer_.store(stream_->getBufferSizeInFrames(), std::memory_order_release);
+        info_capacity_.store(stream_->getBufferCapacityInFrames(), std::memory_order_release);
+        info_perf_.store(stream_perf_ == oboe::PerformanceMode::LowLatency ? 1
+                         : (stream_perf_ == oboe::PerformanceMode::PowerSaving ? 2 : 0),
+                         std::memory_order_release);
+        DspBus::Instance().SetDeliveredIntegerBits(stream_bits_);
+
         if (has_primary_.load(std::memory_order_relaxed) && primary_) {
             primary_->SetOutputRate(sample_rate_);
         }
@@ -1256,9 +1415,102 @@ private:
         scratch_b_.assign(pre * 4, 0.0f);
         scratch_c_.assign(pre * 4, 0.0f);
         scratch_lane_.assign(pre * 4, 0.0f);
+        convert_scratch_.assign(static_cast<size_t>(kRenderChunk) * static_cast<size_t>(channel_count_), 0.0f);
         return true;
     }
 
+    /** Source rate of the current graph (primary lane or first stem), 0 when unknown. */
+    int CurrentSourceRateUnlocked() const {
+        if (has_primary_.load(std::memory_order_acquire) && primary_) return primary_->SourceSampleRate();
+        for (int i = 0; i < StemCountUnlocked(); ++i) {
+            if (stem_lanes_[i]) return stem_lanes_[i]->SourceSampleRate();
+        }
+        return 0;
+    }
+
+    /** True when a stopped/paused stream should reopen before the next start (R8.6-06). */
+    bool StreamNeedsReopenUnlocked() const {
+        if (!stream_) return false;
+        if (ChooseOutputRate(CurrentSourceRateUnlocked(), output_config_) != stream_requested_rate_) return true;
+        return output_config_.perfMode == OutputConfig::kPerfAuto &&
+               WantedPerformanceModeUnlocked() != stream_perf_;
+    }
+
+    LaneResampler::Quality LaneQualityUnlocked() const {
+        switch (output_config_.resamplerQuality) {
+            case 0: return LaneResampler::Quality::Fast;
+            case 2: return LaneResampler::Quality::Audiophile;
+            default: return LaneResampler::Quality::Balanced;
+        }
+    }
+
+    /** New decode lane carrying the configured resampler quality (R8.6-08). */
+    std::unique_ptr<DecodeLane> NewLaneUnlocked() const {
+        auto lane = std::make_unique<DecodeLane>();
+        lane->SetResamplerQuality(LaneQualityUnlocked());
+        return lane;
+    }
+
+    void ApplyLaneQualityUnlocked() {
+        const LaneResampler::Quality q = LaneQualityUnlocked();
+        if (primary_) primary_->SetResamplerQuality(q);
+        if (next_) next_->SetResamplerQuality(q);
+        for (int i = 0; i < kMaxStemLanes; ++i) {
+            if (stem_lanes_[i]) stem_lanes_[i]->SetResamplerQuality(q);
+            if (incoming_stem_lanes_[i]) incoming_stem_lanes_[i]->SetResamplerQuality(q);
+        }
+    }
+
+public:
+    /**
+     * §19.4 / §8.6 output configuration. Resampler quality goes to every lane; a
+     * change to the stream shape (perf mode, format, buffer, rate policy) rebuilds
+     * an open stream with position and play state preserved.
+     */
+    void ConfigureOutput(const OutputConfig& cfg) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        OutputConfig next = cfg;
+        if (next.supportedRateCount < 0) next.supportedRateCount = 0;
+        if (next.supportedRateCount > OutputConfig::kMaxRates) next.supportedRateCount = OutputConfig::kMaxRates;
+        const bool reshape = !next.SameStreamShape(output_config_);
+        const bool quality = next.resamplerQuality != output_config_.resamplerQuality;
+        output_config_ = next;
+        if (quality) {
+            // Lanes serialize this with their own decode worker; the callback never
+            // touches a resampler, so no realtime gate is needed (or wanted: a worker
+            // waiting for ring space must not be starved of the consumer).
+            ApplyLaneQualityUnlocked();
+        }
+        if (reshape && stream_) {
+            RebuildStreamLocked(0, false, position_ms_.load(std::memory_order_acquire));
+        }
+    }
+
+    /** {rate, integer bits (0 = float), framesPerBurst, bufferFrames, capacity, perf}. */
+    void GetOutputInfo(int32_t* out) const {
+        out[0] = info_rate_.load(std::memory_order_acquire);
+        out[1] = info_bits_.load(std::memory_order_acquire);
+        out[2] = info_burst_.load(std::memory_order_acquire);
+        out[3] = info_buffer_.load(std::memory_order_acquire);
+        out[4] = info_capacity_.load(std::memory_order_acquire);
+        out[5] = info_perf_.load(std::memory_order_acquire);
+    }
+
+    bool TakeRouteLost() { return route_lost_.exchange(false, std::memory_order_acq_rel); }
+
+    /**
+     * Oboe error thread (never the data callback). A disconnected route is rebuilt
+     * on the maintenance thread with the current policy and transport state
+     * (§8.3b StreamDisconnected, §8.6 route change); Kotlin re-resolves the profile
+     * after observing the route-lost flag.
+     */
+    void onErrorAfterClose(oboe::AudioStream* /*stream*/, oboe::Result error) override {
+        if (error != oboe::Result::ErrorDisconnected) return;
+        route_lost_.store(true, std::memory_order_release);
+        rebuild_requested_.store(true, std::memory_order_release);
+    }
+
+private:
     void CloseStreamUnlocked() {
         if (stream_) {
             stream_->stop();
@@ -1320,6 +1572,14 @@ private:
 
     int32_t sample_rate_ = 48000;
     int32_t desired_sample_rate_ = 48000;
+    int32_t stream_requested_rate_ = 0;
+    OutputConfig output_config_{};
+    int stream_bits_ = 0;                 // delivered integer bits, 0 = float
+    size_t stream_bytes_per_sample_ = sizeof(float);
+    oboe::PerformanceMode stream_perf_ = oboe::PerformanceMode::None;
+    std::vector<float> convert_scratch_ = std::vector<float>(kRenderChunk * kChannelCount, 0.f);
+    std::atomic<int32_t> info_rate_{0}, info_bits_{0}, info_burst_{0}, info_buffer_{0}, info_capacity_{0}, info_perf_{0};
+    std::atomic<bool> route_lost_{false}, rebuild_requested_{false};
     int32_t channel_count_ = kChannelCount;
     std::vector<float> scratch_a_;
     std::vector<float> scratch_b_;
@@ -1364,6 +1624,12 @@ void Engine::BeginTransition(int64_t crossfade_ms) {
 void Engine::CancelNext() {
     impl().CancelNext();
 }
+
+bool Engine::PromoteNextNow() { return impl().PromoteNextNow(); }
+
+void Engine::ConfigureOutput(const OutputConfig& config) { impl().ConfigureOutput(config); }
+void Engine::GetOutputInfo(int32_t* out) const { impl_->GetOutputInfo(out); }
+bool Engine::TakeRouteLost() { return impl().TakeRouteLost(); }
 
 void Engine::Play() { impl().Play(); }
 void Engine::Pause() { impl().Pause(); }

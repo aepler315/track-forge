@@ -196,6 +196,9 @@ int DspBus::SourceFramesFor(int outFrames) {
 void DspBus::SetPracticeOverlay(int channelIso, bool metroOn, float bpm, int num, int den,
                                 int64_t offsetMs, float gain, int countInBeats) {
     overlay_.Publish({channelIso, metroOn, bpm, num, den, offsetMs, gain, countInBeats});
+    // Published at once (not at the next buffer) so a paused engine can pick the
+    // right performance mode before it restarts.
+    publishedClick_.store(metroOn || countInBeats > 0, std::memory_order_release);
 }
 
 void DspBus::ApplyOverlay(int channelIso, bool metroOn, float bpm, int num, int den, int64_t offsetMs, float gain, int countInBeats) {
@@ -218,6 +221,7 @@ void DspBus::ApplyOverlay(int channelIso, bool metroOn, float bpm, int num, int 
     targetUnity_ = CalculateUnity();
     publishedUnity_.store(targetUnity_, std::memory_order_release);
     publishedCountIn_.store(count_in_beats_left_ > 0, std::memory_order_release);
+    publishedClick_.store(params_.metroOn || count_in_beats_left_ > 0, std::memory_order_release);
 }
 
 void DspBus::SetSourceTimeMs(int64_t sourceMs) {

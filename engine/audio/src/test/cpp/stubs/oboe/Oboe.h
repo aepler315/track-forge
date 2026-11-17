@@ -1,37 +1,82 @@
 #pragma once
+// Host stub of the Oboe 1.9 API surface the engine uses. Names and enum values
+// mirror oboe/Definitions.h; behaviour is scriptable for tests.
 #include <memory>
 #include <atomic>
+#include <cstdint>
+#include <set>
 namespace oboe {
+constexpr int32_t kUnspecified = 0;
 enum class DataCallbackResult { Continue };
 enum class Direction { Output };
-enum class PerformanceMode { LowLatency };
+enum class PerformanceMode { None = 10, PowerSaving = 11, LowLatency = 12 };
 enum class SharingMode { Shared };
-enum class AudioFormat { Float };
-enum class Result { OK, ErrorInternal };
+enum class AudioFormat { Invalid = -1, Unspecified = 0, I16 = 1, Float = 2, I24 = 3, I32 = 4 };
+enum class Result { OK, ErrorInternal, ErrorDisconnected = -899 };
+template <typename T> class ResultWithValue {
+public:
+ ResultWithValue(T value) : value_(value) {}
+ T value() const { return value_; }
+ Result error() const { return Result::OK; }
+private:
+ T value_;
+};
 class AudioStream;
 struct AudioStreamDataCallback { virtual ~AudioStreamDataCallback() = default; virtual DataCallbackResult onAudioReady(AudioStream*, void*, int32_t) = 0; };
+struct AudioStreamErrorCallback {
+ virtual ~AudioStreamErrorCallback() = default;
+ virtual bool onError(AudioStream*, Result) { return false; }
+ virtual void onErrorBeforeClose(AudioStream*, Result) {}
+ virtual void onErrorAfterClose(AudioStream*, Result) {}
+};
 inline std::atomic<AudioStreamDataCallback*> callback{nullptr};
+inline std::atomic<AudioStreamErrorCallback*> errorCallback{nullptr};
 inline bool failOpen = false, failStart = false;
+/** Rates whose open fails (scripted route limitations). */
+inline std::set<int> failRates;
+/** Rate the "device" picks for kUnspecified. */
+inline int nativeRate = 48000;
+inline int opens = 0;
 class AudioStream {
 public:
  int rate = 48000;
+ AudioFormat format = AudioFormat::Float;
+ PerformanceMode perf = PerformanceMode::None;
+ int burst = 192, capacity = 4096, bufferSize = 384;
  int getSampleRate() { return rate; }
  int getChannelCount() { return 2; }
+ AudioFormat getFormat() const { return format; }
+ PerformanceMode getPerformanceMode() const { return perf; }
+ int32_t getFramesPerBurst() const { return burst; }
+ int32_t getBufferSizeInFrames() { return bufferSize; }
+ int32_t getBufferCapacityInFrames() const { return capacity; }
+ ResultWithValue<int32_t> setBufferSizeInFrames(int32_t n) { bufferSize = n > capacity ? capacity : n; return ResultWithValue<int32_t>(bufferSize); }
  Result requestStart() { return failStart ? Result::ErrorInternal : Result::OK; }
  Result requestPause() { return Result::OK; }
  Result stop() { return Result::OK; }
  Result close() { return Result::OK; }
 };
 class AudioStreamBuilder {
- int rate = 48000;
+ int rate = 0;
+ AudioFormat format = AudioFormat::Float;
+ PerformanceMode perf = PerformanceMode::None;
 public:
  AudioStreamBuilder* setDirection(Direction) { return this; }
- AudioStreamBuilder* setPerformanceMode(PerformanceMode) { return this; }
+ AudioStreamBuilder* setPerformanceMode(PerformanceMode p) { perf = p; return this; }
  AudioStreamBuilder* setSharingMode(SharingMode) { return this; }
- AudioStreamBuilder* setFormat(AudioFormat) { return this; }
+ AudioStreamBuilder* setFormat(AudioFormat f) { format = f; return this; }
  AudioStreamBuilder* setChannelCount(int) { return this; }
  AudioStreamBuilder* setSampleRate(int r) { rate = r; return this; }
  AudioStreamBuilder* setDataCallback(AudioStreamDataCallback* c) { callback = c; return this; }
- Result openStream(std::shared_ptr<AudioStream>& s) { if (failOpen) return Result::ErrorInternal; s = std::make_shared<AudioStream>(); s->rate = rate; return Result::OK; }
+ AudioStreamBuilder* setErrorCallback(AudioStreamErrorCallback* c) { errorCallback = c; return this; }
+ Result openStream(std::shared_ptr<AudioStream>& s) {
+  if (failOpen || failRates.count(rate)) return Result::ErrorInternal;
+  s = std::make_shared<AudioStream>();
+  s->rate = rate == kUnspecified ? nativeRate : rate;
+  s->format = format;
+  s->perf = perf;
+  ++opens;
+  return Result::OK;
+ }
 };
 }

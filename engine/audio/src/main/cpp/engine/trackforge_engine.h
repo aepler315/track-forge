@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dsp_bus.h"
+#include "output_policy.h"
 
 #include <cstdint>
 #include <string>
@@ -58,6 +59,13 @@ public:
      */
     void BeginTransition(int64_t crossfade_ms);
 
+    /**
+     * Promote the pre-opened next lane immediately (manual skip, 0 ms crossfade),
+     * regardless of the primary position. Hard-skip discontinuity (§8.10); raises
+     * TransitionComplete. Returns false when no healthy next lane is prepared.
+     */
+    bool PromoteNextNow();
+
     /** Drop a pre-opened next lane (e.g. queue edited). */
     void CancelNext();
 
@@ -83,6 +91,25 @@ public:
 
     bool EnsureStream();
     void CloseStream();
+
+    /**
+     * §19.4 / §8.6 output configuration: performance mode, bit depth, buffer size,
+     * resampler quality and the resolved rate policy (forced rate + the routed
+     * sink's supported rates). Stream-shape changes rebuild an open stream with
+     * position and play state preserved; resampler quality reaches every lane.
+     */
+    void ConfigureOutput(const OutputConfig& config);
+
+    /**
+     * Negotiated stream parameters for the tech readout (R8.6-10), as six values:
+     * sample rate, delivered integer bits (0 = float), framesPerBurst,
+     * bufferSizeInFrames, bufferCapacityInFrames, performance mode
+     * (0 none, 1 low latency, 2 power saving). All 0 before the first open.
+     */
+    void GetOutputInfo(int32_t* out) const;
+
+    /** True once after the output route was lost (stream disconnected and rebuilt). */
+    bool TakeRouteLost();
 
     /**
      * Route-change rebuild (§8.6): close/reopen Oboe, keep decode lanes, re-seek.

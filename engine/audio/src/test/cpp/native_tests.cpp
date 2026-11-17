@@ -147,6 +147,48 @@ int main() {
    CHECK(out[255*2]==0.f);
    e.Release();::close(s1);::close(s2);
  }
+ // Manual skip with 0 ms crossfade promotes the prepared next lane immediately.
+ { const int a=fixture("skipA.wav",true), b=fixture("skipB.wav",true);
+   CHECK(e.PrepareFd(a,"skipA",1000,0)); e.Play(); std::this_thread::sleep_for(std::chrono::milliseconds(20)); render();
+   CHECK(e.PrepareNextFd(b,"skipB",1000,0)); std::this_thread::sleep_for(std::chrono::milliseconds(20));
+   CHECK(e.PromoteNextNow());
+   CHECK(e.PreparedUri()=="skipB"); CHECK(e.TransitionComplete()); CHECK(!e.HasNextPrepared()); CHECK(e.IsPlaying());
+   CHECK(e.PositionMs()<50);
+   CHECK(!e.PromoteNextNow());  // nothing left to promote
+   e.ClearTransitionComplete(); e.Release(); ::close(a); ::close(b);
+ }
+ // §8.6 output policy: delivered integer format, rate policy with retry,
+ // Auto performance mode, and rebuild after a disconnected route.
+ { DspParams plain; plain.limiterOn=false; plain.ditherOn=false; DspConfigure(plain);
+   OutputConfig cfg; cfg.bitDepth=16; e.ConfigureOutput(cfg);
+   const int fd=fixture("fmt.wav",true); CHECK(e.PrepareFd(fd,"fmt",1000,0)); e.Play();
+   int32_t info[6]{}; e.GetOutputInfo(info);
+   CHECK(info[0]==48000); CHECK(info[1]==16); CHECK(info[2]>0); CHECK(info[5]==2);  // Auto → PowerSaving
+   std::this_thread::sleep_for(std::chrono::milliseconds(30));
+   int16_t pcm[1024]{};
+   inCallback=true; for(int i=0;i<4;++i) oboe::callback.load()->onAudioReady(nullptr,pcm,256); inCallback=false;
+   CHECK(pcm[0]==4000); CHECK(pcm[1]==4000);  // 4000/32768 float → exact I16
+
+   // Forced 96 kHz on a sink listing 48/96 kHz whose 96 kHz open fails → retry at 48 kHz.
+   OutputConfig forced; forced.forcedRateHz=96000; forced.supportedRates[0]=48000; forced.supportedRates[1]=96000; forced.supportedRateCount=2;
+   oboe::failRates={96000}; e.ConfigureOutput(forced); oboe::failRates.clear();
+   e.GetOutputInfo(info); CHECK(info[0]==48000); CHECK(info[1]==0); CHECK(e.IsPlaying());
+   forced.supportedRates[0]=44100; e.ConfigureOutput(forced);
+   e.GetOutputInfo(info); CHECK(info[0]==96000);
+
+   // Auto perf mode switches to LowLatency for the metronome, only at a start-from-pause.
+   e.SetLoop(0,0); DspSetPracticeOverlay(0,true,120.f,4,4,0,0.5f,0);
+   e.GetOutputInfo(info); CHECK(info[5]==2);
+   e.Pause(); e.Play(); e.GetOutputInfo(info); CHECK(info[5]==1); CHECK(info[3]==2*info[2]);  // auto buffer = 2× burst
+   DspSetPracticeOverlay(0,false,120.f,4,4,0,0.5f,0);
+
+   // A disconnected route is rebuilt off the callback, transport state preserved.
+   const int opensBefore=oboe::opens; CHECK(!e.TakeRouteLost());
+   oboe::errorCallback.load()->onErrorAfterClose(nullptr, oboe::Result::ErrorDisconnected);
+   for(int i=0;i<500 && oboe::opens==opensBefore;++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+   CHECK(oboe::opens>opensBefore); CHECK(e.TakeRouteLost()); CHECK(!e.TakeRouteLost()); CHECK(e.IsPlaying());
+   e.Release(); ::close(fd); e.ConfigureOutput(OutputConfig{});
+ }
  CHECK(callbackBlockingWork==0);CHECK(callbackAllocations==0);CHECK(callbackFrees==0);
  std::printf("callback blocking work=%lld max ns=%lld underrun blocks=%lld\n",(long long)callbackBlockingWork.load(),(long long)callbackMaxNs.load(),(long long)callbackUnderruns.load());
  std::printf("native production checks: failures=%d callback allocations=%d frees=%d\n",failures,callbackAllocations.load(),callbackFrees.load());

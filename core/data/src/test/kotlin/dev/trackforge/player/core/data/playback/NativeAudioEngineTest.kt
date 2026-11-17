@@ -118,4 +118,26 @@ class NativeAudioEngineTest {
         assertThat(error).isNotNull()
         assertThat(error!!.stage).isEqualTo(EngineFailureStage.TRANSITION)
     }
+
+    @Test
+    fun `promoteNextNow failure latches TRANSITION and reports no promotion`() = runTest {
+        val engine = engine()
+        assertThat(engine.promoteNextNow()).isFalse()
+        assertThat(engine.state.value.error?.stage).isEqualTo(EngineFailureStage.TRANSITION)
+    }
+
+    @Test
+    fun `configureOutput failure latches OUTPUT_STREAM`() = runTest {
+        val engine = engine()
+        engine.configureOutput(dev.trackforge.player.engine.audio.OutputConfig(bitDepth = 24))
+        assertThat(engine.state.value.error?.stage).isEqualTo(EngineFailureStage.OUTPUT_STREAM)
+    }
+
+    @Test
+    fun `stream info and route-lost polls degrade to safe defaults without the native lib`() = runTest {
+        val engine = engine()
+        assertThat(engine.outputInfo()).isEqualTo(dev.trackforge.player.engine.audio.OutputStreamInfo())
+        assertThat(engine.takeRouteLost()).isFalse()
+        assertThat(engine.state.value.error).isNull()
+    }
 }

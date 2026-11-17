@@ -143,6 +143,9 @@ public:
 
     bool CountInActive() const;
 
+    /** Metronome or count-in enabled (drives Auto performance mode, R8.6-02). */
+    bool ClickBusActive() const { return publishedClick_.load(std::memory_order_acquire); }
+
     /**
      * How many interleaved source frames to pull for [outFrames] of output.
      * Equals outFrames when stretch is inactive (1.0× / 0 semis).
@@ -183,7 +186,7 @@ private:
     std::atomic<int> deliveredBits_{0};
     LatestValue<DspParams> pending_;
     LatestValue<Overlay> overlay_;
-    std::atomic<bool> publishedUnity_{false}, publishedCountIn_{false};
+    std::atomic<bool> publishedUnity_{false}, publishedCountIn_{false}, publishedClick_{false};
     void ApplyPending();
     void ApplyConfig(const DspParams& params, bool snap);
     void ApplyOverlay(int channelIso, bool metroOn, float bpm, int num, int den, int64_t offsetMs, float gain, int countInBeats);

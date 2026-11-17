@@ -1,6 +1,8 @@
 package dev.trackforge.player.core.data.playback
 
 import dev.trackforge.player.engine.audio.DspConfig
+import dev.trackforge.player.engine.audio.OutputConfig
+import dev.trackforge.player.engine.audio.OutputStreamInfo
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -31,6 +33,28 @@ interface AudioEngine {
     fun beginTransition(crossfadeMs: Long) {}
 
     fun cancelNext() {}
+
+    /**
+     * Manual skip with a 0 ms crossfade onto the pre-opened next track (§9): promote it
+     * immediately instead of arming gapless. Raises the transition-complete latch.
+     * Returns false when nothing could be promoted — callers then hard-prepare.
+     */
+    fun promoteNextNow(): Boolean = false
+
+    /**
+     * §19.4 / §8.6 output configuration (performance mode, bit depth, buffer size,
+     * resampler quality, resolved forced rate, routed sink rates). No-op for simulated engines.
+     */
+    fun configureOutput(config: OutputConfig) {}
+
+    /** Negotiated output stream parameters for the tech readout (R8.6-10). */
+    fun outputInfo(): OutputStreamInfo = OutputStreamInfo()
+
+    /**
+     * True once after the output route was lost and the engine rebuilt its stream;
+     * the host should then re-resolve the output profile (§8.6 route change).
+     */
+    fun takeRouteLost(): Boolean = false
 
     /** Clear the transition-complete latch after the host adopts the new queue item. */
     fun clearTransitionComplete() {}
