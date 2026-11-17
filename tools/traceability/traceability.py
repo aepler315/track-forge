@@ -128,6 +128,7 @@ MANUAL = {
 }
 
 SECTIONS_SKIP_DIRS = {".git", "build", ".gradle", "third_party", ".idea", ".claude", "node_modules", ".cxx"}
+CHECKER_SUBJECTS = {"R21.4-02", "R0.1-04"}
 CODE_EXT = (".kt", ".kts", ".java", ".cpp", ".h", ".c", ".cc", ".py", ".sh", ".yml", ".xml", ".txt")
 
 
@@ -197,7 +198,12 @@ def scan_citations():
             except OSError:
                 continue
             is_test = "/src/test/" in rel or "/src/androidTest/" in rel
-            for rid in set(ID_RE.findall(body)):
+            ids = set(ID_RE.findall(body))
+            if rel.endswith("/TraceabilityCheckTest.kt"):
+                # The checker's own test uses other IDs only as parser samples; it covers
+                # nothing but the traceability requirements themselves.
+                ids &= CHECKER_SUBJECTS
+            for rid in ids:
                 main, tests = cites.setdefault(rid, ([], []))
                 (tests if is_test else main).append(rel)
     return cites
