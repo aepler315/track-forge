@@ -56,6 +56,10 @@ void TestSoxrRecipesFollowThePlan() {
     CHECK(LaneResampler::SoxrRecipe(LaneResampler::Quality::Fast) == 1ul);
     CHECK(LaneResampler::SoxrRecipe(LaneResampler::Quality::Balanced) == 4ul);
     CHECK(LaneResampler::SoxrRecipe(LaneResampler::Quality::Audiophile) == 6ul);
+    // The logged label names the same recipe (BN-281: it still said QQ/MQ after BN-267).
+    CHECK(std::string(LaneResampler::QualityName(LaneResampler::Quality::Fast)) == "fast/LQ");
+    CHECK(std::string(LaneResampler::QualityName(LaneResampler::Quality::Balanced)) == "balanced/HQ");
+    CHECK(std::string(LaneResampler::QualityName(LaneResampler::Quality::Audiophile)) == "audiophile/VHQ");
 }
 
 void TestRingSizingFormula() {

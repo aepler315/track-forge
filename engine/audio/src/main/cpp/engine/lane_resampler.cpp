@@ -18,10 +18,10 @@ namespace trackforge {
 
 const char* LaneResampler::QualityName(Quality q) {
     switch (q) {
-        case Quality::Fast: return "fast/QQ";
+        case Quality::Fast: return "fast/LQ";
         case Quality::Audiophile: return "audiophile/VHQ";
         case Quality::Balanced:
-        default: return "balanced/MQ";
+        default: return "balanced/HQ";
     }
 }
 
