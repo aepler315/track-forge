@@ -11,7 +11,6 @@ package dev.trackforge.player.core.settings
  * M4 identity & delight; DEFERRED = post-M4 backlog (§22).
  */
 internal object SettingsAvailability {
-    private val M1 = SettingAvailability.Planned("M1")
     private val M2 = SettingAvailability.Planned("M2")
     private val M3 = SettingAvailability.Planned("M3")
     private val M4 = SettingAvailability.Planned("M4")
@@ -91,11 +90,7 @@ internal object SettingsAvailability {
         put("backup.restore", M4)
         // 19.15 Advanced
         put("advanced.rebuildSearchIndex", M2)
-        put("advanced.vacuumDb", M1)
         put("advanced.clearArtCache", M2)
-        put("advanced.logging", M1)
-        put("advanced.exportLogs", M1)
-        put("advanced.experimental", M1)
         // §18.0 [R18.0-06]: the battery helper serves opt-in connect-autoplay (§17, M2) and
         // scheduled backup (§19.14, M4); nothing in M1 needs it (BN-264).
         put("advanced.batteryOptimization", M2)
