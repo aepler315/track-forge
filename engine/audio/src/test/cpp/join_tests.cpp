@@ -76,6 +76,31 @@ bool AllZero(const std::vector<float>& v) {
 }
 
 /**
+ * Appends [count] callbacks that advanced the transport to [heard]. A callback
+ * whose lane(s) had not refilled yet (host decode lagging the offline render, or
+ * the incoming lane at a join) holds the clock and reports buffering (R8.3-05);
+ * it must be all silence and is left out, since the contract is that held
+ * silence is inserted, never substituted for audio. So the checks below do not
+ * assume any lane is ready by a deadline (BN-180). Bounded at ~2 s.
+ */
+void AppendAdvancing(std::vector<float>& heard, int count) {
+    auto& e = Engine::Instance();
+    int held = 0;
+    for (int done = 0, tries = 0; done < count && tries < 2000; ++tries) {
+        const auto out = RenderChunk();
+        if (e.IsBuffering()) {
+            CHECK(AllZero(out));
+            ++held;
+            Wait(1);
+            continue;
+        }
+        heard.insert(heard.end(), out.begin(), out.end());
+        ++done;
+    }
+    if (held > 0) std::printf("  (%d held callbacks left out while a lane refilled)\n", held);
+}
+
+/**
  * Primary → next gapless join with the next lane stalled at the boundary. A has
  * 12345 frames, so the join falls 57 frames into the 49th buffer. That buffer is
  * held (all zero, nothing pulled, position frozen) until the lane recovers; then
@@ -96,10 +121,7 @@ void PrimaryJoinHoldsClock() {
 
     std::vector<float> heard;
     const int fullBuffers = aFrames / kChunk;  // 48 buffers of A only
-    for (int i = 0; i < fullBuffers; ++i) {
-        const auto out = RenderChunk();
-        heard.insert(heard.end(), out.begin(), out.end());
-    }
+    AppendAdvancing(heard, fullBuffers);
     const int64_t posBefore = e.PositionMs();
     const int64_t joinBefore = callbackJoinUnderruns.load();
     bool heldSilent = true, frozen = true;
@@ -119,10 +141,7 @@ void PrimaryJoinHoldsClock() {
     CHECK(e.PreparedUri() == "jh_a");
 
     e.StallNextLaneForTest(false);
-    for (int i = 0; i < 16; ++i) {
-        const auto out = RenderChunk();
-        heard.insert(heard.end(), out.begin(), out.end());
-    }
+    AppendAdvancing(heard, 16);
     CHECK(e.TransitionComplete());
     CHECK(e.PreparedUri() == "jh_b");
     CHECK(!e.IsBuffering());
@@ -181,10 +200,7 @@ void StemJoinIsFrameExact() {
     e.StallNextLaneForTest(true);
 
     std::vector<float> heard;
-    for (int i = 0; i < 12345 / kChunk; ++i) {
-        const auto out = RenderChunk();
-        heard.insert(heard.end(), out.begin(), out.end());
-    }
+    AppendAdvancing(heard, 12345 / kChunk);
     const int64_t posBefore = e.PositionMs();
     const int64_t joinBefore = callbackJoinUnderruns.load();
     bool heldSilent = true, frozen = true;
@@ -197,10 +213,7 @@ void StemJoinIsFrameExact() {
     CHECK(callbackJoinUnderruns.load() - joinBefore == 3);
     CHECK(!e.TransitionComplete());
     e.StallNextLaneForTest(false);
-    for (int i = 0; i < 16; ++i) {
-        const auto out = RenderChunk();
-        heard.insert(heard.end(), out.begin(), out.end());
-    }
+    AppendAdvancing(heard, 16);
     CHECK(e.TransitionComplete());
     CHECK(e.PreparedUri() == "stems:next");
     const int total = static_cast<int>(heard.size() / 2);
@@ -237,10 +250,7 @@ void PrimaryToStemsJoin() {
     Wait(150);
     e.BeginStemTransition(0);
     std::vector<float> heard;
-    for (int i = 0; i < 9999 / kChunk + 16; ++i) {
-        const auto out = RenderChunk();
-        heard.insert(heard.end(), out.begin(), out.end());
-    }
+    AppendAdvancing(heard, 9999 / kChunk + 16);
     CHECK(e.TransitionComplete());
     CHECK(e.PreparedUri() == "stems:next");
     const int total = static_cast<int>(heard.size() / 2);
