@@ -1,4 +1,6 @@
 pluginManagement {
+    // TrackForge's own Gradle plugins (native packaging, 16 KB, size and licence gates; BN-193).
+    includeBuild("build-logic")
     repositories {
         google {
             content {

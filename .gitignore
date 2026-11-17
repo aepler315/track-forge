@@ -17,6 +17,7 @@
 /core/*/build/
 /engine/*/build/
 /feature/*/build/
+/build-logic/build/
 /build-ohl/
 # Kotlin compiler session files
 .kotlin/
