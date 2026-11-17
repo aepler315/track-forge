@@ -77,7 +77,15 @@ import kotlin.math.roundToInt
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel(), onBack: () -> Unit = {}) {
+fun SettingsScreen(
+    viewModel: SettingsViewModel = hiltViewModel(),
+    onBack: () -> Unit = {},
+    /** §19.1 "Run setup again": reopens the §18.0 Setup flow (BN-214). */
+    onRunSetup: () -> Unit = {},
+    /** Opens straight into this editor (e.g. Library Health from the Setup completion card). */
+    initialEditorKey: String? = null,
+) {
+    LaunchedEffect(initialEditorKey) { initialEditorKey?.let(viewModel::openEditor) }
     val uiState by viewModel.uiState.collectAsState()
     val openSection = uiState.openSection
     val openEditorKey = uiState.openEditorKey
@@ -165,7 +173,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel(), onBack: () ->
             actionMessage = uiState.actionMessage,
             onBack = viewModel::closeSection,
             onSetValue = viewModel::setValue,
-            onAction = viewModel::onAction,
+            onAction = { key -> if (key == RUN_SETUP_ACTION) onRunSetup() else viewModel.onAction(key) },
             onOpenEditor = viewModel::openEditor,
             onClearActionMessage = viewModel::clearActionMessage,
             privacy = privacy.takeIf { openSection == SettingsSection.PRIVACY },
@@ -720,9 +728,14 @@ private fun encodeJsonStringList(items: List<String>): String =
 /** Action keys with a handler in [SettingsViewModel.onAction]. */
 internal val AVAILABLE_ACTIONS = setOf(
     "library.quickRescan", "library.fullRescan", "library.stemSilenceScan", "advanced.clearWaveformCache",
+    RUN_SETUP_ACTION,
 )
 
+/** Handled by navigation (the Setup route), not by [SettingsViewModel.onAction]. */
+internal const val RUN_SETUP_ACTION = "library.runSetup"
+
 private val ACTION_LABELS = mapOf(
+    RUN_SETUP_ACTION to "Open",
     "library.fullRescan" to "Rescan",
     "library.quickRescan" to "Rescan",
     "library.stemSilenceScan" to "Scan stems",

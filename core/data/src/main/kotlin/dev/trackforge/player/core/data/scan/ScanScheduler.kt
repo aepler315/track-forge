@@ -9,6 +9,8 @@ import dev.trackforge.player.core.data.playback.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -54,6 +56,11 @@ class ScanScheduler @Inject constructor(
             scan(mode, trigger)
         }
     }
+
+    /** True while a scan in the unique chain is enqueued or running (§18.0 Setup scan step, BN-214). */
+    fun observeScanning(): Flow<Boolean> =
+        workManager.getWorkInfosForUniqueWorkFlow(ScanWorker.UNIQUE_WORK_NAME)
+            .map { infos -> infos.any { !it.state.isFinished } }
 
     /** Automatic quick scan (launch, watcher): KEEP. */
     fun scanNow() = scan(ScanMode.QUICK, ScanTrigger.BACKGROUND)

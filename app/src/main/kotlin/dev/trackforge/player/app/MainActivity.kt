@@ -58,6 +58,7 @@ import dev.trackforge.player.feature.browse.AlbumsScreen
 import dev.trackforge.player.feature.browse.ArtistsScreen
 import dev.trackforge.player.feature.folders.FolderBrowseScreen
 import dev.trackforge.player.feature.folders.MusicRootsScreen
+import dev.trackforge.player.feature.folders.SetupScreen
 import dev.trackforge.player.feature.nowplaying.MiniPlayerBar
 import dev.trackforge.player.feature.nowplaying.NowPlayingScreen
 import dev.trackforge.player.feature.playlists.PlaylistsScreen
@@ -287,7 +288,19 @@ private fun TrackForgeNavHost(
             composable("practice-player") {
                 NowPlayingScreen(onOpenContext = { go(it) }, onMinimize = ::close, openPractice = true)
             }
-            composable(TopLevelDestination.Settings.route) { SettingsScreen(onBack = ::close) }
+            composable(TopLevelDestination.Settings.route) {
+                SettingsScreen(onBack = ::close, onRunSetup = { open(SETUP_ROUTE) })
+            }
+            // §18.0 Setup flow, reopened from Settings → Library → Run setup again (BN-214).
+            composable(SETUP_ROUTE) {
+                SetupScreen(onExit = ::close, onOpenHealth = { open(LIBRARY_HEALTH_ROUTE) })
+            }
+            composable(LIBRARY_HEALTH_ROUTE) {
+                SettingsScreen(onBack = ::close, initialEditorKey = "library.health")
+            }
         }
     }
 }
+
+private const val SETUP_ROUTE = "setup"
+private const val LIBRARY_HEALTH_ROUTE = "settings/library-health"

@@ -14,6 +14,10 @@ interface StemSetDao {
     @Query("SELECT * FROM stem_sets WHERE songId = :songId LIMIT 1")
     fun observeBySong(songId: Long): Flow<StemSet?>
 
+    /** Matched stem sets (§18.0 Setup completion card, BN-214). */
+    @Query("SELECT COUNT(*) FROM stem_sets")
+    fun observeCount(): Flow<Int>
+
     /** The song's stem set unless its (STEMS) root exists and is disabled (§19.1 per-root enable). */
     @Query(
         "SELECT * FROM stem_sets WHERE songId = :songId " +
