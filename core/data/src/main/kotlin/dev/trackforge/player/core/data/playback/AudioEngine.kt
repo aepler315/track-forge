@@ -56,6 +56,15 @@ interface AudioEngine {
      */
     fun takeRouteLost(): Boolean = false
 
+    /**
+     * Sample-accurate end of the current play window (cue end / play-window end) in
+     * source-time ms, so the gapless join lands on that sample (§8.2 / §8.7). ≤0 clears.
+     */
+    fun setWindowEnd(endMs: Long) {}
+
+    /** Window end for the pre-opened next track. ≤0 clears. */
+    fun setNextWindowEnd(endMs: Long) {}
+
     /** Clear the transition-complete latch after the host adopts the new queue item. */
     fun clearTransitionComplete() {}
 

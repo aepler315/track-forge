@@ -37,3 +37,8 @@ add_test(NAME decode_lane COMMAND lane_tests)
 add_executable(output_tests output_tests.cpp)
 target_include_directories(output_tests PRIVATE ${ENGINE})
 add_test(NAME output_policy COMMAND output_tests)
+
+# §8.2 DSD → PCM conditioning (decimating FIR + fixed gain).
+add_executable(dsd_tests dsd_tests.cpp)
+target_include_directories(dsd_tests PRIVATE ${ENGINE})
+add_test(NAME dsd_conditioner COMMAND dsd_tests)

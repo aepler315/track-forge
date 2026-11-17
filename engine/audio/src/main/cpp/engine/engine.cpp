@@ -244,6 +244,24 @@ public:
         return true;  // retired lanes are destroyed here, outside the gate
     }
 
+    /** §8.2 / §8.7 sample-accurate window end for the current graph (≤0 clears). */
+    void SetWindowEndMs(int64_t end_ms) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (primary_) primary_->SetEndMs(end_ms);
+        for (int i = 0; i < kMaxStemLanes; ++i) {
+            if (stem_lanes_[i]) stem_lanes_[i]->SetEndMs(end_ms);
+        }
+    }
+
+    /** Window end for the prepared next lane(s), so a gapless join lands on that sample. */
+    void SetNextWindowEndMs(int64_t end_ms) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (next_) next_->SetEndMs(end_ms);
+        for (int i = 0; i < kMaxStemLanes; ++i) {
+            if (incoming_stem_lanes_[i]) incoming_stem_lanes_[i]->SetEndMs(end_ms);
+        }
+    }
+
     void CancelNext() {
         std::lock_guard<std::mutex> lock(mutex_);
         RealtimeGate::Write publication(gate_);
@@ -1626,6 +1644,8 @@ void Engine::CancelNext() {
 }
 
 bool Engine::PromoteNextNow() { return impl().PromoteNextNow(); }
+void Engine::SetWindowEndMs(int64_t end_ms) { impl().SetWindowEndMs(end_ms); }
+void Engine::SetNextWindowEndMs(int64_t end_ms) { impl().SetNextWindowEndMs(end_ms); }
 
 void Engine::ConfigureOutput(const OutputConfig& config) { impl().ConfigureOutput(config); }
 void Engine::GetOutputInfo(int32_t* out) const { impl_->GetOutputInfo(out); }

@@ -99,6 +99,15 @@ object NativeEngine {
      */
     fun takeRouteLost(): Boolean = nativeTakeRouteLost()
 
+    /**
+     * Sample-accurate end of the current play window (cue end / play-window end), in
+     * source-time ms. The lane drains exactly there, so a gapless join is exact. ≤0 clears.
+     */
+    fun setWindowEnd(endMs: Long) = nativeSetWindowEnd(endMs, false)
+
+    /** Window end for the pre-opened next lane(s). ≤0 clears. */
+    fun setNextWindowEnd(endMs: Long) = nativeSetWindowEnd(endMs, true)
+
     fun cancelNext() = nativeCancelNext()
     fun hasNextPrepared(): Boolean = nativeHasNextPrepared()
     fun nextUri(): String = nativeGetNextUri() ?: ""
@@ -255,6 +264,7 @@ object NativeEngine {
     )
     private external fun nativeOutputInfo(): IntArray
     private external fun nativeTakeRouteLost(): Boolean
+    private external fun nativeSetWindowEnd(endMs: Long, nextLane: Boolean)
     private external fun nativeCancelNext()
     private external fun nativeHasNextPrepared(): Boolean
     private external fun nativeGetNextUri(): String?

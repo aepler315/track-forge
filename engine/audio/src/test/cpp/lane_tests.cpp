@@ -109,9 +109,72 @@ void TestOutputRateChangeResizesRing() {
     lane.Release();
 }
 
+/** 48 kHz stereo 16-bit WAV whose sample i holds the value i (mod 30000) on both channels. */
+int RampFixture(const std::string& name, int frames) {
+    FILE* f = std::fopen(name.c_str(), "wb");
+    const uint32_t bytes = static_cast<uint32_t>(frames) * 4u;
+    auto u16 = [&](uint16_t v) { std::fwrite(&v, 2, 1, f); };
+    auto u32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, f); };
+    std::fwrite("RIFF", 4, 1, f); u32(bytes + 36); std::fwrite("WAVEfmt ", 8, 1, f);
+    u32(16); u16(1); u16(2); u32(48000); u32(192000); u16(4); u16(16);
+    std::fwrite("data", 4, 1, f); u32(bytes);
+    for (int i = 0; i < frames; ++i) {
+        const int16_t v = static_cast<int16_t>(i % 30000);
+        std::fwrite(&v, 2, 1, f);
+        std::fwrite(&v, 2, 1, f);
+    }
+    std::fclose(f);
+    return ::open(name.c_str(), O_RDONLY | O_BINARY);
+}
+
+float RampValue(int64_t frame) { return static_cast<float>(frame % 30000) / 32768.f; }
+
+void TestSeekFrameIsSampleAccurate() {
+    DecodeLane lane;
+    CHECK(lane.Open(RampFixture("ramp_seek.wav", 48000), "ramp", 0, 0));
+    lane.Start();
+    for (int64_t target : {12345LL, 7LL, 29999LL, 47000LL}) {
+        lane.SeekFrame(target);
+        for (int i = 0; i < 2000 && !lane.Ready(16); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        float buf[16 * 2];
+        CHECK(lane.PullInterleaved(buf, 16, 2) == 16);
+        CHECK(buf[0] == RampValue(target));
+        CHECK(buf[15 * 2 + 1] == RampValue(target + 15));
+    }
+    // The ms API rounds to the nearest source frame.
+    lane.Seek(500);  // 24000 frames at 48 kHz
+    for (int i = 0; i < 2000 && !lane.Ready(4); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    float buf[4 * 2];
+    CHECK(lane.PullInterleaved(buf, 4, 2) == 4);
+    CHECK(buf[0] == RampValue(24000));
+    lane.Release();
+}
+
+void TestEndFrameStopsExactly() {
+    DecodeLane lane;
+    CHECK(lane.Open(RampFixture("ramp_end.wav", 48000), "ramp", 0, 0));
+    lane.SetEndFrame(20001);
+    lane.Start();
+    int64_t total = 0;
+    float last = -1.f;
+    float buf[512 * 2];
+    for (int i = 0; i < 4000 && !lane.Drained(); ++i) {
+        const size_t got = lane.PullInterleaved(buf, 512, 2);
+        if (got > 0) last = buf[(got - 1) * 2];
+        total += static_cast<int64_t>(got);
+        if (got == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(lane.Drained());
+    CHECK(total == 20001);
+    CHECK(last == RampValue(20000));
+    lane.Release();
+}
+
 }  // namespace
 
 int main() {
+    TestSeekFrameIsSampleAccurate();
+    TestEndFrameStopsExactly();
     TestRingSizingFormula();
     for (int rate : {96000, 192000, 352800}) TestHighRateLanesFillAndHold(rate);
     TestOutputRateChangeResizesRing();

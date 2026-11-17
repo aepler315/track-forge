@@ -143,6 +143,22 @@ class NativeAudioEngine @Inject constructor(
         false
     }
 
+    override fun setWindowEnd(endMs: Long) {
+        try {
+            NativeEngine.setWindowEnd(endMs)
+        } catch (t: Throwable) {
+            Timber.e(t, "setWindowEnd failed")
+        }
+    }
+
+    override fun setNextWindowEnd(endMs: Long) {
+        try {
+            NativeEngine.setNextWindowEnd(endMs)
+        } catch (t: Throwable) {
+            Timber.e(t, "setNextWindowEnd failed")
+        }
+    }
+
     override fun cancelNext() {
         try {
             NativeEngine.cancelNext()

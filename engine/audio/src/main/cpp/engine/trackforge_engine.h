@@ -66,6 +66,15 @@ public:
      */
     bool PromoteNextNow();
 
+    /**
+     * Sample-accurate end of the current play window (cue end / play-window end) in
+     * source-time ms; the lane emits nothing past it and drains there, so the
+     * gapless join with the next lane is exact. ≤0 clears. Set right after prepare.
+     */
+    void SetWindowEndMs(int64_t end_ms);
+    /** Same, for the pre-opened next lane(s). */
+    void SetNextWindowEndMs(int64_t end_ms);
+
     /** Drop a pre-opened next lane (e.g. queue edited). */
     void CancelNext();
 

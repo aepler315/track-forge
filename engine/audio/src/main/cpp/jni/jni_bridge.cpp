@@ -528,6 +528,15 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeOutputInfo(JNIEnv* en
     return result;
 }
 
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeSetWindowEnd(JNIEnv*, jobject, jlong endMs, jboolean nextLane) {
+    if (nextLane == JNI_TRUE) {
+        trackforge::Engine::Instance().SetNextWindowEndMs(static_cast<int64_t>(endMs));
+    } else {
+        trackforge::Engine::Instance().SetWindowEndMs(static_cast<int64_t>(endMs));
+    }
+}
+
 JNIEXPORT jboolean JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativeTakeRouteLost(JNIEnv*, jobject) {
     return trackforge::Engine::Instance().TakeRouteLost() ? JNI_TRUE : JNI_FALSE;

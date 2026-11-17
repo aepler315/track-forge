@@ -138,6 +138,8 @@ class NativeAudioEngineTest {
         val engine = engine()
         assertThat(engine.outputInfo()).isEqualTo(dev.trackforge.player.engine.audio.OutputStreamInfo())
         assertThat(engine.takeRouteLost()).isFalse()
+        engine.setWindowEnd(1_000)
+        engine.setNextWindowEnd(2_000)
         assertThat(engine.state.value.error).isNull()
     }
 }
