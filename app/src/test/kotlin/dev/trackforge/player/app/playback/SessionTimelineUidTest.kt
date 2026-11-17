@@ -68,14 +68,14 @@ class SessionTimelineUidTest {
         try {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             transitions.clear()
-            val firstUid = player.currentTimeline.getPeriod(0, androidx.media3.common.Timeline.Period(), true).uid
+            val firstUid = player.currentTimeline.getPeriod(player.currentPeriodIndex, androidx.media3.common.Timeline.Period(), true).uid
 
             sessions.value = PlaybackSession(currentEntry = second, queue = listOf(first, second), isPlaying = true)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             assertThat(player.currentMediaItem!!.mediaId).isEqualTo("1")
             assertThat(transitions).containsExactly("1")
-            val secondUid = player.currentTimeline.getPeriod(0, androidx.media3.common.Timeline.Period(), true).uid
+            val secondUid = player.currentTimeline.getPeriod(player.currentPeriodIndex, androidx.media3.common.Timeline.Period(), true).uid
             assertThat(secondUid).isNotEqualTo(firstUid)
         } finally {
             player.release()

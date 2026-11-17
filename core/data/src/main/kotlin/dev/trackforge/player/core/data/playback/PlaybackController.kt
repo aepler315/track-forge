@@ -684,6 +684,32 @@ class PlaybackController @Inject constructor(
     }
 
     /**
+     * §9.1 [R9.1-04] a session `seekTo(index, positionMs)` from a Media3 controller (notification,
+     * Android Auto, a MediaController): the row the published timeline showed at that index.
+     * A forward jump onto a CONTEXT row keeps the skipped explicit rows up next and moves the
+     * cursor ([SessionTimeline.navigationOrder]); a history row replays as a manual previous.
+     * [positionMs] ≤ 0 starts the row from the beginning. Unknown rows are ignored.
+     */
+    fun seekToQueueItem(queueItemId: Long, positionMs: Long = 0L) {
+        scope.launch {
+            val state = queueRepository.observePlaybackState().first()
+            if (state.currentQueueItemId == queueItemId) {
+                seekTo(positionMs.coerceAtLeast(0L))
+                return@launch
+            }
+            val before = queueRepository.observeQueueWithSongs().first()
+            if (before.none { it.queueItem.id == queueItemId }) return@launch
+            SessionTimeline.navigationOrder(before.map { it.queueItem }, state.currentQueueItemId, queueItemId)
+                ?.let { queueRepository.reorderAll(it) }
+            val entries = queueRepository.observeQueueWithSongs().first()
+            val index = entries.indexOfFirst { it.queueItem.id == queueItemId }
+            if (index < 0) return@launch
+            finishListen(ListenEndReason.SKIP)
+            jumpToIndex(entries, index, TransitionPolicy.Kind.Manual, startPositionMs = positionMs.coerceAtLeast(0L))
+        }
+    }
+
+    /**
      * Starts playback. [fromPracticeTransport] is true only for a Play press on the Practice
      * workspace transport: §11 [R11-20] / §8.7 [R8.7-07] count-in runs for that press alone, never
      * for a library play, a resume from the notification, headset, widget or Auto, a seek, a loop
@@ -1420,13 +1446,15 @@ class PlaybackController @Inject constructor(
         index: Int,
         kind: TransitionPolicy.Kind,
         play: Boolean = true,
+        /** R9.1-04 positioned `seekTo(index, pos)`: a hard cut that prepares at this position. */
+        startPositionMs: Long = 0L,
     ) {
         if (play && !beginPlayIntent()) return
         val target = entries[index]
         val state = queueRepository.observePlaybackState().first()
         if (state.currentQueueItemId == target.queueItem.id) {
-            queueRepository.setCurrentItem(target.queueItem.id, positionMs = 0L)
-            seekTo(0L)
+            queueRepository.setCurrentItem(target.queueItem.id, positionMs = startPositionMs)
+            seekTo(startPositionMs)
             if (play) audioEngine.play()
             return
         }
@@ -1440,7 +1468,7 @@ class PlaybackController @Inject constructor(
             TransitionRules.crossfadeMs(kind, policy, current.song, target.song, shuffled)
         }
         val playing = audioEngine.state.value.isPlaying
-        val crossfadeAllowed = play && xf > 0L && playing && current != null && !_stopAfterCurrent.value &&
+        val crossfadeAllowed = play && startPositionMs <= 0L && xf > 0L && playing && current != null && !_stopAfterCurrent.value &&
             state.variantMode != VariantMode.STEMS
         if (crossfadeAllowed && openForManualCrossfade(target, state.variantMode)) {
             finishListen(ListenEndReason.SKIP)
@@ -1468,7 +1496,8 @@ class PlaybackController @Inject constructor(
         // reopen (BN-053).
         dropPrefetch()
         if (kind != TransitionPolicy.Kind.Manual) nextPrepareAutomatic = true
-        queueRepository.setCurrentItem(target.queueItem.id, positionMs = 0L)
+        if (startPositionMs > 0L) ignoreSavedPositionOnce = false
+        queueRepository.setCurrentItem(target.queueItem.id, positionMs = startPositionMs.coerceAtLeast(0L))
     }
 
     /**
