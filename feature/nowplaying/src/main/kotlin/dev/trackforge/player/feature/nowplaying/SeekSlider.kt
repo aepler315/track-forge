@@ -4,12 +4,15 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
 
@@ -22,6 +25,9 @@ import kotlin.math.max
  * Slider reports the value of the user's previous gesture instead. For a playback position,
  * which moves on its own, that seeks back to the last seek point: on tf35, 3 of 14 quick taps
  * did. Drags still go to the Slider, which handles them correctly, as does accessibility.
+ *
+ * The bar is always laid out left to right (§18.11 [R18.11-02]: the seekbar is exempt from RTL
+ * mirroring). That also keeps the Slider's drags and this tap path on the same axis (BN-286).
  */
 @Composable
 internal fun SeekSlider(
@@ -32,12 +38,14 @@ internal fun SeekSlider(
 ) {
     val duration = max(durationMs, 1L)
     val currentOnSeek by rememberUpdatedState(onSeek)
-    Slider(
-        value = positionMs.coerceIn(0L, duration).toFloat(),
-        onValueChange = { onSeek(it.toLong()) },
-        valueRange = 0f..duration.toFloat(),
-        modifier = modifier.seekOnTap(duration) { currentOnSeek(it) },
-    )
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Slider(
+            value = positionMs.coerceIn(0L, duration).toFloat(),
+            onValueChange = { onSeek(it.toLong()) },
+            valueRange = 0f..duration.toFloat(),
+            modifier = modifier.seekOnTap(duration) { currentOnSeek(it) },
+        )
+    }
 }
 
 /** Material3's slider thumb (handle) width; the track runs between its two half-widths. */

@@ -4,17 +4,20 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.google.common.truth.Truth.assertThat
 import org.junit.Rule
@@ -35,17 +38,39 @@ class SeekSliderTest {
 
     private val durationMs = 12_000L
 
-    private fun setUp(seeks: MutableList<Long>): (Long) -> Unit {
+    private fun setUp(seeks: MutableList<Long>, direction: LayoutDirection = LayoutDirection.Ltr): (Long) -> Unit {
         var position by mutableLongStateOf(0L)
         rule.setContent {
-            SeekSlider(
-                positionMs = position,
-                durationMs = durationMs,
-                onSeek = { seeks += it; position = it },
-                modifier = Modifier.width(320.dp).testTag("seek"),
-            )
+            CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                SeekSlider(
+                    positionMs = position,
+                    durationMs = durationMs,
+                    onSeek = { seeks += it; position = it },
+                    modifier = Modifier.width(320.dp).testTag("seek"),
+                )
+            }
         }
         return { position = it }
+    }
+
+    @Test
+    fun underRtlTheBarStaysLeftToRightForDragsAndTapsAlike() {
+        // R18.11-02: the seekbar is exempt from mirroring (BN-286). Before, the Slider mirrored
+        // under RTL while the tap path (BN-282) did not, so a drag and a tap at the same x
+        // sought to opposite ends.
+        val seeks = mutableListOf<Long>()
+        setUp(seeks, LayoutDirection.Rtl)
+        rule.onNodeWithTag("seek").performTouchInput {
+            swipe(Offset(width * 0.1f, centerY), Offset(width * 0.8f, centerY), durationMillis = 300)
+        }
+        rule.waitForIdle()
+        assertThat(seeks.last()).isIn(near(0.8f))
+        assertThat(seeks).isInOrder()
+
+        seeks.clear()
+        rule.onNodeWithTag("seek").performTouchInput { down(Offset(width * 0.2f, centerY)); up() }
+        rule.waitForIdle()
+        assertThat(seeks.single()).isIn(near(0.2f))
     }
 
     /** Within 4 % of the track: the test's touch box and the slider's track differ by a few px. */
