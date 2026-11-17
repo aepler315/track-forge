@@ -1634,6 +1634,42 @@ class PlaybackControllerTest {
         assertThat(r.controller.stopAfterCurrent.value).isFalse()
         assertThat(gain.totalDb).isEqualTo(0f)
     }
+
+    @Test
+    fun `user pause during the finish-track wait disarms stop-after-current`() = runTest {
+        val r = rig(track(1, durationMs = 600_000), track(2))
+        val gain = OutputGainMixer(r.engine)
+        val timer = SleepTimerController(r.controller, gain, r.settings, r.scope)
+        r.controller.playSong(1, contextType = null)
+        r.run()
+        r.queue.addToQueue(2)
+        r.run()
+        timer.start(SleepTimer.Config(durationMin = 1, fadeSec = 10, finishCurrent = true))
+        r.advance(61_000)
+        assertThat(r.controller.stopAfterCurrent.value).isTrue()
+
+        r.controller.pause()
+        r.advance(400)
+        assertThat(timer.running.value).isFalse()
+        assertThat(r.controller.stopAfterCurrent.value).isFalse()
+    }
+
+    @Test
+    fun `repeat queue loops the current context, not history from an earlier context`() = runTest {
+        val r = rig(track(1), track(2), track(10, folderId = 5))
+        r.controller.playSongIds(listOf(1, 2))
+        r.run()
+        r.controller.playSong(10, contextType = null)
+        r.run()
+        assertThat(r.controller.session.value.queue.map { it.song.id }).containsExactly(1L, 10L).inOrder()
+        r.controller.setRepeatMode(RepeatMode.QUEUE)
+        r.run()
+
+        r.advance(10_400) // 10 ends; the loop is [10], so it restarts instead of replaying song 1
+        assertThat(r.currentSongId).isEqualTo(10L)
+        assertThat(r.engine.state.value.isPlaying).isTrue()
+    }
+
     /** Engine whose next-lane open always fails silently (like NativeAudioEngine's caught errors). */
     private class NoNextLaneEngine(private val sim: SimulatedAudioEngine) : AudioEngine by sim {
         var prepareNextCalls = 0

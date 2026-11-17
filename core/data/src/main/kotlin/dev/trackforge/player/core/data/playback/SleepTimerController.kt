@@ -122,6 +122,9 @@ class SleepTimerController @Inject constructor(
             fadeAndPause(fadeSec)
             return
         }
+        // The user paused during the wait: the timer is done, so finish-track must not stay armed
+        // (it would pause the next resume at its item end and keep blocking pre-open/crossfade).
+        if (playback.stopAfterCurrent.value) playback.cancelStopAfterCurrent()
         if (playback.session.value.isPlaying) playback.pause()
         gain.setSleepFadeDb(0f)
     }

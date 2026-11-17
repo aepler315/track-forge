@@ -1184,10 +1184,19 @@ class PlaybackController @Inject constructor(
         }
         resolveAutoContinue(entries, state, index)?.let { return NextTarget.Auto(it) }
         if (state.repeatMode == RepeatMode.QUEUE) {
-            val playable = resolvePlayableIndex(entries, 0, state)
+            val playable = resolvePlayableIndex(entries, wrapStartIndex(entries), state)
             return NextTarget.Row(entries[playable], wrapsQueue = true)
         }
         return null
+    }
+
+    /**
+     * R9-11: repeat-queue loops the explicit queue plus the *current* context. History rows kept
+     * from earlier contexts (before the row that started this context) are not part of the loop.
+     */
+    private suspend fun wrapStartIndex(entries: List<QueueEntry>): Int {
+        val startId = contextStore.contextStartItemId() ?: return 0
+        return entries.indexOfFirst { it.queueItem.id == startId }.coerceAtLeast(0)
     }
 
     /**
@@ -1264,14 +1273,18 @@ class PlaybackController @Inject constructor(
     }
 
     /**
-     * §9 reshuffle-on-wrap: new order for every other row (anti-repeat applied) with the current
-     * row moved last, so the wrap target is row 0. Returns the new wrap target.
+     * §9 reshuffle-on-wrap: new order for every other row of the current context loop (anti-repeat
+     * applied) with the current row moved last, so the wrap target is the first row of the loop.
+     * Earlier-context history stays in place ahead of it. Returns the new wrap target.
      */
     private suspend fun reshuffleForWrap(): NextTarget.Row? {
         val entries = queueRepository.observeQueueWithSongs().first()
         val state = queueRepository.observePlaybackState().first()
         val current = entries.firstOrNull { it.queueItem.id == state.currentQueueItemId }
-        val others = entries.filter { it !== current }
+        // Rows before the current context's start row are history of earlier contexts (R9-11).
+        val wrapStart = wrapStartIndex(entries)
+        val head = entries.take(wrapStart).filter { it !== current }
+        val others = entries.drop(wrapStart).filter { it !== current }
         if (others.isEmpty()) return null
         val orderedSongs = shuffleIds(
             others.map { it.song.id },
@@ -1279,12 +1292,12 @@ class PlaybackController @Inject constructor(
             mode = state.shuffleMode,
             recent = recentPlayed.toList(),
         )
-        val ordered = assignRows(orderedSongs, others) + listOfNotNull(current)
+        val ordered = head + assignRows(orderedSongs, others) + listOfNotNull(current)
         dropPrefetch()
         queueRepository.reorderAll(ordered.map { it.queueItem.id })
         contextStore.setSeed(Random.nextLong())
         val reordered = queueRepository.observeQueueWithSongs().first()
-        val first = resolvePlayableIndex(reordered, 0, state)
+        val first = resolvePlayableIndex(reordered, head.size, state)
         return reordered.getOrNull(first)?.let { NextTarget.Row(it, wrapsQueue = true) }
     }
 
