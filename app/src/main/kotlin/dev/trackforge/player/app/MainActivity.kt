@@ -3,6 +3,7 @@ package dev.trackforge.player.app
 import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,6 +48,7 @@ import androidx.navigation.navigation
 import androidx.navigation.NavDestination.Companion.hierarchy
 import dagger.hilt.android.AndroidEntryPoint
 import dev.trackforge.player.app.shortcuts.LauncherShortcuts
+import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import kotlinx.coroutines.flow.MutableStateFlow
 import dev.trackforge.player.core.settings.LibraryTabs
@@ -73,6 +75,8 @@ class MainActivity : FragmentActivity() {
 
     @Inject lateinit var launcherShortcuts: LauncherShortcuts
 
+    @Inject lateinit var playbackController: PlaybackController
+
     private val incomingShortcut = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -86,6 +90,12 @@ class MainActivity : FragmentActivity() {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+            // §5 R5-05 / R5-20: songs skipped at prepare (missing file, unavailable storage).
+            LaunchedEffect(Unit) {
+                playbackController.notices.collect { message ->
+                    Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
                 }
             }
             LaunchedEffect(shortcutId) {

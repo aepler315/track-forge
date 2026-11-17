@@ -1892,6 +1892,91 @@ class PlaybackControllerTest {
     }
 
     @Test
+    fun `a song of an unavailable root is skipped at prepare with a toast`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val library = FakeLibraryRepository()
+        library.roots.value = listOf(
+            dev.trackforge.player.core.model.Root(
+                id = 7,
+                type = dev.trackforge.player.core.model.RootType.MAIN,
+                treeUri = "sd",
+                availability = dev.trackforge.player.core.model.RootAvailability.UNMOUNTED,
+            ),
+            dev.trackforge.player.core.model.Root(id = 8, type = dev.trackforge.player.core.model.RootType.MAIN, treeUri = "int"),
+        )
+        val controller = controller(queue, engine, scope, library)
+        val notices = mutableListOf<String>()
+        val collector = scope.launch { controller.notices.collect { notices += it } }
+        queue.seedSongs(
+            sampleSong(1, 30_000, uri = "content://sd/1").copy(rootId = 7),
+            sampleSong(2, 30_000, uri = "content://int/2").copy(rootId = 8),
+        )
+        scope.runCurrent()
+
+        controller.playSongIds(listOf(1L, 2L))
+        scope.runCurrent()
+
+        assertThat(controller.session.value.currentEntry?.song?.id).isEqualTo(2L)
+        assertThat(engine.state.value.preparedUri).isEqualTo("content://int/2")
+        assertThat(notices).containsExactly("Skipped \"Song 1\": its storage is not available.")
+        collector.cancel()
+    }
+
+    @Test
+    fun `a missing song mid-queue is skipped at prepare with a toast`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val controller = controller(queue, engine, scope)
+        val notices = mutableListOf<String>()
+        val collector = scope.launch { controller.notices.collect { notices += it } }
+        queue.seedSongs(
+            sampleSong(1, 30_000).copy(missing = true),
+            sampleSong(2, 30_000).copy(excluded = true),
+            sampleSong(3, 30_000),
+        )
+
+        controller.playSongIds(listOf(1L, 2L, 3L))
+        scope.runCurrent()
+
+        assertThat(controller.session.value.currentEntry?.song?.id).isEqualTo(3L)
+        assertThat(engine.state.value.preparedUri).isEqualTo("content://song/3")
+        assertThat(notices.first()).isEqualTo("Skipped \"Song 1\": the file is missing.")
+        collector.cancel()
+    }
+
+    @Test
+    fun `nothing playable after an unavailable song stops with an error and a toast`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val library = FakeLibraryRepository()
+        library.roots.value = listOf(
+            dev.trackforge.player.core.model.Root(
+                id = 7,
+                type = dev.trackforge.player.core.model.RootType.MAIN,
+                treeUri = "sd",
+                availability = dev.trackforge.player.core.model.RootAvailability.PERMISSION_LOST,
+            ),
+        )
+        val controller = controller(queue, engine, scope, library)
+        val notices = mutableListOf<String>()
+        val collector = scope.launch { controller.notices.collect { notices += it } }
+        queue.seedSongs(sampleSong(1, 30_000).copy(rootId = 7))
+        scope.runCurrent()
+
+        controller.playSongIds(listOf(1L))
+        scope.runCurrent()
+
+        assertThat(engine.state.value.preparedUri).isNull()
+        assertThat(engine.state.value.isPlaying).isFalse()
+        assertThat(notices).containsExactly("Can't play \"Song 1\": its storage is not available.")
+        collector.cancel()
+    }
+
+    @Test
     fun `missing selection releases previous audio instead of relabeling it`() = runTest {
         val scope = TestScope(StandardTestDispatcher())
         val queue = FakeQueueRepository();val engine=SimulatedAudioEngine(scope)
@@ -2229,7 +2314,8 @@ class PlaybackControllerTest {
         val savedMixes = mutableMapOf<Long, SavedMix>()
         val profiles = MutableStateFlow<List<StemProfile>>(emptyList())
 
-        override fun observeRoots() = flowOf(emptyList<dev.trackforge.player.core.model.Root>())
+        val roots = MutableStateFlow<List<dev.trackforge.player.core.model.Root>>(emptyList())
+        override fun observeRoots() = roots
         override fun observeFoldersInRoot(rootId: Long) = flowOf(emptyList<dev.trackforge.player.core.model.Folder>())
         val folders = MutableStateFlow<List<dev.trackforge.player.core.model.Folder>>(emptyList())
         val allSongs = MutableStateFlow<List<Song>>(emptyList())

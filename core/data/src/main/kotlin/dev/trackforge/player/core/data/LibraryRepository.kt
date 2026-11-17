@@ -10,10 +10,19 @@ import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.StemSet
 import dev.trackforge.player.core.model.Variant
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /** Read/write surface over the library database for feature modules — no DAOs cross this boundary. */
 interface LibraryRepository {
     fun observeRoots(): Flow<List<Root>>
+
+    /**
+     * §5 R5-05: enabled roots that cannot be reached right now (Access lost / Unmounted). Their
+     * songs stay listed but render greyed and are skipped at prepare with a toast.
+     */
+    fun observeUnavailableRootIds(): Flow<Set<Long>> =
+        observeRoots().map { SongAvailability.unavailableRootIds(it) }.distinctUntilChanged()
     fun observeFoldersInRoot(rootId: Long): Flow<List<Folder>>
     fun observeAllFolders(): Flow<List<Folder>>
     fun observeAllSongs(): Flow<List<Song>>

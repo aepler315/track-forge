@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.activity.compose.BackHandler
@@ -40,6 +41,9 @@ import dev.trackforge.player.core.data.browse.AlbumPage
 import dev.trackforge.player.core.data.browse.ArtistPage
 import dev.trackforge.player.core.data.browse.SongStats
 import dev.trackforge.player.core.model.Song
+
+/** Material disabled-content emphasis for greyed (unavailable) rows. */
+private const val UNAVAILABLE_ALPHA = 0.38f
 
 /** Songs tab: search, tap to play, long-press → §18.3 song menu. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -135,18 +139,24 @@ fun SongsScreen(
                         }
                     }
                     items(uiState.songs, key = { it.id }) { song ->
+                        // §5 R5-05: an unreachable root's songs stay listed but greyed.
+                        val unavailable = song.id in uiState.unavailableSongIds
                         ListItem(
                             headlineContent = { Text(song.title ?: song.fileName) },
-                            supportingContent = { Text(song.artist ?: "Unknown artist") },
+                            supportingContent = {
+                                Text(if (unavailable) "Storage not available" else song.artist ?: "Unknown artist")
+                            },
                             trailingContent = {
                                 IconButton(onClick = { menuSong = song }) {
                                     Icon(Icons.Filled.MoreVert, contentDescription = "Actions for ${song.title ?: song.fileName}")
                                 }
                             },
-                            modifier = Modifier.combinedClickable(
-                                onClick = { viewModel.play(song.id) },
-                                onLongClick = { menuSong = song },
-                            ),
+                            modifier = Modifier
+                                .alpha(if (unavailable) UNAVAILABLE_ALPHA else 1f)
+                                .combinedClickable(
+                                    onClick = { viewModel.play(song.id) },
+                                    onLongClick = { menuSong = song },
+                                ),
                         )
                     }
                 }

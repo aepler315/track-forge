@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -25,6 +26,7 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.PrivacyFilter
+import dev.trackforge.player.core.data.SongAvailability
 import dev.trackforge.player.core.data.folders.FolderTree
 import dev.trackforge.player.core.data.playback.PlaybackContext
 import dev.trackforge.player.core.data.playback.PlaybackController
@@ -37,7 +39,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 
-data class FolderBrowseState(val folders: List<Folder> = emptyList(), val songs: List<Song> = emptyList())
+data class FolderBrowseState(
+    val folders: List<Folder> = emptyList(),
+    val songs: List<Song> = emptyList(),
+    /** §5 R5-05: songs whose root is unreachable — listed, greyed, skipped at prepare. */
+    val unavailableSongIds: Set<Long> = emptySet(),
+)
 
 @HiltViewModel
 class FolderBrowseViewModel @Inject constructor(
@@ -51,7 +58,15 @@ class FolderBrowseViewModel @Inject constructor(
         val visibleSongs = PrivacyFilter.visibleSongs(songs, folders, privacyState.revealed)
         val visibleFolders = PrivacyFilter.visibleFolders(folders, privacyState.revealed).filter { it.rootId in rootIds }
         // Empty/stale folder rows (kept for rules or missing songs) are hidden from browse.
-        FolderBrowseState(FolderTree.populated(visibleFolders, visibleSongs), visibleSongs)
+        FolderBrowseState(
+            folders = FolderTree.populated(visibleFolders, visibleSongs),
+            songs = visibleSongs,
+            unavailableSongIds = SongAvailability.unavailableSongIds(
+                visibleSongs,
+                SongAvailability.unavailableRootIds(roots),
+                folders,
+            ),
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FolderBrowseState())
 
     fun play(songId: Long, ids: List<Long>) {
@@ -87,9 +102,13 @@ fun FolderBrowseScreen(onManageFolders: () -> Unit, viewModel: FolderBrowseViewM
                     modifier = Modifier.clickable { selectedId = folder.id })
             }
             items(songs, key = { "song-${it.id}" }) { song ->
+                // §5 R5-05: an unreachable root's songs stay listed but greyed.
+                val unavailable = song.id in state.unavailableSongIds
                 ListItem(headlineContent = { Text(song.title ?: song.fileName) },
-                    supportingContent = { Text(song.artist ?: "Unknown artist") },
-                    modifier = Modifier.clickable { viewModel.play(song.id, songs.map { it.id }) })
+                    supportingContent = { Text(if (unavailable) "Storage not available" else song.artist ?: "Unknown artist") },
+                    modifier = Modifier
+                        .alpha(if (unavailable) 0.38f else 1f)
+                        .clickable { viewModel.play(song.id, songs.map { it.id }) })
             }
         }
     }

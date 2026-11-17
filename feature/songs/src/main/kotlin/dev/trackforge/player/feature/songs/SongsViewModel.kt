@@ -9,6 +9,7 @@ import dev.trackforge.player.core.data.PlaylistRepository
 import dev.trackforge.player.core.data.PracticeRepository
 import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.QueueRepository
+import dev.trackforge.player.core.data.SongAvailability
 import dev.trackforge.player.core.data.browse.AlbumKey
 import dev.trackforge.player.core.data.browse.AlbumPage
 import dev.trackforge.player.core.data.browse.ArtistPage
@@ -51,6 +52,8 @@ data class SongsUiState(
     val groups: LibrarySearchGroups = LibrarySearchGroups(),
     val detailTitle: String? = null,
     val isLoading: Boolean = false,
+    /** §5 R5-05: songs whose root is unreachable — listed, greyed, skipped at prepare. */
+    val unavailableSongIds: Set<Long> = emptySet(),
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -103,23 +106,29 @@ class SongsViewModel @Inject constructor(
             isSearching = query.isNotBlank(),
             groups = LibraryGroupSearch.search(query, eligible, folders),
             isLoading = query.isNotBlank() && searchResults?.first != query,
-        ) to eligible
+        ) to (eligible to folders)
     }
 
-    val uiState: StateFlow<SongsUiState> = combine(libraryState, selection) { (state, eligible), selected ->
+    val uiState: StateFlow<SongsUiState> = combine(
+        libraryState,
+        selection,
+        libraryRepository.observeUnavailableRootIds(),
+    ) { (base, library), selected, unavailableRoots ->
+        val (eligible, folders) = library
         val (artist, folderId, albumTitle) = selected
-        when {
+        val state = when {
             folderId != null && albumTitle != null -> {
                 val songs = LibraryBrowse.orderedTracks(eligible.filter { it.folderId == folderId && LibraryBrowse.albumTitle(it) == albumTitle })
-                state.copy(detailTitle = if (songs.isEmpty()) "Unavailable music" else albumTitle, songs = songs, isLoading = false)
+                base.copy(detailTitle = if (songs.isEmpty()) "Unavailable music" else albumTitle, songs = songs, isLoading = false)
             }
             artist != null -> {
                 val ids = LibraryBrowse.artistPage(eligible, artist).allSongIds.toSet()
-                state.copy(detailTitle = if (ids.isEmpty()) "Unavailable music" else artist,
+                base.copy(detailTitle = if (ids.isEmpty()) "Unavailable music" else artist,
                     songs = LibraryBrowse.orderedTracks(eligible.filter { it.id in ids }), isLoading = false)
             }
-            else -> state
+            else -> base
         }
+        state.copy(unavailableSongIds = SongAvailability.unavailableSongIds(state.songs, unavailableRoots, folders))
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SongsUiState())
 
     val playlists: StateFlow<List<Playlist>> = playlistRepository.observePlaylists()
