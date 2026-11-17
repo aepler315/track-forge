@@ -89,6 +89,7 @@ class FolderScannerTest {
             coEvery { upsert(any()) } answers { nextFolderId++ }
         }
         val songDao = mockk<SongDao> {
+            coEvery { findByIdentity(any(), any(), any()) } returns null
             coEvery { findByDocUri(any()) } returns null
             coEvery { getByRoot(any()) } returns emptyList()
             coEvery { upsert(any()) } answers {
@@ -183,6 +184,7 @@ class FolderScannerTest {
             coEvery { findByRelPath(1, "Artist/Album (1999)") } returns maskedFolder
         }
         val songDao = mockk<SongDao> {
+            coEvery { findByIdentity(any(), any(), any()) } returns null
             coEvery { findByDocUri(any()) } returns null
             coEvery { findByNormKey(any()) } returns null
             coEvery { getByRoot(any()) } returns emptyList()
@@ -266,6 +268,7 @@ class FolderScannerTest {
             coEvery { findByRelPath(1, "Artist/Album") } returns albumFolder
         }
         val songDao = mockk<SongDao> {
+            coEvery { findByIdentity(any(), any(), any()) } returns null
             coEvery { findByDocUri(any()) } returns null
             coEvery { findByNormKey(any()) } returns null
             coEvery { getByRoot(any()) } returns emptyList()
@@ -325,6 +328,7 @@ class FolderScannerTest {
             coEvery { upsert(any()) } returns 1L
         }
         val songDao = mockk<SongDao> {
+            coEvery { findByIdentity(any(), any(), any()) } returns null
             coEvery { findByDocUri(any()) } returns null
             coEvery { findByNormKey(any()) } returns null
             coEvery { getByRoot(any()) } returns listOf(playable)

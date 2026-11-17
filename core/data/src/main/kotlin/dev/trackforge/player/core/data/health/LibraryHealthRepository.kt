@@ -9,6 +9,7 @@ import dev.trackforge.player.core.database.dao.StemSetDao
 import dev.trackforge.player.core.database.dao.VariantDao
 import dev.trackforge.player.core.data.scan.FileTreeEntry
 import dev.trackforge.player.core.data.scan.FileTreeSource
+import dev.trackforge.player.core.data.scan.portableRelPath
 import dev.trackforge.player.core.model.HealthIssueType
 import dev.trackforge.player.core.model.LibraryHealthIssue
 import dev.trackforge.player.core.model.Song
@@ -73,6 +74,8 @@ class DefaultLibraryHealthRepository @Inject constructor(
                         type = VariantType.INSTRUMENTAL,
                         docUri = issue.docUri,
                         status = VariantStatus.OK,
+                        rootId = issue.rootId,
+                        relPath = portableRelPath(issue.relPath),
                     ),
                 )
             }
@@ -90,6 +93,7 @@ class DefaultLibraryHealthRepository @Inject constructor(
                 songId = songId,
                 dirDocUri = issue.docUri,
                 dirRelPath = issue.relPath,
+                rootId = issue.rootId,
             ),
         )
         val registry = stemRegistryDao.observeAll().first()
@@ -133,6 +137,7 @@ class DefaultLibraryHealthRepository @Inject constructor(
                 canonicalName = canonical,
                 docUri = file.docUri,
                 fileOrder = index,
+                relPath = portableRelPath("${issue.relPath}/${file.name}"),
             )
         }
         stemDao.deleteByStemSet(stemSetId)

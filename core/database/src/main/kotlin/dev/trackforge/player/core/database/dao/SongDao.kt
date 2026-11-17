@@ -6,12 +6,28 @@ import androidx.room.Upsert
 import dev.trackforge.player.core.model.Song
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * §4 roots.enabled / §19.1 per-root enable as a query-time filter: a song whose root row exists
+ * and is disabled is hidden from every browse/search/playback-context read. The root is the
+ * song's identity root, or — for rows whose identity is unresolved (NULL rootId: v10 backfill
+ * collision losers, unplaceable rows) — its folder's root. A song with no resolvable root (or a
+ * root row that no longer exists) stays visible — hiding is opt-in by the root, never a side
+ * effect of incomplete identity.
+ */
+internal const val SONG_ROOT_ENABLED =
+    "NOT EXISTS (SELECT 1 FROM roots r WHERE r.enabled = 0 AND r.id = " +
+        "COALESCE(songs.rootId, (SELECT f.rootId FROM folders f WHERE f.id = songs.folderId)))"
+
 @Dao
 interface SongDao {
-    @Query("SELECT * FROM songs WHERE missing = 0 AND isCueSource = 0 ORDER BY title")
+    /** Browsable library: present, not a hidden cue source, root enabled. */
+    @Query("SELECT * FROM songs WHERE missing = 0 AND isCueSource = 0 AND $SONG_ROOT_ENABLED ORDER BY title")
     fun observeAll(): Flow<List<Song>>
 
-    @Query("SELECT * FROM songs WHERE folderId = :folderId AND missing = 0 AND isCueSource = 0")
+    @Query(
+        "SELECT * FROM songs WHERE folderId = :folderId AND missing = 0 AND isCueSource = 0 " +
+            "AND $SONG_ROOT_ENABLED",
+    )
     fun observeByFolder(folderId: Long): Flow<List<Song>>
 
     @Query("SELECT * FROM songs WHERE cueSourceSongId = :sourceSongId")
@@ -35,6 +51,12 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE docUri = :docUri LIMIT 1")
     suspend fun findByDocUri(docUri: String): Song?
 
+    /** §4 [R4-01] portable identity lookup (UNIQUE rootId, relPath, cueTrackNo). */
+    @Query(
+        "SELECT * FROM songs WHERE rootId = :rootId AND relPath = :relPath AND cueTrackNo = :cueTrackNo LIMIT 1",
+    )
+    suspend fun findByIdentity(rootId: Long, relPath: String, cueTrackNo: Int): Song?
+
     @Query("SELECT songs.* FROM songs JOIN folders ON songs.folderId = folders.id WHERE folders.rootId = :rootId")
     suspend fun getByRoot(rootId: Long): List<Song>
 
@@ -45,7 +67,11 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE missing = 0 AND isCueSource = 0 AND artSource = 'none' ORDER BY fileName")
     fun observeNoArt(): Flow<List<Song>>
 
-    @Query("SELECT * FROM songs WHERE missing = 0")
+    /**
+     * Every browsable song (same filter as [observeAll]): search's fuzzy fallback and other
+     * one-shot reads must not surface hidden cue sources or songs of disabled roots.
+     */
+    @Query("SELECT * FROM songs WHERE missing = 0 AND isCueSource = 0 AND $SONG_ROOT_ENABLED")
     suspend fun getAllActive(): List<Song>
 
     @Upsert

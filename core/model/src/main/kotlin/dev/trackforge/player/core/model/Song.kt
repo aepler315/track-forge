@@ -1,10 +1,20 @@
 package dev.trackforge.player.core.model
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /** A canonical song (§4). Variants and stems attach to this row; they are never browsed/searched directly. */
-@Entity(tableName = "songs")
+@Entity(
+    tableName = "songs",
+    indices = [
+        Index(value = ["rootId", "relPath", "cueTrackNo"], unique = true),
+        Index("docUri"),
+        Index("normKey"),
+        Index("folderId"),
+        Index("cueSourceSongId"),
+    ],
+)
 data class Song(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val folderId: Long,
@@ -57,4 +67,15 @@ data class Song(
     val fileSize: Long = 0,
     /** Set when a rescan can no longer find the backing file; row is kept for stats/history continuity. */
     val missing: Boolean = false,
+    /**
+     * §4 [R4-01] portable identity: the owning root. Together with [relPath] and [cueTrackNo]
+     * this is UNIQUE; [docUri] is only a re-derivable cache. Null = identity not resolved yet
+     * (rows the v9→v10 backfill could not place); SQLite treats NULLs as distinct, so such rows
+     * never collide.
+     */
+    val rootId: Long? = null,
+    /** Root-relative path of the backing file: original case, Unicode NFC, `/`-separated. */
+    val relPath: String? = null,
+    /** 0 = not a cue child; else the cue TRACK number within the source at [relPath]. */
+    val cueTrackNo: Int = 0,
 )

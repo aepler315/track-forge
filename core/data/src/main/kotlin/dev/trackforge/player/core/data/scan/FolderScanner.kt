@@ -34,6 +34,7 @@ import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.flow.first
 import timber.log.Timber
+import java.text.Normalizer
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -42,6 +43,9 @@ private val AUDIO_EXTENSIONS = setOf(
     "mp3", "aac", "ogg", "oga", "opus", "wv", "ape",
     "dsf", "dff",
 )
+
+/** §4 [R4-01] relPath form: original case, Unicode NFC, `/`-separated (walk paths already use `/`). */
+internal fun portableRelPath(relPath: String): String = Normalizer.normalize(relPath, Normalizer.Form.NFC)
 
 private fun isAudioFile(path: String): Boolean =
     path.substringAfterLast('.', missingDelimiterValue = "").lowercase() in AUDIO_EXTENSIONS
@@ -239,7 +243,9 @@ class FolderScanner @Inject constructor(
             }
 
             val fileName = node.relPath.substringAfterLast('/')
-            val existing = songDao.findByDocUri(node.docUri)
+            val relPath = portableRelPath(node.relPath)
+            // §4 identity first (survives a changed SAF docUri cache), then the legacy docUri.
+            val existing = songDao.findByIdentity(root.id, relPath, 0) ?: songDao.findByDocUri(node.docUri)
             val normKey = VariantMatching.normalizeRelPath(
                 node.relPath,
                 suffixes = settings.instrumentalSuffixes + settings.stemsSuffixes,
@@ -264,6 +270,8 @@ class FolderScanner @Inject constructor(
                             sampleRate = tags?.sampleRate,
                             durationMs = tags?.durationMs,
                             status = VariantStatus.OK,
+                            rootId = root.id,
+                            relPath = relPath,
                         )
                     )
                     // Clear any stale duplicate flag since we handled it as a variant.
@@ -336,6 +344,9 @@ class FolderScanner @Inject constructor(
                 fileMtime = node.mtime,
                 fileSize = node.size,
                 missing = false,
+                rootId = root.id,
+                relPath = relPath,
+                cueTrackNo = 0,
             )
             val songId = songDao.upsert(song)
             persistedDocUris += node.docUri
@@ -443,7 +454,8 @@ class FolderScanner @Inject constructor(
                 continue
             }
 
-            val sourceSong = songDao.findByDocUri(sourceNode.docUri)
+            val sourceSong = songDao.findByIdentity(root.id, portableRelPath(sourceNode.relPath), 0)
+                ?: songDao.findByDocUri(sourceNode.docUri)
             if (sourceSong == null) {
                 libraryHealthDao.insertIfAbsent(
                     LibraryHealthIssue(
@@ -465,7 +477,9 @@ class FolderScanner @Inject constructor(
 
             for (track in tracksWithEnds) {
                 val childDocUri = "${sourceSong.docUri}#cue=${track.number}"
-                val existing = songDao.findByDocUri(childDocUri)
+                val sourceRelPath = portableRelPath(sourceNode.relPath)
+                val existing = songDao.findByIdentity(root.id, sourceRelPath, track.number)
+                    ?: songDao.findByDocUri(childDocUri)
                 val endMs = track.endMs
                 val durationMs = if (endMs != null && endMs > track.startMs) endMs - track.startMs else 0L
                 val child = Song(
@@ -503,6 +517,9 @@ class FolderScanner @Inject constructor(
                     fileMtime = sourceNode.mtime,
                     fileSize = sourceNode.size,
                     missing = false,
+                    rootId = root.id,
+                    relPath = sourceRelPath,
+                    cueTrackNo = track.number,
                 )
                 songDao.upsert(child)
                 persistedDocUris += childDocUri
@@ -576,6 +593,8 @@ class FolderScanner @Inject constructor(
                     sampleRate = tags?.sampleRate,
                     durationMs = tags?.durationMs,
                     status = VariantStatus.OK,
+                    rootId = root.id,
+                    relPath = portableRelPath(node.relPath),
                 ),
             )
         }
@@ -632,6 +651,7 @@ class FolderScanner @Inject constructor(
                     songId = mainSong.id,
                     dirDocUri = dirNode.docUri,
                     dirRelPath = dirNode.relPath,
+                    rootId = root.id,
                 ),
             )
 
@@ -677,6 +697,7 @@ class FolderScanner @Inject constructor(
                     docUri = file.docUri,
                     durationMs = tags?.durationMs,
                     fileOrder = index,
+                    relPath = portableRelPath(file.relPath),
                 )
             }
             stemDao.deleteByStemSet(stemSetId)
