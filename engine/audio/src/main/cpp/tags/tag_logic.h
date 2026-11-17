@@ -14,7 +14,7 @@ namespace trackforge::tags {
 // §15 R15-25 POPM rating selection and mapping.
 // ---------------------------------------------------------------------------------------------
 
-/** POPM email TrackForge writes and reads first (BN: §15 leaves the mailbox unspecified). */
+/** POPM email TrackForge writes and reads first (BN-088: §15 leaves the mailbox unspecified). */
 inline constexpr const char* kTrackForgePopmEmail = "TrackForge";
 /** Windows Media Player's POPM email — the second-preference frame. */
 inline constexpr const char* kWmpPopmEmail = "Windows Media Player 9 Series";

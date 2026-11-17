@@ -927,7 +927,7 @@ class FolderScanner @Inject constructor(
                     bitDepth = sourceSong.bitDepth,
                     bitrate = sourceSong.bitrate,
                     channels = sourceSong.channels,
-                    // The image's gains describe the whole album image (BN: cue children).
+                    // The image's gains describe the whole album image (BN-087).
                     rgTrackGain = sourceSong.rgTrackGain,
                     rgTrackPeak = sourceSong.rgTrackPeak,
                     rgAlbumGain = sourceSong.rgAlbumGain ?: sourceSong.rgTrackGain,
