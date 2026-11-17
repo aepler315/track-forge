@@ -8,8 +8,8 @@ import dev.trackforge.player.core.model.RatingSource
 import dev.trackforge.player.core.model.TagMaskField
 import dev.trackforge.player.core.model.TagMaskJson
 import dev.trackforge.player.core.model.TagValueField
-import java.util.TimeZone
-import java.util.UUID
+import java.time.Instant
+import java.time.ZoneId
 
 /**
  * Schema 10 → 11 (plan v1.1 §4 / §4.1 [R4.1-08]; BN-045, BN-066, BN-067, BN-069). Together with
@@ -67,23 +67,66 @@ internal object Migration10To11 : Migration(10, 11) {
         addColumnIfMissing(db, "play_events", "practiceTempoAvg", "REAL")
     }
 
-    /** Stable eventUuids before the UNIQUE index is built (Decision #4 restore key). */
+    /**
+     * Stable eventUuids before the UNIQUE index is built (Decision #4 restore key), batched so a
+     * large history migrates in a handful of statements instead of one UPDATE per row:
+     *  - `tzOffsetMin` gets one ranged UPDATE per constant-offset span of the device zone between
+     *    the oldest and newest legacy `startedAt` (one span per DST transition, [offsetSpans]);
+     *  - `eventUuid` is generated SQL-side in a single UPDATE ([SQL_UUID_V4]).
+     * Room runs the whole migration in one transaction.
+     */
     private fun backfillPlayEvents(db: SupportSQLiteDatabase) {
-        val zone = TimeZone.getDefault()
-        val rows = mutableListOf<Pair<Long, Long>>()
-        db.query("SELECT id, startedAt FROM play_events WHERE eventUuid = '' OR eventUuid IS NULL").use { c ->
-            while (c.moveToNext()) rows += c.getLong(0) to c.getLong(1)
+        val legacy = "(eventUuid = '' OR eventUuid IS NULL)"
+        val bounds = db.query("SELECT MIN(startedAt), MAX(startedAt) FROM play_events WHERE $legacy").use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) to c.getLong(1) else null
         }
-        for ((id, startedAt) in rows) {
-            db.execSQL(
-                "UPDATE play_events SET eventUuid = ?, tzOffsetMin = ? WHERE id = ?",
-                arrayOf<Any>(UUID.randomUUID().toString(), zone.getOffset(startedAt) / 60_000, id),
-            )
+        if (bounds != null) {
+            for (span in offsetSpans(ZoneId.systemDefault(), bounds.first, bounds.second)) {
+                db.execSQL(
+                    "UPDATE play_events SET tzOffsetMin = ? WHERE $legacy AND startedAt >= ? AND startedAt <= ?",
+                    arrayOf<Any>(span.offsetMin, span.fromMs, span.toMs),
+                )
+            }
+            db.execSQL("UPDATE play_events SET eventUuid = $SQL_UUID_V4 WHERE $legacy")
         }
         db.execSQL(
             "CREATE UNIQUE INDEX IF NOT EXISTS `index_play_events_eventUuid` ON `play_events` (`eventUuid`)",
         )
     }
+
+    /** A closed `[fromMs, toMs]` range of epoch millis over which [zone] keeps one UTC offset. */
+    internal data class OffsetSpan(val fromMs: Long, val toMs: Long, val offsetMin: Int)
+
+    /**
+     * Splits `[fromMs, toMs]` at every offset transition of [zone] (DST, rule changes). The spans
+     * are contiguous and cover the range exactly; a fixed zone yields one span.
+     */
+    internal fun offsetSpans(zone: ZoneId, fromMs: Long, toMs: Long): List<OffsetSpan> {
+        val rules = zone.rules
+        val spans = mutableListOf<OffsetSpan>()
+        var start = fromMs
+        while (true) {
+            val offsetMin = rules.getOffset(Instant.ofEpochMilli(start)).totalSeconds / 60
+            val next = rules.nextTransition(Instant.ofEpochMilli(start))?.instant?.toEpochMilli()
+            if (next == null || next > toMs) {
+                spans += OffsetSpan(start, toMs, offsetMin)
+                return spans
+            }
+            spans += OffsetSpan(start, next - 1, offsetMin)
+            start = next
+        }
+    }
+
+    /**
+     * RFC 4122 version-4 UUID text built from SQLite's CSPRNG (`randomblob`): 122 random bits,
+     * the `4` version nibble and an `8`/`9`/`a`/`b` variant nibble, lower-case like
+     * [java.util.UUID.toString]. Evaluated per row.
+     */
+    internal const val SQL_UUID_V4 =
+        "(lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || " +
+            "substr(lower(hex(randomblob(2))), 2) || '-' || " +
+            "substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || " +
+            "lower(hex(randomblob(6))))"
 
     private fun createTables(db: SupportSQLiteDatabase) {
         // Exact DDL from schemas/.../11.json.
