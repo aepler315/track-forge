@@ -41,10 +41,165 @@ struct BiquadCoeffs {
     bool operator!=(const BiquadCoeffs& o) const { return !(*this == o); }
 
     /**
-     * RBJ cookbook design (§12). Returns true when the band is an identity/bypass
-     * (disabled, Bypass type, or a 0 dB peak), in which case [out] is identity.
+     * §12 [R12-03]/[R12-06] matched design (BN-230). Returns true when the band is an
+     * identity/bypass (disabled, Bypass type, or a 0 dB peak), in which case [out] is identity.
+     *
+     * The analog prototypes are the RBJ cookbook ones (`AnalogMagSq`). Instead of the
+     * bilinear transform, which squeezes the whole analog axis into 0..fs/2 and so bends
+     * every band near Nyquist, the digital section is matched to the prototype:
+     *  - poles: impulse-invariant (exact s-plane to z-plane pole mapping, Vicanek 2016);
+     *  - numerator: matched in magnitude at DC, at the band's own frequency and at
+     *    0.45 x fs, the top of the R12-06 range ("Nyquist-matched": the high-frequency gain
+     *    is prescribed instead of being forced to the bilinear's value);
+     *  - sharp zeros (zero Q >= 1, zero frequency below 0.40 x fs) blend smoothly into
+     *    impulse-invariant zeros, which a 3-point magnitude match cannot place;
+     *  - a cut peak, a cut low shelf and a boosting high shelf are designed as the inverse
+     *    of their mirror image, so the impulse-invariant pair is always the lower or
+     *    sharper one; LP has the 3-point numerator, HP a double zero at DC matched at f0,
+     *    notch zeros on the unit circle at f0.
+     * Every switch is continuous (smoothstep blends), so dragging a band never jumps. All
+     * closed form, float64, no allocation: it runs at the callback's buffer boundary.
+     * A design that is not strictly stable falls back to the bilinear RBJ section
+     * (`DesignRbj`); the host sweep (dsp_correctness) checks that this never happens.
+     * Mirrored line for line by `EqResponse.design` (Kotlin), pinned by shared vectors.
      */
     static bool Design(const EqBandParams& p, double sampleRate, BiquadCoeffs* out) {
+        *out = BiquadCoeffs{};
+        if (!p.enabled || p.type == EqBandType::Bypass || sampleRate <= 0.0) return true;
+        if (p.type == EqBandType::Peak && std::fabs(p.gainDb) <= 1e-6f) return true;
+        if (p.type < EqBandType::Peak || p.type > EqBandType::Notch) return true;
+        const double fs = sampleRate;
+        double f0 = static_cast<double>(p.freqHz);
+        if (f0 < 10.0) f0 = 10.0;
+        if (f0 > fs * kEqCentreClampRatio) f0 = fs * kEqCentreClampRatio;
+        double q = static_cast<double>(p.q);
+        if (q < 0.1) q = 0.1;
+        if (q > 10.0) q = 10.0;
+        const EqBandType t = p.type;
+        const bool gained = t == EqBandType::Peak || t == EqBandType::LowShelf || t == EqBandType::HighShelf;
+        double A = gained ? std::pow(10.0, static_cast<double>(p.gainDb) / 40.0) : 1.0;
+        const bool inv = (t == EqBandType::Peak && A < 1.0) || (t == EqBandType::LowShelf && A < 1.0) ||
+                         (t == EqBandType::HighShelf && A > 1.0);
+        if (inv) A = 1.0 / A;
+        const double sA = std::sqrt(A);
+        double fp = f0, qp = q, fz = f0, qz = q;
+        if (t == EqBandType::Peak) {
+            qp = q * A;
+            qz = q / A;
+        } else if (t == EqBandType::LowShelf) {
+            fp = f0 / sA;
+            fz = f0 * sA;
+        } else if (t == EqBandType::HighShelf) {
+            fp = f0 * sA;
+            fz = f0 / sA;
+        }
+        double a1 = 0.0, a2 = 0.0;
+        ImpulseInvariant(fp, qp, fs, &a1, &a2);
+        const double up = kEqCentreClampRatio * fs;
+        // |H_analog|^2 x |A(e^jw)|^2: the squared magnitude the numerator must have.
+        auto target = [&](double f) { return AnalogMagSq(t, f0, A, q, f) * PolyMagSq(a1, a2, kTwoPi * f / fs); };
+        double b0 = 1.0, b1 = 0.0, b2 = 0.0;
+        if (t == EqBandType::HighPass) {
+            const double s = std::sin(0.5 * kTwoPi * f0 / fs);
+            const double g = std::sqrt(target(f0)) / (4.0 * s * s);
+            b0 = g;
+            b1 = -2.0 * g;
+            b2 = g;
+        } else if (t == EqBandType::Notch) {
+            const double c = std::cos(kTwoPi * f0 / fs);
+            const double gd = (1.0 + a1 + a2) / (2.0 - 2.0 * c);
+            const double gn = std::sqrt(AnalogMagSq(t, f0, A, q, 0.5 * fs)) * (1.0 - a1 + a2) / (2.0 + 2.0 * c);
+            const double mu = 0.5 * Smoothstep(0.125 * fs, kEqCentreClampRatio * fs, f0);
+            const double g = std::pow(gd, 1.0 - mu) * std::pow(gn, mu);
+            b0 = g;
+            b1 = -2.0 * g * c;
+            b2 = g;
+        } else {
+            const double h0 = t == EqBandType::LowShelf ? A * A : 1.0;
+            const double dc = 1.0 + a1 + a2;
+            const double B0 = h0 * h0 * dc * dc;
+            const double ft = (t == EqBandType::Peak || t == EqBandType::LowPass) ? f0 : fz;
+            const double half = 0.5 * up;
+            const double fm = ft <= half ? ft : half + 0.3 * up * std::tanh((ft - half) / (0.3 * up));
+            double P0, P1, P2, U0, U1, U2;
+            Phis(kTwoPi * fm / fs, &P0, &P1, &P2);
+            Phis(kTwoPi * up / fs, &U0, &U1, &U2);
+            const double r1 = target(fm) - B0 * P0;
+            const double r2 = target(up) - B0 * U0;
+            const double det = P1 * U2 - P2 * U1;
+            double B1 = (r1 * U2 - P2 * r2) / det;
+            double B2 = (P1 * r2 - r1 * U1) / det;
+            if (t != EqBandType::LowPass) {
+                const double lam = Smoothstep(1.0, 3.0, qz) * (1.0 - Smoothstep(0.30 * fs, 0.40 * fs, fz));
+                if (lam > 0.0) {
+                    double c1 = 0.0, c2 = 0.0;
+                    ImpulseInvariant(fz, qz, fs, &c1, &c2);
+                    const double zdc = 1.0 + c1 + c2;
+                    const double g2 = B0 / (zdc * zdc);
+                    const double zny = 1.0 - c1 + c2;
+                    B1 = (1.0 - lam) * B1 + lam * g2 * zny * zny;
+                    B2 = (1.0 - lam) * B2 + lam * (-4.0 * g2 * c2);
+                }
+            }
+            const double floorNy = 0.25 * target(0.5 * fs);
+            if (B1 < floorNy) B1 = floorNy;
+            if (!Factor(B0, B1, B2, &b0, &b1, &b2)) return DesignRbj(p, sampleRate, out);
+        }
+        BiquadCoeffs c;
+        if (inv) {
+            c.b0 = 1.0 / b0;
+            c.b1 = a1 / b0;
+            c.b2 = a2 / b0;
+            c.a1 = b1 / b0;
+            c.a2 = b2 / b0;
+        } else {
+            c.b0 = b0;
+            c.b1 = b1;
+            c.b2 = b2;
+            c.a1 = a1;
+            c.a2 = a2;
+        }
+        if (!IsStable(c)) return DesignRbj(p, sampleRate, out);
+        *out = c;
+        return false;
+    }
+
+    /** Strictly inside the (a1, a2) stability triangle, all coefficients finite. */
+    static bool IsStable(const BiquadCoeffs& c) {
+        if (!std::isfinite(c.b0) || !std::isfinite(c.b1) || !std::isfinite(c.b2) || !std::isfinite(c.a1) ||
+            !std::isfinite(c.a2)) {
+            return false;
+        }
+        return std::fabs(c.a2) < 1.0 && std::fabs(c.a1) < 1.0 + c.a2;
+    }
+
+    /**
+     * |H(jW)|^2 of the §12 RBJ analog prototypes at [hz] (centre [f0], amplitude [A] =
+     * 10^(dB/40), [q]). A low shelf's DC gain and a high shelf's top gain are A^2.
+     */
+    static double AnalogMagSq(EqBandType t, double f0, double A, double q, double hz) {
+        const double x = hz / f0, x2 = x * x;
+        const double sA = std::sqrt(A);
+        auto m = [&](double c2, double c1, double c0) {  // |c2 s^2 + c1 s + c0|^2 at s = jx
+            const double re = c0 - c2 * x2, im = c1 * x;
+            return re * re + im * im;
+        };
+        switch (t) {
+            case EqBandType::Peak: return m(1.0, A / q, 1.0) / m(1.0, 1.0 / (A * q), 1.0);
+            case EqBandType::LowShelf: return A * A * m(1.0, sA / q, A) / m(A, sA / q, 1.0);
+            case EqBandType::HighShelf: return A * A * m(A, sA / q, 1.0) / m(1.0, sA / q, A);
+            case EqBandType::LowPass: return 1.0 / m(1.0, 1.0 / q, 1.0);
+            case EqBandType::HighPass: return x2 * x2 / m(1.0, 1.0 / q, 1.0);
+            case EqBandType::Notch: return m(1.0, 0.0, 1.0) / m(1.0, 1.0 / q, 1.0);
+            default: return 1.0;
+        }
+    }
+
+    /**
+     * Plain prewarped-bilinear RBJ cookbook section: the pre-BN-230 design, kept as the
+     * never-expected fallback of `Design` and as the "independent RBJ evaluation" of R21.3-13.
+     */
+    static bool DesignRbj(const EqBandParams& p, double sampleRate, BiquadCoeffs* out) {
         *out = BiquadCoeffs{};
         if (!p.enabled || p.type == EqBandType::Bypass || sampleRate <= 0.0) return true;
         if (p.type == EqBandType::Peak && std::fabs(p.gainDb) <= 1e-6f) return true;
@@ -56,7 +211,7 @@ struct BiquadCoeffs {
         if (Q < 0.1) Q = 0.1;
         if (Q > 10.0) Q = 10.0;
         const double A = std::pow(10.0, static_cast<double>(p.gainDb) / 40.0);
-        const double w0 = 2.0 * 3.14159265358979323846 * f / fs;
+        const double w0 = kTwoPi * f / fs;
         const double cosw = std::cos(w0);
         const double sinw = std::sin(w0);
         const double alpha = sinw / (2.0 * Q);
@@ -125,6 +280,64 @@ struct BiquadCoeffs {
         out->a1 = a1 / a0;
         out->a2 = a2 / a0;
         return false;
+    }
+
+private:
+    static constexpr double kTwoPi = 2.0 * 3.14159265358979323846;
+
+    /** Impulse-invariant map of s^2 + s*Wn/Q + Wn^2 (Wn = 2*pi*[fn]) to 1 + c1 z^-1 + c2 z^-2. */
+    static void ImpulseInvariant(double fn, double Q, double fs, double* c1, double* c2) {
+        const double w = kTwoPi * fn / fs;
+        const double z = 1.0 / (2.0 * Q);
+        const double e = std::exp(-z * w);
+        if (z < 1.0) *c1 = -2.0 * e * std::cos(std::sqrt(1.0 - z * z) * w);
+        else *c1 = -2.0 * e * std::cosh(std::sqrt(z * z - 1.0) * w);
+        *c2 = e * e;
+    }
+
+    /** phi0 = cos^2(w/2), phi1 = sin^2(w/2), phi2 = 4*phi0*phi1 (Vicanek's basis for |.|^2 on the unit circle). */
+    static void Phis(double w, double* p0, double* p1, double* p2) {
+        const double s = std::sin(0.5 * w);
+        *p1 = s * s;
+        *p0 = 1.0 - *p1;
+        *p2 = 4.0 * *p0 * *p1;
+    }
+
+    /** |1 + c1 e^-jw + c2 e^-2jw|^2 in the phi basis. */
+    static double PolyMagSq(double c1, double c2, double w) {
+        double p0, p1, p2;
+        Phis(w, &p0, &p1, &p2);
+        const double d = 1.0 + c1 + c2, n = 1.0 - c1 + c2;
+        return d * d * p0 + n * n * p1 - 4.0 * c2 * p2;
+    }
+
+    static double Smoothstep(double e0, double e1, double x) {
+        double t = (x - e0) / (e1 - e0);
+        if (t < 0.0) t = 0.0;
+        if (t > 1.0) t = 1.0;
+        return t * t * (3.0 - 2.0 * t);
+    }
+
+    /**
+     * Minimum-phase b0 + b1 z^-1 + b2 z^-2 whose squared magnitude is
+     * P0*phi0 + P1*phi1 + P2*phi2 (Vicanek). When the three values admit no real factor the
+     * zeros go onto the unit circle (b0 = b2), keeping the DC and Nyquist magnitudes.
+     */
+    static bool Factor(double P0, double P1, double P2, double* b0, double* b1, double* b2) {
+        const double s0 = std::sqrt(P0 > 0.0 ? P0 : 0.0);
+        const double s1 = std::sqrt(P1 > 0.0 ? P1 : 0.0);
+        const double W = 0.5 * (s0 + s1);
+        if (!(W > 0.0)) return false;
+        const double d = W * W + P2;
+        *b1 = 0.5 * (s0 - s1);
+        if (d < 0.0) {
+            *b0 = 0.5 * W;
+            *b2 = 0.5 * W;
+            return true;
+        }
+        *b0 = 0.5 * (W + std::sqrt(d));
+        *b2 = -P2 / (4.0 * *b0);
+        return true;
     }
 };
 

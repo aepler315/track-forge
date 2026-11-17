@@ -33,6 +33,12 @@ target_compile_definitions(dsp_correctness_tests PRIVATE TF_HAVE_STRETCH=1)
 target_include_directories(dsp_correctness_tests PRIVATE ../../main/cpp/third_party/signalsmith-stretch ../../main/cpp/third_party/signalsmith-stretch/include)
 add_test(NAME dsp_correctness COMMAND dsp_correctness_tests)
 
+# BN-230: shared EQ design vectors — the checked-in table the Kotlin EqResponse port is
+# tested against must equal what the C++ matched design computes.
+add_executable(eq_vectors eq_vectors.cpp)
+target_include_directories(eq_vectors PRIVATE ${ENGINE})
+add_test(NAME eq_shared_vectors COMMAND eq_vectors check ${CMAKE_CURRENT_SOURCE_DIR}/eq_vectors.tsv)
+
 # DecodeLane buffering (§8.3 rate-scaled rings) on WAV fixtures.
 add_executable(lane_tests lane_tests.cpp ${ENGINE}/decode_lane.cpp ${ENGINE}/lane_resampler.cpp)
 target_include_directories(lane_tests PRIVATE stubs ${ENGINE})
@@ -103,6 +109,10 @@ if(UNIX)
   target_link_libraries(spectrum_tests PRIVATE pthread)
 endif()
 add_test(NAME spectrum_tap COMMAND spectrum_tests)
+
+# §8.3b transport event ring (BN-232) and mid-track decode errors (BN-231), offline harness.
+tf_engine_test(transport_event_tests transport_event_tests.cpp)
+add_test(NAME transport_events COMMAND transport_event_tests)
 
 # BN-216: Play on an already-running stream (after the last natural end) is not an output failure.
 tf_engine_test(start_state_tests start_state_tests.cpp)

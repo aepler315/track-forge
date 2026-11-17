@@ -17,6 +17,7 @@ import dev.trackforge.player.core.data.QueueRepository
 import dev.trackforge.player.core.data.BlockedRoots
 import dev.trackforge.player.core.data.SongAvailability
 import dev.trackforge.player.core.data.scan.RootRecovery
+import dev.trackforge.player.core.data.health.PlaybackHealthReporter
 import dev.trackforge.player.core.data.output.AudioRouteMonitor
 import dev.trackforge.player.core.data.stats.ListenEndReason
 import dev.trackforge.player.core.data.stats.ListenRecorder
@@ -87,6 +88,8 @@ class PlaybackController @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
     /** §5 R5-04 recovery probe before a ROOT_UNAVAILABLE skip (BN-120). */
     private val rootRecovery: RootRecovery,
+    /** §8.3b R8.3b-05: Library Health "decode failures" record (BN-233). */
+    private val healthReporter: PlaybackHealthReporter = PlaybackHealthReporter.None,
 ) {
     private val playWhenReady = MutableStateFlow(false)
     /** §9: skip the first persisted-queue prepare when resume-on-launch is off. */
@@ -118,6 +121,10 @@ class PlaybackController @Inject constructor(
 
     /** §8.3b [R8.3b-05] consecutive items whose audio could not be opened or decoded. */
     private var consecutiveDecodeFailures = 0
+    /** The next TrackBoundary is the engine's own cut past a decode error (not a good item). */
+    private var boundaryAfterDecodeError = false
+    /** The last failure was mid-track: the next successful prepare does not reset the streak. */
+    private var afterMidTrackFailure = false
 
     /**
      * §5 R5-05 / R5-21: unreachable and removed roots, held hot (no per-tick root reads). Songs of
@@ -410,20 +417,11 @@ class PlaybackController @Inject constructor(
             }
         }
 
-        // Natural end → advance (or engine already transitioned).
+        // §8.3b [R8.3b-01]: natural end, engine transitions and decode errors arrive as typed
+        // transport events, one at a time in engine order (BN-232). They replace the polled
+        // ended / transitionComplete latches, which a conflated state could merge.
         scope.launch {
-            audioEngine.state
-                .map { it.ended to it.transitionComplete }
-                .distinctUntilChanged()
-                .collect { (ended, transitionComplete) ->
-                    if (transitionComplete) {
-                        adoptTransitionedTrack(
-                            TransitionRules.automaticKind(session.value.playbackState.shuffleMode),
-                        )
-                    } else if (ended) {
-                        onTrackEnded()
-                    }
-                }
+            audioEngine.transportEvents.collect { event -> onTransportEvent(event) }
         }
 
         // §9.3 R9.3-02: any change to next() replaces or cancels the pending lane.
@@ -1509,6 +1507,81 @@ class PlaybackController @Inject constructor(
         }
     }
 
+    private suspend fun onTransportEvent(event: TransportEvent) {
+        when (event.type) {
+            TransportEvent.Type.TrackBoundary -> {
+                // R8.3b-03: metadata and the item transition switch when the boundary is audible.
+                awaitPresentation(event)
+                if (boundaryAfterDecodeError) {
+                    boundaryAfterDecodeError = false
+                } else {
+                    consecutiveDecodeFailures = 0
+                }
+                if (audioEngine.state.value.transitionComplete) {
+                    adoptTransitionedTrack(TransitionRules.automaticKind(session.value.playbackState.shuffleMode))
+                }
+            }
+            TransportEvent.Type.EndOfStream -> {
+                // R8.3b-03: the item's listen ends when its last sample is audible, on the same
+                // timeline its TrackBoundary was adopted on (else a short item adopted late would
+                // be ended at once and lose its listen).
+                awaitPresentation(event)
+                // Stale ends (an item already replaced by a prepare) carry an old token. The
+                // engine posts the event just before it raises its ended flag, so a drain can
+                // deliver it while [state] still shows ended = false; playing is already false
+                // then. A seek back after the end (playing again) still drops it.
+                val eng = audioEngine.state.value
+                if (event.itemToken == audioEngine.currentItemToken() && (eng.ended || !eng.isPlaying)) {
+                    consecutiveDecodeFailures = 0
+                    onTrackEnded()
+                }
+            }
+            TransportEvent.Type.DecodeError -> onPlaybackDecodeError(event)
+            else -> Unit
+        }
+    }
+
+    /** Waits until [event]'s presentation time (§8.3a), bounded so a bad timestamp never stalls. */
+    private suspend fun awaitPresentation(event: TransportEvent) {
+        val waitMs = (event.presentationNanos - audioEngine.monotonicNanos()) / 1_000_000L
+        if (waitMs in 1..MAX_PRESENTATION_WAIT_MS) delay(waitMs)
+    }
+
+    /**
+     * §8.3b [R8.3b-05] (BN-231/BN-233): the current item failed to decode mid-track. It is
+     * recorded in Library Health. When the engine already cut to the pre-opened next item, the
+     * TrackBoundary that follows adopts it; otherwise this hard-cuts to the next item like a
+     * prepare-time failure. Three failures in a row stop playback.
+     */
+    private suspend fun onPlaybackDecodeError(event: TransportEvent) {
+        if (!event.decodeErrorAdvanced && event.itemToken != audioEngine.currentItemToken()) return
+        val state = queueRepository.observePlaybackState().first()
+        val entry = queueRepository.observeQueueWithSongs().first()
+            .firstOrNull { it.queueItem.id == state.currentQueueItemId } ?: return
+        val uri = resolveVariantUri(entry.song, state.variantMode)
+        runCatching { healthReporter.recordDecodeFailure(entry.song, uri) }
+            .onFailure { Timber.w(it, "Library Health decode-failure record failed") }
+        if (!event.decodeErrorAdvanced) {
+            afterMidTrackFailure = true
+            onDecodeFailure(entry, recorded = true)
+            return
+        }
+        boundaryAfterDecodeError = true
+        consecutiveDecodeFailures += 1
+        val label = entry.song.title ?: entry.song.fileName
+        if (consecutiveDecodeFailures >= MAX_CONSECUTIVE_DECODE_FAILURES) {
+            Timber.w("Stopping: %d items in a row could not be decoded", consecutiveDecodeFailures)
+            consecutiveDecodeFailures = 0
+            playWhenReady.value = false
+            // R8.3b-05 "stop with a PlaybackException": the engine cut to the next item itself,
+            // so nothing is latched yet. Stop it with the failure latched, like the prepare path.
+            audioEngine.rejectPreparation(uri, "Audio decoding failed")
+            _notices.tryEmit("Playback stopped: $MAX_CONSECUTIVE_DECODE_FAILURES songs in a row could not be played.")
+            return
+        }
+        _notices.tryEmit("Skipped the rest of \"$label\": it could not be decoded.")
+    }
+
     private suspend fun onTrackEnded() {
         if (handlePracticeEnd()) return
         finishListen(ListenEndReason.NATURAL)
@@ -1583,7 +1656,9 @@ class PlaybackController @Inject constructor(
         if (transitionInFlight) return
 
         val snap = session.value
-        val state = snap.playbackState
+        // Fresh read: the session snapshot can lag a skip, and next() of the previous row would
+        // be pre-opened onto the new one (BN-232: seen once transitions became events).
+        val state = queueRepository.observePlaybackState().first()
         // R9.3-03: repeat-one loops by seek; stems lanes are not dual-lane prefetched (§8.3c).
         if (state.repeatMode == RepeatMode.ONE || state.variantMode == VariantMode.STEMS) return
         val entries = snap.queue
@@ -2300,7 +2375,10 @@ class PlaybackController @Inject constructor(
             onDecodeFailure(entry)
             return
         }
-        consecutiveDecodeFailures = 0
+        // An item that opens fine is not yet a success when the previous one failed mid-track:
+        // it must play (end of stream) before the R8.3b-05 streak resets (BN-233).
+        if (!afterMidTrackFailure) consecutiveDecodeFailures = 0
+        afterMidTrackFailure = false
         audioEngine.setWindowEnd(engineWindowEndMs(song, resolved.window))
         beginListen(song)
         Timber.d(
@@ -2401,10 +2479,15 @@ class PlaybackController @Inject constructor(
      * §8.3b [R8.3b-05], §21.3 [R21.3-15]: the current item could not be opened or decoded. Hard-cut
      * to the next playable item (no listen is recorded for the failed one); after
      * [MAX_CONSECUTIVE_DECODE_FAILURES] in a row, stop with the engine error latched so the
-     * session reports a PlaybackException. The Library Health "decode failures" record is not
-     * written yet (BN-203).
+     * session reports a PlaybackException. The song is recorded in Library Health "decode
+     * failures" (BN-233) unless the caller already did.
      */
-    private suspend fun onDecodeFailure(entry: QueueEntry) {
+    private suspend fun onDecodeFailure(entry: QueueEntry, recorded: Boolean = false) {
+        if (!recorded) {
+            val uri = resolveVariantUri(entry.song, queueRepository.observePlaybackState().first().variantMode)
+            runCatching { healthReporter.recordDecodeFailure(entry.song, uri) }
+                .onFailure { Timber.w(it, "Library Health decode-failure record failed") }
+        }
         consecutiveDecodeFailures += 1
         val label = entry.song.title ?: entry.song.fileName
         if (consecutiveDecodeFailures >= MAX_CONSECUTIVE_DECODE_FAILURES) {
@@ -2637,6 +2720,9 @@ class PlaybackController @Inject constructor(
     private companion object {
         const val RESTART_THRESHOLD_MS = 3_000L
         const val MAX_CONSECUTIVE_DECODE_FAILURES = 3
+
+        /** Longest wait for a TrackBoundary's presentation time (§8.3a: A2DP is ~200 ms). */
+        const val MAX_PRESENTATION_WAIT_MS = 1_000L
         const val POSITION_PERSIST_QUANTUM_MS = 2_000L
         const val LONG_TRACK_PERSIST_MS = 10_000L
         const val PREFETCH_MARGIN_MS = 1_000L

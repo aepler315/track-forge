@@ -537,6 +537,45 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeLoopWrapCount(JNIEnv*
     return static_cast<jlong>(trackforge::Engine::Instance().LoopWrapCount());
 }
 
+// --- §8.3b transport events (BN-232) -------------------------------------------
+
+/** Drains up to out.size / 8 events, 8 longs each: seq, type, frame, presentationNs, token, arg0..arg2. */
+JNIEXPORT jint JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeDrainEvents(JNIEnv* env, jobject, jlongArray out) {
+    constexpr int kFields = 8;
+    constexpr int kBatch = 64;
+    if (out == nullptr) return 0;
+    int max = static_cast<int>(env->GetArrayLength(out)) / kFields;
+    if (max <= 0) return 0;
+    if (max > kBatch) max = kBatch;
+    trackforge::TransportEvent events[kBatch];
+    const int n = trackforge::Engine::Instance().DrainTransportEvents(events, max);
+    jlong flat[kBatch * kFields];
+    for (int i = 0; i < n; ++i) {
+        jlong* f = flat + i * kFields;
+        f[0] = static_cast<jlong>(events[i].seq);
+        f[1] = static_cast<jlong>(events[i].type);
+        f[2] = static_cast<jlong>(events[i].frame);
+        f[3] = static_cast<jlong>(events[i].presentationNs);
+        f[4] = static_cast<jlong>(events[i].token);
+        f[5] = static_cast<jlong>(events[i].arg0);
+        f[6] = static_cast<jlong>(events[i].arg1);
+        f[7] = static_cast<jlong>(events[i].arg2);
+    }
+    if (n > 0) env->SetLongArrayRegion(out, 0, n * kFields, flat);
+    return static_cast<jint>(n);
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeCurrentItemToken(JNIEnv*, jobject) {
+    return static_cast<jlong>(trackforge::Engine::Instance().CurrentItemToken());
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeNextItemToken(JNIEnv*, jobject) {
+    return static_cast<jlong>(trackforge::Engine::Instance().NextItemToken());
+}
+
 // --- §8.6 output configuration / stream info -----------------------------------
 
 JNIEXPORT void JNICALL

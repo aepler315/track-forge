@@ -5,8 +5,11 @@ import dev.trackforge.player.engine.audio.DspConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -29,6 +32,50 @@ class SimulatedAudioEngine @Inject constructor(
     private val _state = MutableStateFlow(EnginePlaybackState())
     override val state: StateFlow<EnginePlaybackState> = _state.asStateFlow()
 
+    // §8.3b transport events, raised where the native engine raises them (BN-232).
+    private val _events = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 256)
+    override val transportEvents: Flow<TransportEvent> = _events.asSharedFlow()
+    private var tokenCounter = 0L
+    private var currentToken = 0L
+    private var nextToken = 0L
+    private var eventSeq = 0L
+
+    /** Every event emitted, in order — test inspection only. */
+    val emittedEvents: MutableList<TransportEvent> = mutableListOf()
+
+    /**
+     * Clock of [TransportEvent.presentationNanos] (tests point it at virtual time) and the
+     * simulated output latency between the engine frame and its presentation (§8.3a).
+     */
+    var nanoClock: () -> Long = { System.nanoTime() }
+    var outputLatencyMs: Long = 0L
+
+    /**
+     * Mid-track decode errors (§8.3b R8.3b-05, tests only): uri → source ms at which its decode
+     * fails. Like the native engine: a pre-opened next item is cut to at once (DecodeError
+     * advanced, then TrackBoundary); otherwise playback stops with the error latched and a
+     * DecodeError for the host to act on.
+     */
+    var midTrackFailures: Map<String, Long> = emptyMap()
+
+    override fun currentItemToken(): Long = currentToken
+
+    override fun monotonicNanos(): Long = nanoClock()
+
+    private fun emit(type: TransportEvent.Type, token: Long, arg0: Long = 0L, arg1: Long = 0L, arg2: Long = 0L) {
+        val event = TransportEvent(
+            type = type,
+            seq = ++eventSeq,
+            presentationNanos = nanoClock() + outputLatencyMs * 1_000_000L,
+            itemToken = token,
+            arg0 = arg0,
+            arg1 = arg1,
+            arg2 = arg2,
+        )
+        emittedEvents += event
+        _events.tryEmit(event)
+    }
+
     private var tickJob: Job? = null
     private var pendingNextUri: String? = null
     private var pendingNextDurationMs: Long = 0L
@@ -42,6 +89,13 @@ class SimulatedAudioEngine @Inject constructor(
     /** Count of next-lane promotions (gapless/crossfade) — test inspection only. */
     var promotions: Int = 0
         private set
+
+    /**
+     * Tests only: at a natural end, deliver EndOfStream while [state] still shows ended = false
+     * (playing already false) and raise the ended flag this long afterwards. The native engine
+     * posts the event just before it stores the flag, so its drain can sync state in between.
+     */
+    var endedFlagLagMs: Long = 0L
 
     /** Count of natural ends latched by the ticker (no promotion) — test inspection only. */
     var endedCount: Int = 0
@@ -98,6 +152,8 @@ class SimulatedAudioEngine @Inject constructor(
         if (uri in failingUris) {
             pendingNextUri = null
             armedCrossfadeMs = -1L
+            currentToken = 0L
+            nextToken = 0L
             _state.value = EnginePlaybackState(
                 error = EnginePlaybackError(uri, EngineFailureStage.PREPARE, "Audio could not be opened or decoded"),
             )
@@ -122,6 +178,9 @@ class SimulatedAudioEngine @Inject constructor(
             nextUri = null,
             transitionComplete = false,
         )
+        currentToken = ++tokenCounter
+        nextToken = 0L
+        emit(TransportEvent.Type.Discontinuity, currentToken, arg0 = clamped)
     }
 
     override suspend fun prepareNext(uri: String, durationMs: Long, startPositionMs: Long) {
@@ -132,6 +191,7 @@ class SimulatedAudioEngine @Inject constructor(
             return
         }
         pendingNextUri = uri
+        nextToken = ++tokenCounter
         pendingNextDurationMs = max(0L, durationMs)
         pendingNextStartMs = startPositionMs.coerceAtLeast(0L)
         pendingIncomingStems = emptyList()
@@ -157,6 +217,7 @@ class SimulatedAudioEngine @Inject constructor(
     }
 
     override fun cancelNext() {
+        nextToken = 0L
         pendingNextUri = null
         pendingNextStartMs = 0L
         pendingIncomingStems = emptyList()
@@ -245,6 +306,8 @@ class SimulatedAudioEngine @Inject constructor(
     override fun seekTo(positionMs: Long) {
         val duration = _state.value.durationMs
         val clamped = positionMs.coerceIn(0L, max(0L, duration))
+        emit(TransportEvent.Type.Discontinuity, currentToken, arg0 = clamped, arg1 = 1L)
+        if (duration > 0 && clamped >= duration) emit(TransportEvent.Type.EndOfStream, currentToken)
         _state.update {
             it.copy(
                 positionMs = clamped,
@@ -255,9 +318,17 @@ class SimulatedAudioEngine @Inject constructor(
 
     override fun release() {
         stopTicker()
+        currentToken = 0L
+        nextToken = 0L
         lastStemUris = emptyList()
         lastStemGains = floatArrayOf()
         _state.value = EnginePlaybackState()
+    }
+
+    /** Like [NativeAudioEngine.rejectPreparation]: release, then latch the failure on [state]. */
+    override fun rejectPreparation(uri: String, message: String) {
+        release()
+        _state.value = EnginePlaybackState(error = EnginePlaybackError(uri, EngineFailureStage.PREPARE, message))
     }
 
     override suspend fun prepareStems(
@@ -286,6 +357,7 @@ class SimulatedAudioEngine @Inject constructor(
         pendingIncomingStartMs = startPositionMs.coerceAtLeast(0L)
         pendingIncomingLogicalUri = logicalUri
         pendingNextUri = null
+        nextToken = ++tokenCounter
         _state.update { it.copy(hasNextPrepared = true, nextUri = logicalUri) }
         return true
     }
@@ -360,7 +432,13 @@ class SimulatedAudioEngine @Inject constructor(
                             isPlaying = true,
                         )
                     }
+                    emit(TransportEvent.Type.LoopWrap, currentToken, arg0 = _state.value.loopWrapCount)
                     continue
+                }
+                val failAt = snapshot.preparedUri?.let { midTrackFailures[it] }
+                if (failAt != null && next >= failAt) {
+                    if (failMidTrack(snapshot, failAt)) continue
+                    break
                 }
                 val atEnd = snapshot.durationMs > 0 && next >= snapshot.durationMs
                 if (atEnd && pendingNextUri != null && armedCrossfadeMs == 0L) {
@@ -369,6 +447,17 @@ class SimulatedAudioEngine @Inject constructor(
                 }
                 // Like native: a prepared-but-unarmed next lane does not promote; the primary ends.
                 val ended = atEnd
+                if (ended && endedFlagLagMs > 0L) {
+                    _state.update { it.copy(positionMs = next, isPlaying = false, ended = false) }
+                    endedCount += 1
+                    emit(TransportEvent.Type.EndOfStream, currentToken)
+                    val lag = endedFlagLagMs
+                    scope.launch {
+                        delay(lag)
+                        _state.update { it.copy(ended = true) }
+                    }
+                    break
+                }
                 _state.update {
                     it.copy(
                         positionMs = next,
@@ -378,6 +467,7 @@ class SimulatedAudioEngine @Inject constructor(
                 }
                 if (ended) {
                     endedCount += 1
+                    emit(TransportEvent.Type.EndOfStream, currentToken)
                     break
                 }
             }
@@ -401,7 +491,32 @@ class SimulatedAudioEngine @Inject constructor(
             nextUri = null,
             transitionComplete = true,
         )
+        currentToken = nextToken
+        nextToken = 0L
+        emit(TransportEvent.Type.TrackBoundary, currentToken)
         startTicker()
+    }
+
+    /**
+     * Native BN-231 behaviour at a mid-track decode error. Returns true when playback continues
+     * on the pre-opened next item.
+     */
+    private fun failMidTrack(snapshot: EnginePlaybackState, atMs: Long): Boolean {
+        val failed = currentToken
+        if (pendingNextUri != null) {
+            emit(TransportEvent.Type.DecodeError, failed, arg0 = 2L, arg1 = atMs, arg2 = 1L)
+            promoteNext()
+            return true
+        }
+        _state.update {
+            it.copy(
+                positionMs = atMs,
+                isPlaying = false,
+                error = EnginePlaybackError(snapshot.preparedUri, EngineFailureStage.PREPARE, "Audio decoding failed"),
+            )
+        }
+        emit(TransportEvent.Type.DecodeError, failed, arg0 = 2L, arg1 = atMs, arg2 = 0L)
+        return false
     }
 
     private fun stopTicker() {

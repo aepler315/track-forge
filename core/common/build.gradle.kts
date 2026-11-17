@@ -23,6 +23,8 @@ android {
             // TraceabilityCheckTest (R21.4-02) reads these, so a change re-runs the test.
             it.inputs.file(rootProject.file("docs/traceability.md")).withPropertyName("traceabilityTable")
             it.inputs.file(rootProject.file("trackforge-design-plan.md")).withPropertyName("designPlan")
+            // EqResponseTest (BN-230) checks the port against the C++-generated EQ vectors.
+            it.inputs.file(rootProject.file("engine/audio/src/test/cpp/eq_vectors.tsv")).withPropertyName("eqVectors")
         }
     }
 }

@@ -1,7 +1,9 @@
 // §21.3 [R21.3-04] DSP correctness on the real bus (offline, R21.3-01):
 //  - EQ magnitude: stepped sines through DspBus at 44.1/48/96 kHz, measured by a
-//    least-squares projection over whole cycles, against an independent analytic
-//    evaluation of the §12 [R12-01]/[R12-02] RBJ biquads: within ±0.1 dB.
+//    least-squares projection over whole cycles, against the analytic evaluation of the
+//    engine's designed biquads (±0.1 dB) and against the §12 [R12-06] analog prototypes
+//    (matched design, BN-230: ±0.1 dB away from Nyquist, stated tolerances near it), plus
+//    stability, continuity and envelope sweeps of the [R12-03] matched design.
 //  - TPDF dither: generator PDF/whiteness, total-error statistics on the bus at 16 and
 //    24 bits (mean 0, variance LSB²/4 for every input offset and amplitude), noise
 //    floor, uncorrelated L/R, seedable (R21.3-01), only for 16/24-bit integer delivery
@@ -13,7 +15,9 @@
 #include "output_policy.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <iterator>
 #include <complex>
 #include <cstdint>
 #include <cstdio>
@@ -101,9 +105,10 @@ double RefMag(const Ref& r, double hz, double fs) {
     return std::abs((r.b0 + r.b1 * z1 + r.b2 * z2) / (r.a0 + r.a1 * z1 + r.a2 * z2));
 }
 
-/** Analog prototype |H(jΩ)| (R12-06), for the BN-201 deviation report only. */
+/** Analog prototype |H(jΩ)| (§12 [R12-06]): independent complex evaluation of the RBJ s-domain shapes. */
 double AnalogMag(const EqBandParams& p, double hz, double fs) {
     if (!p.enabled || p.type == EqBandType::Bypass) return 1.0;
+    if (p.type == EqBandType::Peak && p.gainDb == 0.f) return 1.0;
     const double f0 = std::min(std::max(static_cast<double>(p.freqHz), 10.0), 0.45 * fs);
     const double q = std::min(std::max(static_cast<double>(p.q), 0.1), 10.0);
     const double A = std::pow(10.0, p.gainDb / 40.0), sA = std::sqrt(A);
@@ -122,30 +127,44 @@ double AnalogMag(const EqBandParams& p, double hz, double fs) {
     return std::abs(h);
 }
 
-/** Slowest pole radius of a reference section (sets the settle time). */
-double PoleRadius(const Ref& r) {
-    if (r.identity) return 0.0;
-    const double a1 = r.a1 / r.a0, a2 = r.a2 / r.a0;
-    const double disc = a1 * a1 - 4 * a2;
-    if (disc < 0) return std::sqrt(a2);
+/** |H(e^jw)| of a designed section, by complex evaluation (the R21.3-04 "analytic biquad"). */
+double CoeffMag(const BiquadCoeffs& c, double hz, double fs) {
+    const std::complex<double> z1 = std::polar(1.0, -2 * kPi * hz / fs);
+    const std::complex<double> z2 = z1 * z1;
+    return std::abs((c.b0 + c.b1 * z1 + c.b2 * z2) / (1.0 + c.a1 * z1 + c.a2 * z2));
+}
+
+double CoeffPoleRadius(const BiquadCoeffs& c) {
+    const double disc = c.a1 * c.a1 - 4 * c.a2;
+    if (disc < 0) return std::sqrt(std::max(c.a2, 0.0));
     const double sq = std::sqrt(disc);
-    return std::max(std::fabs((-a1 + sq) / 2), std::fabs((-a1 - sq) / 2));
+    return std::max(std::fabs((-c.a1 + sq) / 2), std::fabs((-c.a1 - sq) / 2));
 }
 
 struct EqCase {
     const char* name;
     std::vector<EqBandParams> bands;
     float preampDb;
+    /** R12-06 tolerance vs the analog prototype for this case (dB, 20 Hz..0.45 fs, levels above −60 dB). */
+    double analogTol;
 };
 
 double Db(double lin) { return 20.0 * std::log10(lin); }
 
+struct EqResult {
+    double busVsDesign = 0;   // measured bus vs the analytic evaluation of the engine's design
+    double analogDev = 0;     // measured bus vs the analog prototype
+    double analogHz = 0;
+    double rbjAnalogDev = 0;  // what the old bilinear RBJ design deviated at the same points
+};
+
 /**
- * Measures the bus EQ at stepped sine frequencies and compares with the reference.
- * Returns the worst |error| in dB over frequencies whose reference level is above
- * −60 dB (deeper stopband points are below what a 0.1 dB claim can mean in float).
+ * Measures the bus EQ at stepped sine frequencies (20 Hz..0.45 fs plus each centre) and
+ * compares it with (a) the analytic evaluation of `BiquadCoeffs::Design`, (b) the analog
+ * prototype and, for reference, (c) the independent bilinear RBJ evaluation. Points whose
+ * prototype level is below −60 dB are skipped (a 0.1 dB claim means nothing there in float).
  */
-double MeasureEqCase(const EqCase& c, int rate, double* worstAnalogDb, double* atHz) {
+EqResult MeasureEqCase(const EqCase& c, int rate) {
     DspParams p = Plain(rate);
     p.eqEnabled = true;
     p.eqPreampDb = c.preampDb;
@@ -154,18 +173,21 @@ double MeasureEqCase(const EqCase& c, int rate, double* worstAnalogDb, double* a
     DspBus bus;
     Setup(bus, p, rate);
 
-    std::vector<Ref> refs;
+    const double fsd = static_cast<double>(rate);
+    std::vector<BiquadCoeffs> designs;
+    std::vector<Ref> rbj;
     double radius = 0.0;
     for (const auto& b : c.bands) {
-        refs.push_back(RefDesign(b, rate));
-        radius = std::max(radius, PoleRadius(refs.back()));
+        BiquadCoeffs d;
+        if (!BiquadCoeffs::Design(b, fsd, &d)) radius = std::max(radius, CoeffPoleRadius(d));
+        designs.push_back(d);
+        rbj.push_back(RefDesign(b, fsd));
     }
     // Transient below 1e-8 of the step, plus the 20 ms coefficient/preamp ramp.
     int settle = 2 * static_cast<int>(0.02 * rate) + 64;
     if (radius > 0.0) settle += static_cast<int>(std::ceil(std::log(1e-8) / std::log(radius)));
 
     const int window = rate / 10;  // 0.1 s: f = k × 10 Hz fits whole cycles exactly
-    const double fsd = static_cast<double>(rate);
     const double preamp = std::pow(10.0, c.preampDb / 20.0);
     const double amp = 0.05;
     std::vector<int> ks;
@@ -178,20 +200,18 @@ double MeasureEqCase(const EqCase& c, int rate, double* worstAnalogDb, double* a
     std::sort(ks.begin(), ks.end());
     ks.erase(std::unique(ks.begin(), ks.end()), ks.end());
 
-    double worst = 0.0;
-    *worstAnalogDb = 0.0;
-    *atHz = 0.0;
+    EqResult r;
     const int frames = settle + window;
     std::vector<float> in(static_cast<size_t>(frames) * 2u), out(in.size());
     for (int k : ks) {
         const double hz = 10.0 * k;
-        double ref = preamp;
-        double analog = preamp;
-        for (size_t i = 0; i < refs.size(); ++i) {
-            ref *= RefMag(refs[i], hz, fsd);
+        double ref = preamp, analog = preamp, old = preamp;
+        for (size_t i = 0; i < designs.size(); ++i) {
+            ref *= CoeffMag(designs[i], hz, fsd);
             analog *= AnalogMag(c.bands[i], hz, fsd);
+            old *= RefMag(rbj[i], hz, fsd);
         }
-        if (Db(ref) < -60.0) continue;
+        if (Db(analog) < -60.0 || Db(ref) < -60.0) continue;
         for (int n = 0; n < frames; ++n) {
             const float s = static_cast<float>(amp * std::sin(2 * kPi * hz * n / fsd));
             in[static_cast<size_t>(n) * 2] = s;
@@ -214,30 +234,37 @@ double MeasureEqCase(const EqCase& c, int rate, double* worstAnalogDb, double* a
             std::fprintf(stderr, "  %s @%d Hz rate %d: measured %.4f dB, analytic %.4f dB\n", c.name,
                          static_cast<int>(hz), rate, Db(magL), Db(ref));
         }
-        if (err > worst) worst = err;
+        r.busVsDesign = std::max(r.busVsDesign, err);
         const double adev = std::fabs(Db(magL) - Db(analog));
-        if (adev > *worstAnalogDb) { *worstAnalogDb = adev; *atHz = hz; }
+        if (adev > r.analogDev) { r.analogDev = adev; r.analogHz = hz; }
+        r.rbjAnalogDev = std::max(r.rbjAnalogDev, std::fabs(Db(old) - Db(analog)));
     }
-    return worst;
+    return r;
 }
 
 EqBandParams Band(EqBandType t, float hz, float db, float q) { return EqBandParams{t, hz, db, q, true}; }
 
+/**
+ * R21.3-04: the bus applies exactly the designed biquads (±0.1 dB; in practice < 1e-4 dB).
+ * R12-06 (BN-230): the matched design follows the analog prototype within ±0.1 dB for bands
+ * away from Nyquist, and within each case's stated tolerance for bands near it (an
+ * irreducible biquad limit, BN-230), always at least as close as the old bilinear RBJ.
+ */
 void TestEqMagnitudeMatchesAnalyticBiquad() {
     const std::vector<EqCase> cases = {
-        {"peak 1k +12 Q1.41", {Band(EqBandType::Peak, 1000.f, 12.f, 1.41f)}, 0.f},
-        {"peak 63 -18 Q4", {Band(EqBandType::Peak, 63.f, -18.f, 4.f)}, 0.f},
-        {"peak 12k +18 Q0.7", {Band(EqBandType::Peak, 12000.f, 18.f, 0.7f)}, 0.f},
-        {"peak 20 +6 Q10", {Band(EqBandType::Peak, 20.f, 6.f, 10.f)}, 0.f},
-        {"peak 24k clamped +9 Q2", {Band(EqBandType::Peak, 24000.f, 9.f, 2.f)}, 0.f},
-        {"lowshelf 100 +9 Q0.707", {Band(EqBandType::LowShelf, 100.f, 9.f, 0.707f)}, 0.f},
-        {"highshelf 8k -12 Q0.707", {Band(EqBandType::HighShelf, 8000.f, -12.f, 0.707f)}, 0.f},
-        {"highshelf 3k +6 Q2", {Band(EqBandType::HighShelf, 3000.f, 6.f, 2.f)}, 0.f},
-        {"lowpass 2k Q0.707", {Band(EqBandType::LowPass, 2000.f, 0.f, 0.707f)}, 0.f},
-        {"lowpass 18k Q2", {Band(EqBandType::LowPass, 18000.f, 0.f, 2.f)}, 0.f},
-        {"highpass 40 Q0.5", {Band(EqBandType::HighPass, 40.f, 0.f, 0.5f)}, 0.f},
-        {"highpass 5k Q1.2", {Band(EqBandType::HighPass, 5000.f, 0.f, 1.2f)}, 0.f},
-        {"notch 3k Q5", {Band(EqBandType::Notch, 3000.f, 0.f, 5.f)}, 0.f},
+        {"peak 1k +12 Q1.41", {Band(EqBandType::Peak, 1000.f, 12.f, 1.41f)}, 0.f, 0.1},
+        {"peak 63 -18 Q4", {Band(EqBandType::Peak, 63.f, -18.f, 4.f)}, 0.f, 0.1},
+        {"peak 12k +18 Q0.7", {Band(EqBandType::Peak, 12000.f, 18.f, 0.7f)}, 0.f, 0.6},
+        {"peak 20 +6 Q10", {Band(EqBandType::Peak, 20.f, 6.f, 10.f)}, 0.f, 0.1},
+        {"peak 24k clamped +9 Q2", {Band(EqBandType::Peak, 24000.f, 9.f, 2.f)}, 0.f, 0.45},
+        {"lowshelf 100 +9 Q0.707", {Band(EqBandType::LowShelf, 100.f, 9.f, 0.707f)}, 0.f, 0.1},
+        {"highshelf 8k -12 Q0.707", {Band(EqBandType::HighShelf, 8000.f, -12.f, 0.707f)}, 0.f, 0.1},
+        {"highshelf 3k +6 Q2", {Band(EqBandType::HighShelf, 3000.f, 6.f, 2.f)}, 0.f, 0.1},
+        {"lowpass 2k Q0.707", {Band(EqBandType::LowPass, 2000.f, 0.f, 0.707f)}, 0.f, 0.45},
+        {"lowpass 18k Q2", {Band(EqBandType::LowPass, 18000.f, 0.f, 2.f)}, 0.f, 0.45},
+        {"highpass 40 Q0.5", {Band(EqBandType::HighPass, 40.f, 0.f, 0.5f)}, 0.f, 0.1},
+        {"highpass 5k Q1.2", {Band(EqBandType::HighPass, 5000.f, 0.f, 1.2f)}, 0.f, 0.15},
+        {"notch 3k Q5", {Band(EqBandType::Notch, 3000.f, 0.f, 5.f)}, 0.f, 0.1},
         // A full 16-band preset (every type, stacked) with a negative preamp.
         {"16-band preset, preamp -6",
          {Band(EqBandType::HighPass, 25.f, 0.f, 0.707f), Band(EqBandType::LowShelf, 90.f, 6.f, 0.8f),
@@ -248,49 +275,299 @@ void TestEqMagnitudeMatchesAnalyticBiquad() {
           Band(EqBandType::Peak, 4000.f, 4.f, 2.5f), Band(EqBandType::Peak, 6300.f, -1.f, 1.f),
           Band(EqBandType::HighShelf, 8000.f, 3.f, 0.7f), Band(EqBandType::Peak, 10000.f, -6.f, 4.f),
           Band(EqBandType::Peak, 12500.f, 2.f, 1.f), Band(EqBandType::LowPass, 19000.f, 0.f, 0.707f)},
-         -6.f},
+         -6.f, 0.5},
         // AutoEq-shaped preset with a positive preamp (R12-01 allows up to +6 dB).
         {"autoeq-like preset, preamp +3",
          {Band(EqBandType::LowShelf, 105.f, 5.5f, 0.71f), Band(EqBandType::Peak, 230.f, -1.8f, 0.5f),
           Band(EqBandType::Peak, 1800.f, 2.4f, 2.1f), Band(EqBandType::Peak, 3400.f, -3.9f, 3.f),
           Band(EqBandType::Peak, 5600.f, 1.3f, 4.5f), Band(EqBandType::HighShelf, 10000.f, -2.5f, 0.71f)},
-         3.f},
+         3.f, 0.1},
     };
     for (int rate : {44100, 48000, 96000}) {
         for (const auto& c : cases) {
-            double analog = 0.0, analogHz = 0.0;
-            const double worst = MeasureEqCase(c, rate, &analog, &analogHz);
-            std::printf("eq %-32s @%5d: max |bus - analytic| = %.5f dB; |bus - analog proto| = %.3f dB at %.0f Hz\n",
-                        c.name, rate, worst, analog, analogHz);
-            CHECK(worst <= 0.1);
+            const EqResult r = MeasureEqCase(c, rate);
+            std::printf("eq %-32s @%5d: |bus - design| = %.5f dB; |bus - analog| = %.3f dB at %.0f Hz "
+                        "(tol %.2f; bilinear RBJ was %.3f)\n",
+                        c.name, rate, r.busVsDesign, r.analogDev, r.analogHz, c.analogTol, r.rbjAnalogDev);
+            CHECK(r.busVsDesign <= 0.1);
+            CHECK(r.analogDev <= c.analogTol);
+            CHECK(r.analogDev <= std::max(r.rbjAnalogDev + 0.02, 0.1));
         }
     }
 }
 
-/** Design-independent anchors of the RBJ shapes, checked on the reference itself. */
+/** Design anchors: RBJ shapes on the independent reference, matched-design exact points. */
 void TestEqReferenceAnchors() {
     const double fs = 48000.0;
-    // Peak at f0 equals the gain.
+    // Bilinear RBJ reference: peak at f0 equals the gain; shelves full gain at one end.
     CHECK_NEAR(Db(RefMag(RefDesign(Band(EqBandType::Peak, 1000.f, 12.f, 1.41f), fs), 1000.0, fs)), 12.0, 1e-9);
-    // Shelves: full gain at one end, 0 dB at the other.
     const Ref ls = RefDesign(Band(EqBandType::LowShelf, 100.f, 9.f, 0.707f), fs);
     CHECK_NEAR(Db(RefMag(ls, 0.0, fs)), 9.0, 1e-9);
     CHECK_NEAR(Db(RefMag(ls, fs / 2, fs)), 0.0, 1e-9);
-    const Ref hs = RefDesign(Band(EqBandType::HighShelf, 8000.f, -12.f, 0.707f), fs);
-    CHECK_NEAR(Db(RefMag(hs, 0.0, fs)), 0.0, 1e-9);
-    CHECK_NEAR(Db(RefMag(hs, fs / 2, fs)), -12.0, 1e-9);
-    // RBJ LP/HP at f0 = 20·log10(Q).
-    CHECK_NEAR(Db(RefMag(RefDesign(Band(EqBandType::LowPass, 2000.f, 0.f, 2.f), fs), 2000.0, fs)), Db(2.0), 1e-9);
-    CHECK_NEAR(Db(RefMag(RefDesign(Band(EqBandType::HighPass, 500.f, 0.f, 0.5f), fs), 500.0, fs)), Db(0.5), 1e-9);
-    // And the engine's own design agrees coefficient for coefficient.
+    // DesignRbj (the fallback / R21.3-13 reference) is that reference, coefficient for coefficient.
     for (const auto& b : {Band(EqBandType::Peak, 1000.f, 12.f, 1.41f), Band(EqBandType::HighShelf, 8000.f, -12.f, 0.707f),
                           Band(EqBandType::LowPass, 30000.f, 0.f, 0.707f)}) {
         BiquadCoeffs c;
-        BiquadCoeffs::Design(b, fs, &c);
+        BiquadCoeffs::DesignRbj(b, fs, &c);
         const Ref r = RefDesign(b, fs);
         CHECK_NEAR(c.b0, r.b0 / r.a0, 1e-12);
         CHECK_NEAR(c.b1, r.b1 / r.a0, 1e-12);
         CHECK_NEAR(c.a2, r.a2 / r.a0, 1e-12);
+    }
+    // Matched design (BN-230): exact at its match points.
+    auto mag = [&](const EqBandParams& b, double hz, double rate) {
+        BiquadCoeffs c;
+        BiquadCoeffs::Design(b, rate, &c);
+        return Db(CoeffMag(c, hz, rate));
+    };
+    for (double rate : {44100.0, 48000.0, 96000.0, 192000.0}) {
+        CHECK_NEAR(mag(Band(EqBandType::Peak, 1000.f, 12.f, 1.41f), 1000.0, rate), 12.0, 1e-6);
+        CHECK_NEAR(mag(Band(EqBandType::Peak, 1000.f, -12.f, 1.41f), 1000.0, rate), -12.0, 1e-6);
+        CHECK_NEAR(mag(Band(EqBandType::LowShelf, 100.f, 9.f, 0.707f), 0.0, rate), 9.0, 1e-6);
+        CHECK_NEAR(mag(Band(EqBandType::LowShelf, 100.f, -9.f, 0.707f), 0.0, rate), -9.0, 1e-6);
+        CHECK_NEAR(mag(Band(EqBandType::HighShelf, 8000.f, -12.f, 0.707f), 0.0, rate), 0.0, 1e-6);
+        CHECK_NEAR(mag(Band(EqBandType::LowPass, 2000.f, 0.f, 2.f), 0.0, rate), 0.0, 1e-6);
+        CHECK_NEAR(mag(Band(EqBandType::LowPass, 2000.f, 0.f, 2.f), 2000.0, rate), Db(2.0), 1e-6);
+        CHECK_NEAR(mag(Band(EqBandType::HighPass, 500.f, 0.f, 0.5f), 500.0, rate), Db(0.5), 1e-6);
+        CHECK(mag(Band(EqBandType::Notch, 3000.f, 0.f, 5.f), 3000.0, rate) < -120.0);
+        // Peak/shelf/LP: the prototype's level at 0.45 fs is prescribed (the "Nyquist-matched" point).
+        for (const auto& b : {Band(EqBandType::Peak, 12000.f, 18.f, 0.7f), Band(EqBandType::LowPass, 18000.f, 0.f, 2.f),
+                              Band(EqBandType::HighShelf, 8000.f, -12.f, 0.707f)}) {
+            CHECK_NEAR(mag(b, 0.45 * rate, rate), Db(AnalogMag(b, 0.45 * rate, rate)), 1e-6);
+        }
+    }
+}
+
+/**
+ * R12-03 design robustness over the whole R12-01 parameter space at every engine rate the
+ * §8.6 policy can open (44.1–192 kHz): finite, strictly stable, never the RBJ fallback, and
+ * no precision collapse for 10 Hz bands at 192 kHz (DC gain still exact).
+ */
+void TestMatchedDesignIsStableEverywhere() {
+    const EqBandType types[] = {EqBandType::Peak, EqBandType::LowShelf, EqBandType::HighShelf,
+                                EqBandType::LowPass, EqBandType::HighPass, EqBandType::Notch};
+    int designs = 0, unstable = 0, fallbacks = 0, dcOff = 0;
+    for (double rate : {44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0}) {
+        for (EqBandType t : types) {
+            for (int fi = 0; fi < 40; ++fi) {
+                const float f0 = static_cast<float>(10.0 * std::pow(2400.0, fi / 39.0));
+                for (int gi = 0; gi < 13; ++gi) {
+                    const float g = -18.f + 3.f * static_cast<float>(gi);
+                    for (int qi = 0; qi < 15; ++qi) {
+                        const float q = static_cast<float>(0.1 * std::pow(100.0, qi / 14.0));
+                        const EqBandParams b = Band(t, f0, g, q);
+                        BiquadCoeffs c, rbj;
+                        if (BiquadCoeffs::Design(b, rate, &c)) continue;
+                        ++designs;
+                        if (!BiquadCoeffs::IsStable(c)) ++unstable;
+                        BiquadCoeffs::DesignRbj(b, rate, &rbj);
+                        if (c == rbj) ++fallbacks;
+                        // HP has no DC gain; a notch above fs/8 spreads its gain error to Nyquist.
+                        if (t != EqBandType::HighPass && !(t == EqBandType::Notch && f0 > rate / 8.0)) {
+                            const double want = t == EqBandType::LowShelf ? static_cast<double>(g) : 0.0;
+                            if (std::fabs(Db(CoeffMag(c, 0.0, rate)) - want) > 1e-6) { if (dcOff < 5) std::printf("DCOFF t=%d f0=%g g=%g q=%g rate=%g got %g\n", int(t), f0, g, q, rate, Db(CoeffMag(c, 0.0, rate))); ++dcOff; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::printf("matched design sweep: %d designs, unstable=%d, rbj fallbacks=%d, DC off=%d\n", designs, unstable,
+                fallbacks, dcOff);
+    CHECK(designs > 100000);
+    CHECK(unstable == 0);
+    CHECK(fallbacks == 0);
+    CHECK(dcOff == 0);
+}
+
+/**
+ * Dragging a band (Q, centre or gain in small steps) never makes the response jump: every
+ * blend in the matched design is continuous (BN-230), so the coefficient ramp and the editor
+ * curve glide. A steep band legitimately changes a lot per step at a probe on its skirt, so
+ * the bound is on the change of the design ERROR (digital minus analog prototype, dB) per step.
+ */
+void TestMatchedDesignIsContinuous() {
+    const EqBandType types[] = {EqBandType::Peak, EqBandType::LowShelf, EqBandType::HighShelf,
+                                EqBandType::LowPass, EqBandType::HighPass, EqBandType::Notch};
+    const double rate = 48000.0;
+    const double probes[] = {30.0, 200.0, 1000.0, 4000.0, 9000.0, 15000.0, 19000.0, 21500.0};
+    constexpr double kSkip = 1e9;
+    constexpr int kProbes = static_cast<int>(std::size(probes));
+    auto response = [&](const EqBandParams& b, double* out) {
+        BiquadCoeffs c;
+        BiquadCoeffs::Design(b, rate, &c);
+        for (int i = 0; i < kProbes; ++i) {
+            const double d = Db(CoeffMag(c, probes[i], rate)), a = Db(AnalogMag(b, probes[i], rate));
+            out[i] = (d < -60.0 || a < -60.0) ? kSkip : d - a;
+        }
+    };
+    // A suspicious step changes the error materially (> 0.05 dB) and far more than the step
+    // before it (> 4x). It is a JUMP only if the change stays concentrated when the step is
+    // cut into 16 sub-steps (one sub-step carries more than half of it): a continuous error,
+    // even one with a kink or a fast slope (high-Q shelves near Nyquist), spreads out.
+    int jumps = 0, suspicious = 0;
+    double steepest = 0.0;
+    auto sweep = [&](auto band, int steps) {
+        double prev[kProbes], cur[kProbes], prevDelta[kProbes], a[kProbes], b[kProbes];
+        response(band(0.0), prev);
+        std::fill(prevDelta, prevDelta + kProbes, kSkip);
+        for (int s = 1; s <= steps; ++s) {
+            response(band(static_cast<double>(s)), cur);
+            for (int i = 0; i < kProbes; ++i) {
+                if (prev[i] == kSkip || cur[i] == kSkip) {
+                    prevDelta[i] = kSkip;
+                    continue;
+                }
+                const double d = std::fabs(cur[i] - prev[i]);
+                if (prevDelta[i] != kSkip) {
+                    steepest = std::max(steepest, d);
+                    if (d > 0.05 && d > 4.0 * prevDelta[i]) {
+                        ++suspicious;
+                        double maxSub = 0.0;
+                        response(band(s - 1.0), a);
+                        for (int k = 1; k <= 16; ++k) {
+                            response(band(s - 1.0 + k / 16.0), b);
+                            if (a[i] != kSkip && b[i] != kSkip) maxSub = std::max(maxSub, std::fabs(b[i] - a[i]));
+                            std::copy(b, b + kProbes, a);
+                        }
+                        if (maxSub > 0.5 * d) {
+                            const EqBandParams j = band(static_cast<double>(s));
+                            std::fprintf(stderr, "  jump: type %d f0 %.1f g %.2f q %.3f at %.0f Hz: %.3f dB in one step\n",
+                                         static_cast<int>(j.type), j.freqHz, j.gainDb, j.q, probes[i], d);
+                            ++jumps;
+                        }
+                    }
+                }
+                prevDelta[i] = d;
+            }
+            std::copy(cur, cur + kProbes, prev);
+        }
+    };
+    for (EqBandType t : types) {
+        for (float g : {-18.f, -6.f, 6.f, 18.f}) {
+            for (float f0 : {100.f, 2000.f, 8000.f, 15000.f, 21000.f}) {  // Q sweep, 0.77 % steps
+                sweep([&](double s) { return Band(t, f0, g, static_cast<float>(0.1 * std::pow(100.0, s / 600.0))); }, 600);
+            }
+            for (float q : {0.3f, 1.f, 2.f, 3.f, 8.f}) {  // centre sweep 10 Hz..24 kHz, 0.65 % steps
+                sweep([&](double s) { return Band(t, static_cast<float>(10.0 * std::pow(2400.0, s / 1200.0)), g, q); }, 1200);
+            }
+        }
+        if (t == EqBandType::Peak || t == EqBandType::LowShelf || t == EqBandType::HighShelf) {
+            for (float q : {0.5f, 2.f, 8.f}) {  // gain sweep through 0 dB (the boost/cut mirror switch)
+                sweep([&](double s) { return Band(t, 9000.f, static_cast<float>(-18.0 + 0.05 * s), q); }, 720);
+            }
+        }
+    }
+    std::printf("matched design continuity: jumps=%d (suspicious steps %d), steepest per-step change of the design "
+                "error %.4f dB\n",
+                jumps, suspicious, steepest);
+    CHECK(jumps == 0);
+    CHECK(steepest < 0.6);
+
+
+    // Every blend edge, approached from both sides: the coefficients agree (no hidden switch).
+    auto coeffGap = [&](EqBandParams lo, EqBandParams hi) {
+        BiquadCoeffs a, b;
+        BiquadCoeffs::Design(lo, rate, &a);
+        BiquadCoeffs::Design(hi, rate, &b);
+        return std::max({std::fabs(a.b0 - b.b0), std::fabs(a.b1 - b.b1), std::fabs(a.b2 - b.b2),
+                         std::fabs(a.a1 - b.a1), std::fabs(a.a2 - b.a2)});
+    };
+    const double e = 1e-5;
+    const float a6 = static_cast<float>(std::pow(10.0, 6.0 / 40.0));
+    const float edges[][4] = {
+        // type, f0, gain, q
+        {0, 4000.f, 6.f, a6},                                   // peak: zero Q = 1 (blend start)
+        {0, 4000.f, 6.f, 3.f * a6},                             // peak: zero Q = 3 (blend end)
+        {0, static_cast<float>(0.225 * rate), 6.f, 0.7f},       // peak: 3-point frequency compression knee
+        {1, 1000.f, 6.f, 1.f},                                  // low shelf: zero Q = 1
+        {1, static_cast<float>(0.30 * rate / std::sqrt(a6)), 6.f, 4.f},  // low shelf: zero at 0.30 fs
+        {1, static_cast<float>(0.40 * rate / std::sqrt(a6)), 6.f, 4.f},  // low shelf: zero at 0.40 fs
+        {2, 2000.f, -6.f, 3.f},                                 // high shelf: zero Q = 3
+        {5, static_cast<float>(rate / 8.0), 0.f, 2.f},          // notch: gain-spread knee
+    };
+    double gap = 0.0;
+    for (const auto& edge : edges) {
+        const EqBandType t = static_cast<EqBandType>(static_cast<int>(edge[0]));
+        for (int which : {1, 3}) {  // perturb f0 or q across the edge
+            EqBandParams lo = Band(t, edge[1], edge[2], edge[3]), hi = lo;
+            if (which == 1) {
+                lo.freqHz = static_cast<float>(edge[1] * (1.0 - e));
+                hi.freqHz = static_cast<float>(edge[1] * (1.0 + e));
+            } else {
+                lo.q = static_cast<float>(edge[3] * (1.0 - e));
+                hi.q = static_cast<float>(edge[3] * (1.0 + e));
+            }
+            gap = std::max(gap, coeffGap(lo, hi));
+        }
+    }
+    // Shelves through 0 dB (the boost/cut mirror): ±0.001 dB lands on nearly the same section.
+    for (int t : {1, 2}) {
+        gap = std::max(gap, coeffGap(Band(static_cast<EqBandType>(t), 3000.f, -0.001f, 2.f),
+                                     Band(static_cast<EqBandType>(t), 3000.f, 0.001f, 2.f)));
+    }
+    std::printf("matched design blend edges: max coefficient gap %.3g\n", gap);
+    CHECK(gap < 1e-3);
+}
+
+/**
+ * R12-06 envelope over the R12-01 grid (BN-230 documents it): worst |design − analog| per
+ * band type and centre region, levels above −24 dB, 20 Hz..0.45 fs. "Low" = f0 ≤ fs/8 with
+ * Q ≥ 0.5 (where it is within ±0.1 dB except broad LP/HP/notch skirts); "high" = everything
+ * else. The caps are a regression guard on the measured envelope, printed for the record.
+ */
+void TestMatchedDesignEnvelope() {
+    struct Row { EqBandType t; const char* name; double capLow; double capHigh; };
+    const Row rows[] = {
+        {EqBandType::Peak, "peak", 0.5, 1.2},     {EqBandType::LowShelf, "lowshelf", 0.9, 7.5},
+        {EqBandType::HighShelf, "highshelf", 0.9, 7.5}, {EqBandType::LowPass, "lowpass", 0.5, 0.5},
+        {EqBandType::HighPass, "highpass", 0.35, 8.5}, {EqBandType::Notch, "notch", 0.55, 10.0},
+    };
+    for (const Row& row : rows) {
+        double low = 0.0, high = 0.0, rbjLow = 0.0, rbjHigh = 0.0;
+        int lowPoints = 0, lowWithin = 0;
+        for (double rate : {44100.0, 48000.0, 96000.0, 192000.0}) {
+            for (int fi = 0; fi < 30; ++fi) {
+                const float f0 = static_cast<float>(10.0 * std::pow(2400.0, fi / 29.0));
+                const double fc = std::min(static_cast<double>(f0), 0.45 * rate);
+                for (int gi = 0; gi < 6; ++gi) {
+                    const float g = row.t == EqBandType::Peak || row.t == EqBandType::LowShelf || row.t == EqBandType::HighShelf
+                                        ? std::array<float, 6>{-18.f, -9.f, -3.f, 3.f, 9.f, 18.f}[gi]
+                                        : 0.f;
+                    if (g == 0.f && gi > 0) break;
+                    for (int qi = 0; qi < 9; ++qi) {
+                        const float q = static_cast<float>(0.1 * std::pow(100.0, qi / 8.0));
+                        const EqBandParams b = Band(row.t, f0, g, q);
+                        BiquadCoeffs c;
+                        BiquadCoeffs::Design(b, rate, &c);
+                        const Ref r = RefDesign(b, rate);
+                        double e = 0.0, er = 0.0;
+                        for (int k = 0; k <= 200; ++k) {
+                            const double hz = 20.0 * std::pow(0.45 * rate / 20.0, k / 200.0);
+                            const double a = Db(AnalogMag(b, hz, rate));
+                            if (a < -24.0) continue;
+                            e = std::max(e, std::fabs(Db(CoeffMag(c, hz, rate)) - a));
+                            er = std::max(er, std::fabs(Db(RefMag(r, hz, rate)) - a));
+                        }
+                        const bool isLow = fc <= rate / 8.0 && q >= 0.5f;
+                        if (isLow) {
+                            low = std::max(low, e);
+                            rbjLow = std::max(rbjLow, er);
+                            ++lowPoints;
+                            if (e <= 0.1) ++lowWithin;
+                        } else {
+                            high = std::max(high, e);
+                            rbjHigh = std::max(rbjHigh, er);
+                        }
+                    }
+                }
+            }
+        }
+        std::printf("R12-06 envelope %-9s low %.3f dB (%d/%d bands within 0.1 dB; bilinear %.3f)  high %.3f dB (bilinear %.3f)\n",
+                    row.name, low, lowWithin, lowPoints, rbjLow, high, rbjHigh);
+        CHECK(low <= row.capLow);
+        CHECK(high <= row.capHigh);
+        CHECK(high <= rbjHigh);
     }
 }
 
@@ -693,6 +970,9 @@ void TestBalanceLaw() {
 int main() {
     TestEqReferenceAnchors();
     TestEqMagnitudeMatchesAnalyticBiquad();
+    TestMatchedDesignIsStableEverywhere();
+    TestMatchedDesignIsContinuous();
+    TestMatchedDesignEnvelope();
     TestDitherGeneratorIsTriangularAndWhite();
     TestDitherErrorIsSignalIndependent();
     TestDitherNoiseFloorAndSpectrum();

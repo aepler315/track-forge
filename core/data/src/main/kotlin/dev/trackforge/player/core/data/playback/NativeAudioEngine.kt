@@ -15,9 +15,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -42,6 +47,32 @@ class NativeAudioEngine @Inject constructor(
 
     private val _engineRateHz = MutableStateFlow(AudioEngine.DEFAULT_ENGINE_RATE_HZ)
     override val engineRateHz: StateFlow<Int> = _engineRateHz.asStateFlow()
+
+    // --- §8.3b transport events (BN-232) ---------------------------------------------------
+    /** The one transport thread that drains the engine's event ring (R8.3b-01). */
+    private val transportDispatcher = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "tf-transport").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+
+    private val _events = MutableSharedFlow<TransportEvent>(extraBufferCapacity = 256)
+    override val transportEvents: Flow<TransportEvent> = _events.asSharedFlow()
+
+    // A lambda, not NativeEngine::drainEvents: the reference would load the library at construction.
+    private val pump = TransportEventPump({ buf -> NativeEngine.drainEvents(buf) }) { event ->
+        // State first, so a collector that reads [state] on the event sees what the event says.
+        if (event.type == TransportEvent.Type.TrackBoundary || event.type == TransportEvent.Type.EndOfStream ||
+            event.type == TransportEvent.Type.DecodeError
+        ) {
+            syncFromNative(isPlaying = null)
+        }
+        _events.emit(event)
+    }
+
+    override fun currentItemToken(): Long = try {
+        NativeEngine.currentItemToken()
+    } catch (t: Throwable) {
+        0L
+    }
 
     /** Reads the negotiated stream rate (control thread; the audio callback never takes this path). */
     private fun refreshEngineRate() {
@@ -424,21 +455,38 @@ class NativeAudioEngine @Inject constructor(
         return Uri.parse(base)
     }
 
+    /**
+     * While playing, the transport thread drains engine events every [DRAIN_MS] and syncs the
+     * polled state every [POLL_MS]. Nothing runs while paused or idle (R8.3-07). An end of
+     * stream is posted before the ended flag, so the final drain after the loop sees it.
+     */
     private fun startPoll() {
         stopPoll()
-        pollJob = scope.launch {
+        pollJob = scope.launch(transportDispatcher) {
+            var sinceSync = POLL_MS
             while (isActive) {
-                syncFromNative(isPlaying = null)
-                val s = _state.value
-                if (!s.isPlaying && !s.transitionComplete && (s.ended || s.preparedUri == null)) break
-                delay(POLL_MS)
+                pump.pumpOnce()
+                if (sinceSync >= POLL_MS) {
+                    syncFromNative(isPlaying = null)
+                    sinceSync = 0L
+                    val s = _state.value
+                    if (!s.isPlaying && !s.transitionComplete && (s.ended || s.preparedUri == null)) {
+                        pump.pumpOnce()
+                        break
+                    }
+                }
+                delay(DRAIN_MS)
+                sinceSync += DRAIN_MS
             }
         }
     }
 
     private fun stopPoll() {
-        pollJob?.cancel()
+        val job = pollJob ?: return
+        job.cancel()
         pollJob = null
+        // Deliver what the engine raised before the stop, still on the transport thread, in order.
+        scope.launch(transportDispatcher) { pump.pumpOnce() }
     }
 
     private fun syncFromNative(isPlaying: Boolean?) {
@@ -479,5 +527,6 @@ class NativeAudioEngine @Inject constructor(
 
     private companion object {
         const val POLL_MS = 100L
+        const val DRAIN_MS = 20L
     }
 }
