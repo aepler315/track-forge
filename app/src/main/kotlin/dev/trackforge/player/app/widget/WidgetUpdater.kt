@@ -16,7 +16,9 @@ import dev.trackforge.player.core.common.ArtSource
 import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.playback.ApplicationScope
+import dev.trackforge.player.core.data.playback.HeldRowPresentation
 import dev.trackforge.player.core.data.playback.PlaybackController
+import dev.trackforge.player.core.data.playback.PlaybackPresentation
 import dev.trackforge.player.core.data.playback.PlaybackSession
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.model.Folder
@@ -36,6 +38,7 @@ import javax.inject.Singleton
 class WidgetUpdater @Inject constructor(
     @ApplicationContext private val context: Context,
     private val playbackController: PlaybackController,
+    private val presentation: PlaybackPresentation,
     private val settings: SettingsRepository,
     private val privacy: PrivacyController,
     private val library: LibraryRepository,
@@ -50,7 +53,7 @@ class WidgetUpdater @Inject constructor(
     init {
         scope.launch {
             combine(
-                playbackController.session,
+                presentation.phone,
                 settings.observeValue(SettingsKeys.WIDGET_OPTIONS),
                 privacy.state,
                 library.observeAllFolders(),
@@ -67,7 +70,7 @@ class WidgetUpdater @Inject constructor(
 
     fun update(kind: WidgetKind, ids: IntArray) {
         if (ids.isEmpty()) return
-        push(kind, ids, playbackController.session.value, cachedOptions, cachedFolders, cachedRevealed)
+        push(kind, ids, presentation.phone.value, cachedOptions, cachedFolders, cachedRevealed)
     }
 
     fun onDeleted(ids: IntArray) {
@@ -130,7 +133,9 @@ class WidgetUpdater @Inject constructor(
         val song = PrivacyFilter.publicSong(session.currentSong, folders, revealed)
         views.setTextViewText(R.id.widget_title, song?.title ?: song?.fileName ?: context.getString(R.string.widget_nothing))
         views.setTextColor(R.id.widget_title, fg)
-        views.setTextViewText(R.id.widget_artist, song?.artist.orEmpty())
+        // BN-215: a held row on an unreachable root reads "Storage not available", not its artist.
+        val secondLine = if (song != null) HeldRowPresentation.secondLine(session, song.artist) else null
+        views.setTextViewText(R.id.widget_artist, secondLine.orEmpty())
         views.setTextColor(R.id.widget_artist, fg)
         views.setImageViewResource(
             R.id.widget_play,
@@ -171,7 +176,7 @@ class WidgetUpdater @Inject constructor(
         val upcoming = session.queue
             .dropWhile { it.queueItem.id != session.currentEntry?.queueItem?.id }
             .drop(1)
-            .filter { it.song.folderId !in hidden }
+            .filter { PrivacyFilter.publicSong(it.song, folders, revealed) != null }
             .take(4)
         for (i in ids.indices) {
             val row = upcoming.getOrNull(i)

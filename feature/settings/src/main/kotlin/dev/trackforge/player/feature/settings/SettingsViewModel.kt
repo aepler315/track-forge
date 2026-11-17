@@ -1,5 +1,7 @@
 package dev.trackforge.player.feature.settings
 
+import dev.trackforge.player.core.data.maintenance.AppLogController
+import dev.trackforge.player.core.data.maintenance.DatabaseMaintenance
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -7,7 +9,9 @@ import dev.trackforge.player.core.common.StemSilenceEstimator
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.data.privacy.PrivacyState
 import dev.trackforge.player.core.data.privacy.RevealToggleResult
+import dev.trackforge.player.core.data.scan.ScanMode
 import dev.trackforge.player.core.data.scan.ScanScheduler
+import dev.trackforge.player.core.data.scan.ScanTrigger
 import dev.trackforge.player.core.data.scan.StemSilenceAudit
 import dev.trackforge.player.core.data.waveform.WaveformRepository
 import dev.trackforge.player.core.settings.SettingDefinition
@@ -17,6 +21,7 @@ import dev.trackforge.player.core.settings.SettingsSearch
 import dev.trackforge.player.core.settings.SettingsSection
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -45,6 +50,8 @@ data class SettingsUiState(
     val openEditorKey: String? = null,
     /** One-shot status line for ACTION settings (e.g. stem silence scan). */
     val actionMessage: String? = null,
+    /** Registry key to scroll to and flash in the open section (search jump, §19 root). */
+    val highlightKey: String? = null,
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -55,7 +62,15 @@ class SettingsViewModel @Inject constructor(
     private val waveformRepository: WaveformRepository,
     private val privacy: PrivacyController,
     private val scanScheduler: ScanScheduler,
+    private val databaseMaintenance: DatabaseMaintenance,
+    private val appLog: AppLogController,
 ) : ViewModel() {
+
+    /** Raw stored value of [key], for editors that render a stored payload (§19.15 flags). */
+    fun observeValue(key: String): Flow<String> = settingsRepository.observeValue(key)
+
+    /** §19.15 Export logs (BN-266): the redacted log text the screen shares. */
+    fun logExportText(appVersion: String): String = appLog.exportText(appVersion)
 
     val privacyState: StateFlow<PrivacyState> = privacy.state
 
@@ -67,6 +82,7 @@ class SettingsViewModel @Inject constructor(
     private val openSection = MutableStateFlow<SettingsSection?>(null)
     private val openEditorKey = MutableStateFlow<String?>(null)
     private val actionMessage = MutableStateFlow<String?>(null)
+    private val highlightKey = MutableStateFlow<String?>(null)
 
     private val searchHits: StateFlow<List<SettingRowState>> = query
         .debounce(120)
@@ -124,6 +140,8 @@ class SettingsViewModel @Inject constructor(
         )
     }.combine(actionMessage) { state, msg ->
         state.copy(actionMessage = msg)
+    }.combine(highlightKey) { state, key ->
+        state.copy(highlightKey = key)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
     fun onQueryChange(value: String) {
@@ -134,14 +152,24 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun openSection(section: SettingsSection) {
+    /** Opens [section]; with [highlightKey] the section scrolls to and flashes that row. */
+    fun openSection(section: SettingsSection, highlightKey: String? = null) {
         openSection.value = section
         openEditorKey.value = null
+        this.highlightKey.value = highlightKey
         query.value = ""
+    }
+
+    /** Search-hit tap: jump to the setting's section and highlight it. */
+    fun openSearchHit(definition: SettingDefinition) = openSection(definition.section, definition.key)
+
+    fun clearHighlight() {
+        highlightKey.value = null
     }
 
     fun closeSection() {
         openSection.value = null
+        highlightKey.value = null
     }
 
     fun openEditor(key: String) {
@@ -171,16 +199,31 @@ class SettingsViewModel @Inject constructor(
                     actionMessage.value = "Stem silence scan failed: ${t.message}"
                 }
             }
-            "library.quickRescan", "library.fullRescan" -> {
-                scanScheduler.scanNow()
-                actionMessage.value = "Library scan started."
+            "library.quickRescan" -> {
+                scanScheduler.scan(ScanMode.QUICK, ScanTrigger.USER)
+                actionMessage.value = "Quick rescan started."
+            }
+            "library.fullRescan" -> {
+                // §19.1: re-reads every tag; runs as a foreground (dataSync) worker (R5-14).
+                scanScheduler.scan(ScanMode.FULL, ScanTrigger.USER)
+                actionMessage.value = "Full library rescan started."
             }
             "advanced.clearWaveformCache" -> viewModelScope.launch {
                 waveformRepository.clearCache()
                 actionMessage.value = "Waveform cache cleared."
             }
+            // §19.15 Verify & vacuum DB (BN-266).
+            "advanced.vacuumDb" -> viewModelScope.launch {
+                actionMessage.value = "Checking the database…"
+                actionMessage.value = try {
+                    databaseMaintenance.verifyAndVacuum().message
+                } catch (t: Throwable) {
+                    Timber.e(t, "Verify & vacuum failed")
+                    "Verify & vacuum failed: ${t.message}"
+                }
+            }
             else -> {
-                // Other actions (backup, clear caches…) land with their feature owners.
+                actionMessage.value = "This action is not available in this version."
             }
         }
     }

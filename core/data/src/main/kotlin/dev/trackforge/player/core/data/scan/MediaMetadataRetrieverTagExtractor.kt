@@ -9,11 +9,10 @@ import javax.inject.Singleton
 import timber.log.Timber
 
 /**
- * Interim [TagExtractor] backed by the platform's [MediaMetadataRetriever]. §5/§8/§15 mandate
- * TagLib (native, fd-based, also parses ReplayGain/R128 tags) for this job; that lands once
- * engine:audio vendors third_party/taglib. This gets the scan pipeline running end-to-end
- * without blocking on that vendoring — swap the [TagExtractor] Hilt binding for a native
- * TagLib-backed implementation later; no call sites need to change.
+ * Fallback [TagExtractor] backed by the platform's [MediaMetadataRetriever]. The bound
+ * extractor is [TagLibTagExtractor] (§5/§15: TagLib, native, fd-based, RG/R128 parsed); it
+ * delegates here per file when the native library is unavailable or TagLib cannot parse the
+ * file. This reader has no multi-values, RG/R128, ratings, bit depth or embedded cue.
  */
 @Singleton
 class MediaMetadataRetrieverTagExtractor @Inject constructor(

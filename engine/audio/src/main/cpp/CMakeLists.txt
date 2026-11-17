@@ -1,8 +1,8 @@
 # TrackForge native audio engine — top-level CMake entry (§B.2).
 #
 # §2 LGPL invariant: each third-party lib builds as its OWN shared library
-# (libffmpeg.so, libtaglib.so, libsoxr.so, libsignalsmith_stretch.so).
-# Oboe (Apache-2.0) is statically linked into libtrackforge_engine.so.
+# (libffmpeg.so, libtag.so, libsoxr.so, libsignalsmith_stretch.so).
+# Oboe (Apache-2.0) is consumed as a shared prefab library.
 #
 # Each third_party subdirectory is guarded by EXISTS so the project configures
 # and builds the engine shell even before the vendored sources are fetched
@@ -32,11 +32,16 @@ else()
     message(STATUS "trackforge: third_party/ffmpeg not vendored yet — WAV interim decode only. See third_party/ffmpeg/README.md.")
 endif()
 
+# TagLib is consumed only by libtrackforge_tags.so (scan-time tag reader, below); the engine
+# itself never links it.
+set(TF_HAVE_TAGLIB OFF)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/taglib/CMakeLists.txt")
     add_subdirectory(third_party/taglib)
-    list(APPEND TF_THIRD_PARTY_LIBS taglib)
+    if(TF_TAGLIB_AVAILABLE)
+        set(TF_HAVE_TAGLIB ON)
+    endif()
 else()
-    message(STATUS "trackforge: third_party/taglib not vendored yet — building without libtaglib.so. See third_party/taglib/README.md.")
+    message(STATUS "trackforge: third_party/taglib not vendored yet — building without libtag.so. See third_party/taglib/README.md.")
 endif()
 
 set(TF_HAVE_SOXR OFF)
@@ -74,6 +79,7 @@ add_library(trackforge_engine SHARED
     engine/decode_lane.cpp
     engine/lane_resampler.cpp
     jni/jni_bridge.cpp
+    jni/build_info_jni.cpp
 )
 
 # dsp_biquad.h is header-only; listed via includes from dsp_bus.
@@ -110,7 +116,7 @@ else()
     message(STATUS "trackforge: signalsmith-stretch disabled (tempo uses linear resample fallback)")
 endif()
 
-# Oboe is statically linked (Apache-2.0, allowed by §2). The LGPL libs are
+# Oboe is shared via prefab. The LGPL libs are
 # linked as their own .so dependencies — never collapsed.
 target_link_libraries(trackforge_engine
     PRIVATE
@@ -119,3 +125,16 @@ target_link_libraries(trackforge_engine
         log
         android
 )
+
+# --- Scan-time tag reader (§5 R5-11, §15): JNI over TagLib -----------------------------
+# Its own .so so the scanner never loads Oboe/the engine, and so libtag.so (LGPL) stays a
+# DT_NEEDED of this library only. Absent prebuilts → Kotlin falls back to MediaMetadataRetriever.
+if(TF_HAVE_TAGLIB)
+    add_library(trackforge_tags SHARED
+        tags/tag_reader_jni.cpp
+        tags/tag_logic.cpp
+    )
+    target_include_directories(trackforge_tags PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tags")
+    target_link_libraries(trackforge_tags PRIVATE taglib log)
+    message(STATUS "trackforge: tag reader (libtrackforge_tags.so) ENABLED")
+endif()

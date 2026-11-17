@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
+import androidx.core.content.IntentCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
@@ -15,6 +16,7 @@ import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
@@ -24,12 +26,14 @@ import dagger.hilt.android.AndroidEntryPoint
 import dev.trackforge.player.app.MainActivity
 import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.PlaylistRepository
+import dev.trackforge.player.core.data.QueueRepository
 import dev.trackforge.player.core.data.auto.AutoBrowse
 import dev.trackforge.player.core.data.auto.AutoNode
 import dev.trackforge.player.core.data.auto.AutoSnapshot
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.privacy.PrivacyController
+import dev.trackforge.player.core.data.playback.PlaybackPresentation
 import dev.trackforge.player.core.data.search.SearchRepository
 import dev.trackforge.player.core.settings.AndroidAutoTabs
 import dev.trackforge.player.core.settings.HeadsetAction
@@ -50,8 +54,8 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
- * Media3 library session (§2 / §17 / §18.7): notification, lock screen, AVRCP, Android Auto browse.
- * Does not decode audio — [TrackForgePlayer] forwards to [PlaybackController].
+ * Media3 library session (Â§2 / Â§17 / Â§18.7): notification, lock screen, AVRCP, Android Auto browse.
+ * Does not decode audio â€” [TrackForgePlayer] forwards to [PlaybackController].
  */
 @AndroidEntryPoint
 @UnstableApi
@@ -67,21 +71,32 @@ class PlaybackService : MediaLibraryService() {
 
     @Inject lateinit var playlistRepository: PlaylistRepository
 
+    @Inject lateinit var queueRepository: QueueRepository
+
     @Inject lateinit var searchRepository: SearchRepository
 
     @Inject lateinit var privacyController: PrivacyController
+    @Inject lateinit var playbackPresentation: PlaybackPresentation
 
     private var mediaSession: MediaLibrarySession? = null
     private var layoutJob: Job? = null
     private val headset = HeadsetClickDecoder()
     private val headsetHandler = Handler(Looper.getMainLooper())
+    /** One-shot decoder deadline callback; never polls while idle (§21.2). */
     private val headsetTicker = object : Runnable {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
             headset.onLongTick(now)?.let { fireHeadset(it) }
             headset.onWindowTick(now)?.let { fireHeadset(it) }
-            headsetHandler.postDelayed(this, 50)
+            scheduleHeadsetDeadline()
         }
+    }
+
+    private fun scheduleHeadsetDeadline() {
+        headsetHandler.removeCallbacks(headsetTicker)
+        val deadline = headset.nextDeadline() ?: return
+        val delayMs = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        headsetHandler.postDelayed(headsetTicker, delayMs)
     }
 
     override fun onCreate() {
@@ -92,6 +107,7 @@ class PlaybackService : MediaLibraryService() {
             settings,
             privacyController,
             libraryRepository,
+            playbackPresentation,
         ) { ids ->
             applicationScope.launch { playAutoMedia(ids) }
         }
@@ -104,12 +120,19 @@ class PlaybackService : MediaLibraryService() {
         mediaSession = MediaLibrarySession.Builder(this, player, LibraryCallback())
             .setSessionActivity(sessionActivity)
             .build()
-        headsetHandler.post(headsetTicker)
+            // Playback starts in-process (PlaybackController), so no MediaController binds before
+            // PlaybackServiceConnector's startForegroundService. Media3 only manages the
+            // notification and startForeground for sessions it knows about, and adds a session
+            // on its own only when a controller connects. Without this (and the notification
+            // controller accepted in onConnect) the service never went foreground and the app
+            // died with ForegroundServiceDidNotStartInTimeException ~30 s after the first play
+            // (D1 emulator run, BN-104; PlaybackServiceForegroundTest).
+            .also { addSession(it) }
         layoutJob = applicationScope.launch {
             combine(
                 settings.observeValue(SettingsKeys.NOTIFICATION_SLOT_1),
                 settings.observeValue(SettingsKeys.NOTIFICATION_SLOT_2),
-                playbackController.session.map { it.currentSong?.favorite }.distinctUntilChanged(),
+                playbackPresentation.remote.map { it.session.currentSong?.favorite }.distinctUntilChanged(),
             ) { slot1, slot2, favorite ->
                 Triple(slot1, slot2, favorite == true)
             }.collect { (slot1, slot2, favorite) ->
@@ -167,11 +190,73 @@ class PlaybackService : MediaLibraryService() {
         if (songIds.isNotEmpty()) playbackController.playSongIds(songIds)
     }
 
-    private inner class LibraryCallback : MediaLibrarySession.Callback {
+    internal inner class LibraryCallback : MediaLibrarySession.Callback {
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+        ): ListenableFuture<List<MediaItem>> = future {
+            if (!autoEnabled()) return@future emptyList()
+            mediaItems.flatMap { request ->
+                val query = request.requestMetadata.searchQuery
+                val ids = if (query != null) {
+                    searchVisible(query).map { it.id }
+                } else {
+                    val playlistId = request.mediaId.removePrefix(AutoBrowse.PLAYLIST_PREFIX)
+                        .toLongOrNull().takeIf { request.mediaId.startsWith(AutoBrowse.PLAYLIST_PREFIX) }
+                    AutoBrowse.playIds(request.mediaId, snapshot(playlistId))
+                }
+                // The native player resolves these identities again before playing. Never
+                // accept a controller-supplied URI or disclose private storage locations.
+                ids.map { id -> MediaItem.Builder().setMediaId(AutoBrowse.SONG_PREFIX + id).build() }
+            }
+        }
+
+        /**
+         * §9.2 [R9.2-05] (BN-301): the persisted queue and position for the SystemUI resumption
+         * card and a Bluetooth PLAY after process death (Media3 asks only when the player has no
+         * current item). Read from storage, not from the session flow, which is still empty on a
+         * cold start. Read-only: SystemUI asks at boot just to draw its card, so nothing starts
+         * here; playback starts only when the user presses play (autoplay stays off, §17).
+         */
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            applicationScope.launch(Dispatchers.IO) {
+                try {
+                    val answer = PlaybackResumption.build(
+                        queue = queueRepository.observeQueueWithSongs().first(),
+                        state = queueRepository.observePlaybackState().first(),
+                        folders = libraryRepository.observeAllFolders().first(),
+                        persistentQueue = settings.observeValue(SettingsKeys.PERSISTENT_QUEUE).first() != "false",
+                        resumeOnLaunch = settings.observeValue(SettingsKeys.RESUME_ON_LAUNCH).first() != "false",
+                        lockScreenArt = settings.observeValue(SettingsKeys.LOCK_SCREEN_ART).first() != "false",
+                    )
+                    // Media3's own "nothing to resume" answer is an UnsupportedOperationException.
+                    if (answer == null) result.setException(UnsupportedOperationException("Nothing to resume"))
+                    else result.set(answer)
+                } catch (t: Throwable) {
+                    result.setException(t)
+                }
+            }
+            return result
+        }
+
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
+            // Media3 trusts our own UID, system controllers and callers holding
+            // media-control permission. Do not grant transport/library commands
+            // to arbitrary applications just because the service is discoverable.
+            // Media3's own notification controller is not "trusted" by that test on API 35
+            // (D1 emulator run: "Session rejected the connection request"); rejecting it left
+            // the service without a notification or startForeground (BN-104).
+            if (!controller.isTrusted && !session.isMediaNotificationController(controller)) {
+                return MediaSession.ConnectionResult.reject()
+            }
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 .add(SessionCommand(NotificationSlot.JUMP_BACK, Bundle.EMPTY))
                 .add(SessionCommand(NotificationSlot.FAVORITE, Bundle.EMPTY))
@@ -187,11 +272,13 @@ class PlaybackService : MediaLibraryService() {
             controllerInfo: MediaSession.ControllerInfo,
             intent: Intent,
         ): Boolean {
-            val event = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return false
+            val event = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                ?: return false
             if (event.keyCode != KeyEvent.KEYCODE_HEADSETHOOK) return false
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0) return true
             val now = SystemClock.elapsedRealtime()
             headset.onKey(event.action == KeyEvent.ACTION_DOWN, now)?.let { fireHeadset(it) }
+            scheduleHeadsetDeadline()
             return true
         }
 
@@ -209,7 +296,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 NotificationSlot.VARIANT_CYCLE -> playbackController.cycleVariant()
                 else -> return Futures.immediateFuture(
-                    SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED),
+                    SessionResult(SessionError.ERROR_NOT_SUPPORTED),
                 )
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -221,7 +308,7 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<MediaItem>> = future {
             if (!autoEnabled()) {
-                return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED, params)
+                return@future LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED, params)
             }
             LibraryResult.ofItem(rootItem(), params)
         }
@@ -235,7 +322,7 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = future {
             if (!autoEnabled()) {
-                return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED, params)
+                return@future LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED, params)
             }
             val playlistId = parentId.takeIf { it.startsWith(AutoBrowse.PLAYLIST_PREFIX) }
                 ?.removePrefix(AutoBrowse.PLAYLIST_PREFIX)?.toLongOrNull()
@@ -253,12 +340,12 @@ class PlaybackService : MediaLibraryService() {
             mediaId: String,
         ): ListenableFuture<LibraryResult<MediaItem>> = future {
             if (!autoEnabled()) {
-                return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED)
+                return@future LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED)
             }
             val playlistId = mediaId.takeIf { it.startsWith(AutoBrowse.PLAYLIST_PREFIX) }
                 ?.removePrefix(AutoBrowse.PLAYLIST_PREFIX)?.toLongOrNull()
             val node = AutoBrowse.item(mediaId, snapshot(playlistId), tabs())
-                ?: return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE)
+                ?: return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
             LibraryResult.ofItem(node.toMediaItem(), null)
         }
 
@@ -269,7 +356,7 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<Void>> = future {
             if (!autoEnabled()) {
-                return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED, params)
+                return@future LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED, params)
             }
             val count = searchVisible(query).size
             session.notifySearchResultChanged(browser, query, count, params)
@@ -285,7 +372,7 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = future {
             if (!autoEnabled()) {
-                return@future LibraryResult.ofError(LibraryResult.RESULT_ERROR_NOT_SUPPORTED, params)
+                return@future LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED, params)
             }
             val hits = searchVisible(query)
             val window = AutoBrowse.page(

@@ -9,8 +9,8 @@ namespace trackforge {
 /**
  * Per-lane sample-rate converter (§8.1 / §8.6): source rate → engine/stream rate.
  *
- * Quality maps to soxr recipes when TF_HAVE_SOXR:
- *   Fast → SOXR_QQ, Balanced → SOXR_MQ, Audiophile → SOXR_VHQ.
+ * Quality maps to soxr recipes when TF_HAVE_SOXR (§8.6 [R8.6-08], BN-267):
+ *   Fast → SOXR_LQ, Balanced → SOXR_HQ (20-bit), Audiophile → SOXR_VHQ.
  * Without soxr, rates must match (passthrough) or a simple linear interpolator
  * keeps the pipeline audible until prebuilts land.
  *
@@ -59,6 +59,15 @@ public:
     Quality GetQuality() const { return quality_; }
 
     static const char* QualityName(Quality q);
+
+    /**
+     * soxr recipe for [q] (R8.6-08: fast/balanced/audiophile = LQ/HQ/VHQ). The values are soxr.h's
+     * SOXR_LQ (1), SOXR_HQ (= SOXR_20_BITQ, 4) and SOXR_VHQ (= SOXR_28_BITQ, 6); lane_resampler.cpp
+     * static_asserts them when soxr is built in. Header-only so host tests check it without soxr.
+     */
+    static constexpr unsigned long SoxrRecipe(Quality q) {
+        return q == Quality::Fast ? 1ul : (q == Quality::Audiophile ? 6ul : 4ul);
+    }
 
 private:
     void DestroyBackend();

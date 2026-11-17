@@ -11,9 +11,12 @@ import dev.trackforge.player.core.model.LyricsSource
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -50,7 +53,16 @@ class DefaultLyricsRepository @Inject constructor(
             LyricsView(lyrics = row, parsed = row?.body?.let { LrcParser.parse(it) } ?: ParsedLyrics(emptyList(), false))
         }
 
-    override suspend fun resolve(song: Song): Lyrics? {
+    /**
+     * Tag parsing and SAF sibling reads are disk I/O. Callers include Now Playing's
+     * viewModelScope (main), so the work hops here (§21.1 [R21.1-10]; StrictMode caught it on
+     * the D1 emulator run, BN-106). Tests swap it.
+     */
+    internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+
+    override suspend fun resolve(song: Song): Lyrics? = withContext(ioDispatcher) { resolveOnIo(song) }
+
+    private suspend fun resolveOnIo(song: Song): Lyrics? {
         lyricsDao.get(song.id)?.let { return it }
         val embedded = tagExtractor.extract(song.docUri)?.lyrics?.trim().orEmpty()
         if (embedded.isNotEmpty()) {
@@ -69,10 +81,12 @@ class DefaultLyricsRepository @Inject constructor(
         }
         val auto = settings.observeValue(SettingsKeys.AUTO_FETCH_LYRICS).first()
             .ifBlank { "false" }.toBooleanStrictOrNull() ?: false
-        return if (auto) fetch(song) else null
+        return if (auto) fetchOnIo(song) else null
     }
 
-    override suspend fun fetch(song: Song): Lyrics? {
+    override suspend fun fetch(song: Song): Lyrics? = withContext(ioDispatcher) { fetchOnIo(song) }
+
+    private suspend fun fetchOnIo(song: Song): Lyrics? {
         val enabled = settings.observeValue(SettingsKeys.LRCLIB_ENABLED).first()
             .ifBlank { "true" }.toBooleanStrictOrNull() ?: true
         if (!enabled) return null

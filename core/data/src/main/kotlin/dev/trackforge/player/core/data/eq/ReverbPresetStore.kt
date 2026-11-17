@@ -72,13 +72,58 @@ class ReverbPresetStore @Inject constructor(
         return true
     }
 
+    /**
+     * §4.1 R4.1-08 / §12: rewrites `reverb.library` and `reverb.params` payloads that still carry
+     * the legacy 0–1 damping (no `dampingHz`) or a stale built-in copy, so stored values match
+     * what [observeLibrary] / [observeWorking] already serve. Idempotent; true when it wrote.
+     */
+    suspend fun migrateLegacyStorage(): Boolean {
+        var wrote = false
+        val rawLibrary = settings.observeValue(LIBRARY_KEY).first()
+        if (!rawLibrary.isBlank() && rawLibrary != "null") {
+            val stored = runCatching {
+                json.decodeFromString(ListSerializer(ReverbPreset.serializer()), rawLibrary)
+            }.getOrNull()
+            if (stored != null) {
+                val normalized = normalizeLibrary(stored)
+                if (normalized != stored) {
+                    saveLibrary(normalized)
+                    wrote = true
+                }
+            }
+        }
+        val rawWorking = settings.observeValue(WORKING_KEY).first()
+        if (!rawWorking.isBlank() && rawWorking != "null") {
+            val stored = runCatching { json.decodeFromString(ReverbPreset.serializer(), rawWorking) }.getOrNull()
+            if (stored != null && stored.dampingHz == null) {
+                settings.setValue(WORKING_KEY, json.encodeToString(ReverbPreset.serializer(), stored.migrated()))
+                wrote = true
+            }
+        }
+        return wrote
+    }
+
     private fun parseLibrary(raw: String): List<ReverbPreset> {
         if (raw.isBlank() || raw == "null") return ReverbPreset.builtins()
         return try {
-            ensureBuiltins(json.decodeFromString(ListSerializer(ReverbPreset.serializer()), raw))
+            normalizeLibrary(json.decodeFromString(ListSerializer(ReverbPreset.serializer()), raw))
         } catch (_: Throwable) {
             ReverbPreset.builtins()
         }
+    }
+
+    /**
+     * Built-ins are read-only (R12-12, R19.5-01): a stored built-in copy is replaced by the
+     * canonical preset (so the legacy "size 1.0 where absent" rule never shrinks Hall/Cathedral).
+     * User presets get their legacy damping migrated (R4.1-08).
+     */
+    private fun normalizeLibrary(list: List<ReverbPreset>): List<ReverbPreset> {
+        val canonical = ReverbPreset.builtins().associateBy { it.id.lowercase() }
+        return ensureBuiltins(
+            list.map { preset ->
+                if (preset.builtIn) canonical[preset.id.lowercase()] ?: preset.migrated() else preset.migrated()
+            },
+        )
     }
 
     private fun parseWorking(raw: String): ReverbPreset {
@@ -87,7 +132,7 @@ class ReverbPresetStore @Inject constructor(
                 .copy(id = "working", builtIn = false, name = "Working")
         }
         return try {
-            json.decodeFromString(ReverbPreset.serializer(), raw)
+            json.decodeFromString(ReverbPreset.serializer(), raw).migrated()
         } catch (_: Throwable) {
             ReverbPreset.builtins().first { it.id == "studio" }
                 .copy(id = "working", builtIn = false, name = "Working")

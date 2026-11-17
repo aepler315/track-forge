@@ -32,16 +32,19 @@ class PracticeCoordinator(
     suspend fun formantDefault(): Boolean =
         settings.observeValue(SettingsKeys.FORMANT_PRESERVE).first().toBooleanStrictOrNull() ?: true
 
-    /** Effective practice state: in-session override, else stored state folded through memory. */
-    suspend fun current(songId: Long): PracticeState {
+    /**
+     * Effective practice state: in-session override, else stored state folded through memory.
+     * [tagBpm] (the song's `songs.tagBpm`) seeds an unset BPM (§11 [R11-28], BN-261).
+     */
+    suspend fun current(songId: Long, tagBpm: Float? = null): PracticeState {
         val sessionState = _effective.value?.takeIf { it.songId == songId }
-        if (sessionState != null) return sessionState
+        if (sessionState != null) return PracticeMemory.withTagBpm(sessionState, tagBpm)
         val stored = try {
             practiceRepository.observeState(songId).first()
         } catch (_: Throwable) {
             PracticeMemory.defaults(songId, formantDefault())
         }
-        return PracticeMemory.effective(stored, memoryOn(), formantDefault())
+        return PracticeMemory.withTagBpm(PracticeMemory.effective(stored, memoryOn(), formantDefault()), tagBpm)
     }
 
     /** Publish the in-session state without persisting (refreshActiveLoop stays with the caller). */
@@ -59,9 +62,23 @@ class PracticeCoordinator(
         practiceRepository.upsertState(state.copy(lastPositionMs = lastPos))
     }
 
-    /** Wipe stored practice for the song and drop the in-session override. */
+    /**
+     * Wipe stored practice for the song and drop the in-session override. The long-track resume
+     * position (§9 R9-13) is playback memory, not practice state, so it survives the reset.
+     */
     suspend fun resetSong(songId: Long) {
+        val lastPos = try {
+            practiceRepository.observeState(songId).first().lastPositionMs
+        } catch (_: Throwable) {
+            0L
+        }
         practiceRepository.clearSong(songId)
+        if (lastPos > 0L) {
+            try {
+                practiceRepository.setLastPosition(songId, lastPos)
+            } catch (_: Throwable) {
+            }
+        }
         _effective.value = PracticeMemory.defaults(songId, formantDefault())
     }
 
@@ -74,14 +91,17 @@ class PracticeCoordinator(
         if (persist && memoryOn()) persist(state)
     }
 
-    /** Load the stored session for a song; returns its loops for the controller's loop runtime. */
-    suspend fun loadSession(songId: Long): List<PracticeLoop> {
+    /**
+     * Load the stored session for a song; returns its loops for the controller's loop runtime.
+     * [tagBpm] seeds an unset BPM, so the Practice tools and the count-in agree (BN-261).
+     */
+    suspend fun loadSession(songId: Long, tagBpm: Float? = null): List<PracticeLoop> {
         val stored = try {
             practiceRepository.observeState(songId).first()
         } catch (_: Throwable) {
             PracticeMemory.defaults(songId, formantDefault())
         }
-        _effective.value = PracticeMemory.effective(stored, memoryOn(), formantDefault())
+        _effective.value = PracticeMemory.withTagBpm(PracticeMemory.effective(stored, memoryOn(), formantDefault()), tagBpm)
         return try {
             practiceRepository.observeLoops(songId).first()
         } catch (_: Throwable) {
@@ -90,7 +110,7 @@ class PracticeCoordinator(
     }
 
     /** §3.2: resume position for a long track from stored last position, else 0. */
-    suspend fun longTrackResumeMs(song: Song): Long {
+    suspend fun longTrackResumeMs(song: Song, playableDurationMs: Long = song.durationMs): Long {
         val enabled = settings.observeValue(SettingsKeys.LONG_TRACK_MEMORY).first() != "false"
         val minutes = settings.observeValue(SettingsKeys.LONG_TRACK_THRESHOLD_MIN).first()
             .toIntOrNull() ?: LongTrackMemory.DEFAULT_THRESHOLD_MIN
@@ -100,7 +120,7 @@ class PracticeCoordinator(
             0L
         }
         return LongTrackMemory.resumePositionMs(
-            durationMs = song.durationMs,
+            durationMs = playableDurationMs,
             lastPositionMs = last,
             thresholdMs = minutes * 60_000L,
             enabled = enabled,
@@ -108,12 +128,12 @@ class PracticeCoordinator(
     }
 
     /** §3.2: store the long-track position if it qualifies; swallow storage errors. */
-    suspend fun storeLongTrackPosition(song: Song, positionMs: Long) {
+    suspend fun storeLongTrackPosition(song: Song, positionMs: Long, playableDurationMs: Long = song.durationMs) {
         val enabled = settings.observeValue(SettingsKeys.LONG_TRACK_MEMORY).first() != "false"
         val minutes = settings.observeValue(SettingsKeys.LONG_TRACK_THRESHOLD_MIN).first()
             .toIntOrNull() ?: LongTrackMemory.DEFAULT_THRESHOLD_MIN
         val stored = LongTrackMemory.storePositionMs(
-            durationMs = song.durationMs,
+            durationMs = playableDurationMs,
             positionMs = positionMs,
             thresholdMs = minutes * 60_000L,
             enabled = enabled,

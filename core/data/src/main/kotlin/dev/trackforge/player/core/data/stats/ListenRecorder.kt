@@ -4,11 +4,13 @@ import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.privacy.PrivacyController
+import dev.trackforge.player.core.model.PlayEndReason
 import dev.trackforge.player.core.model.VariantMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.UUID
+import android.os.SystemClock
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -24,18 +26,22 @@ enum class ListenEndReason { NATURAL, SKIP, STOP }
  * Privacy / incognito / unrevealed-PRIVATE drop happens here (§14 / §16); EXCL_STATS is applied
  * in [StatsRepository.recordPlayEvent]. Dashboards and scrobbling are M4.
  */
+open class ListeningClock @Inject constructor() { open fun nowMs(): Long = SystemClock.elapsedRealtime() }
+
 @Singleton
 class ListenRecorder @Inject constructor(
     private val stats: StatsRepository,
     private val privacy: PrivacyController,
     private val library: LibraryRepository,
     @ApplicationScope private val scope: CoroutineScope,
+    private val clock: ListeningClock = ListeningClock(),
 ) {
     private val sessionId: String = UUID.randomUUID().toString()
 
     @Volatile
     private var open: OpenListen? = null
 
+    @Synchronized
     fun begin(
         songId: Long,
         folderId: Long,
@@ -48,14 +54,29 @@ class ListenRecorder @Inject constructor(
             folderId = folderId,
             startedAt = startedAt,
             durationMs = durationMs.coerceAtLeast(0L),
+            tickMs = clock.nowMs(),
+            suppressionGeneration = privacy.suppressionGeneration,
+            suppressed = privacy.state.value.incognito,
         )
     }
 
-    /**
-     * Closes the open listen. Natural end uses the duration captured at [begin] (engine position
-     * may already be the next track after a gapless promote). Skip / stop use [positionMs] clamped
-     * to that duration. Zero-ms listens write nothing.
-     */
+    /** Wall-clock listening is independent of source position, tempo and loops. */
+    @Synchronized
+    fun onTransport(active: Boolean) {
+        val current = open ?: return
+        accrue(current)
+        current.active = active
+        current.suppressed = current.suppressed || privacy.state.value.incognito ||
+            current.suppressionGeneration != privacy.suppressionGeneration
+    }
+
+    private fun accrue(current: OpenListen) {
+        val now = clock.nowMs()
+        if (current.active) current.listenedMs += (now - current.tickMs).coerceAtLeast(0)
+        current.tickMs = now
+    }
+
+    @Synchronized
     fun finish(
         reason: ListenEndReason,
         positionMs: Long,
@@ -69,19 +90,16 @@ class ListenRecorder @Inject constructor(
     ) {
         val snap = open ?: return
         open = null
-        val listened = when (reason) {
-            ListenEndReason.NATURAL ->
-                snap.durationMs.takeIf { it > 0L } ?: positionMs.coerceAtLeast(0L)
-            ListenEndReason.SKIP, ListenEndReason.STOP -> {
-                val raw = positionMs.coerceAtLeast(0L)
-                if (snap.durationMs > 0L) raw.coerceAtMost(snap.durationMs) else raw
-            }
-        }
-        if (listened <= 0L) return
-        val skippedAtMs = if (reason == ListenEndReason.SKIP) listened else null
+        accrue(snap)
+        val listened = snap.listenedMs
+        if (listened <= 0L || snap.suppressed || snap.suppressionGeneration != privacy.suppressionGeneration) return
+        val skippedAtMs = if (reason == ListenEndReason.SKIP) positionMs.coerceAtLeast(0).let {
+            if (snap.durationMs > 0) it.coerceAtMost(snap.durationMs) else it
+        } else null
         val privacyNow = privacy.state.value
         scope.launch {
             val folders = library.observeAllFolders().first()
+            if (folders.none { it.id == snap.folderId }) return@launch
             val songIsPrivate = snap.folderId in PrivacyFilter.privateFolderIds(folders)
             val suppress = PrivacyFilter.suppressStats(
                 incognito = privacyNow.incognito,
@@ -103,6 +121,11 @@ class ListenRecorder @Inject constructor(
                     contextType = contextType,
                     contextId = contextId,
                     sessionId = sessionId,
+                    endReason = when (reason) {
+                        ListenEndReason.NATURAL -> PlayEndReason.NATURAL
+                        ListenEndReason.SKIP -> PlayEndReason.SKIP
+                        ListenEndReason.STOP -> PlayEndReason.STOP
+                    },
                     incognito = privacyNow.incognito,
                 ),
             )
@@ -114,5 +137,10 @@ class ListenRecorder @Inject constructor(
         val folderId: Long,
         val startedAt: Long,
         val durationMs: Long,
+        var tickMs: Long,
+        val suppressionGeneration: Long,
+        var suppressed: Boolean,
+        var active: Boolean = false,
+        var listenedMs: Long = 0,
     )
 }

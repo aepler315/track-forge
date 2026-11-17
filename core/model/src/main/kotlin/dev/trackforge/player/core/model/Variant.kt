@@ -1,9 +1,10 @@
 package dev.trackforge.player.core.model
 
 import androidx.room.Entity
+import androidx.room.Index
 
 /** A matched non-stem variant of a song (§4/§6), e.g. its instrumental. */
-@Entity(tableName = "variants", primaryKeys = ["songId", "type"])
+@Entity(tableName = "variants", primaryKeys = ["songId", "type"], indices = [Index("docUri")])
 data class Variant(
     val songId: Long,
     val type: VariantType,
@@ -13,4 +14,11 @@ data class Variant(
     val bitDepth: Int? = null,
     val durationMs: Long? = null,
     val status: VariantStatus = VariantStatus.OK,
+    /** §4 [R4-01] portable identity: owning (INSTRUMENTAL) root; [docUri] is a cache. Null = not resolved yet. */
+    val rootId: Long? = null,
+    /** Root-relative path (original case, NFC, `/`-separated). Null = not resolved yet. */
+    val relPath: String? = null,
+    /** §5 [R5-10] quick-diff identity at the last tag read; null = not recorded (pre-v11 row). */
+    val fileSize: Long? = null,
+    val fileMtime: Long? = null,
 )

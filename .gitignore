@@ -17,12 +17,15 @@
 /core/*/build/
 /engine/*/build/
 /feature/*/build/
+/build-logic/build/
 /build-ohl/
 # Kotlin compiler session files
 .kotlin/
 
 # Local gradle log dumps
 gradle-*.txt
+diagnostics-*.log
+diagnostics-*.exit
 
 # FFmpeg / soxr source/build scratch (prebuilts/*.so + include/ are vendored)
 /engine/audio/src/main/cpp/third_party/ffmpeg/.src/
@@ -31,6 +34,11 @@ gradle-*.txt
 /engine/audio/src/main/cpp/third_party/ffmpeg/prebuilts/*/LICENSE_REPORT.txt
 /engine/audio/src/main/cpp/third_party/soxr/.src/
 /engine/audio/src/main/cpp/third_party/soxr/.build/
+/engine/audio/src/main/cpp/third_party/taglib/.src/
+/engine/audio/src/main/cpp/third_party/taglib/.build/
+# Unstripped prebuilt copies (BN-250): ~43 MB, archived by :app:packagePrebuiltNativeSymbols
+/engine/audio/src/main/cpp/third_party/ffmpeg/symbols/
+/engine/audio/src/main/cpp/third_party/taglib/symbols/
 /.cache/
 
 # Local AI-agent tooling state (session notes, worktree copies)

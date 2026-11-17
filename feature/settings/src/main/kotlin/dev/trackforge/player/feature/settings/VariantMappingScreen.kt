@@ -35,7 +35,9 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.folders.MusicRoots
 import dev.trackforge.player.core.data.folders.VariantMapping
+import dev.trackforge.player.core.data.scan.ScanMode
 import dev.trackforge.player.core.data.scan.ScanScheduler
+import dev.trackforge.player.core.data.scan.ScanTrigger
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootType
 import kotlinx.coroutines.flow.SharingStarted
@@ -63,7 +65,7 @@ class VariantMappingViewModel @Inject constructor(
         if (next == roots.value) return
         viewModelScope.launch {
             next.forEach { library.addRoot(it) }
-            scanScheduler.scanNow()
+            scanScheduler.scan(ScanMode.QUICK, ScanTrigger.USER)
         }
     }
 }

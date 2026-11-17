@@ -25,6 +25,7 @@ import javax.inject.Singleton
 /**
  * Scans stem audio for lead/trail silence and writes a portable audit log into
  * each STEMS root at `.trackforge/stem-silence.json` (+ optional .md summary).
+ * An existing log is merged, not overwritten ([StemSilenceLogMerger]).
  */
 @Singleton
 class StemSilenceAudit @Inject constructor(
@@ -83,10 +84,14 @@ class StemSilenceAudit @Inject constructor(
                 if (roots.size == 1) allSets else emptyList()
             }
             val entries = mutableListOf<StemSilenceEntry>()
+            val auditedRelPaths = mutableSetOf<String>()
 
             for (set in sets) {
                 val stems = bySet[set.id].orEmpty()
                 for (stem in stems) {
+                    val relPath = set.dirRelPath.trimEnd('/') + "/" +
+                        stem.docUri.substringAfterLast('/').substringBefore('#')
+                    auditedRelPaths += relPath
                     val durationMs = stem.durationMs ?: 0L
                     val measure = if (durationMs > 0L && stem.docUri.isNotBlank()) {
                         try {
@@ -117,8 +122,7 @@ class StemSilenceAudit @Inject constructor(
                     )
                     if (measure.leadMs <= 0L && measure.trailMs <= 0L) continue
                     entries += StemSilenceEntry(
-                        relPath = set.dirRelPath.trimEnd('/') + "/" +
-                            stem.docUri.substringAfterLast('/').substringBefore('#'),
+                        relPath = relPath,
                         docUri = stem.docUri,
                         fileSizeBytes = size,
                         durationMs = durationMs,
@@ -126,21 +130,26 @@ class StemSilenceAudit @Inject constructor(
                         trailSilenceMs = measure.trailMs,
                         activeMs = active,
                         estimatedSavingsBytes = savings,
-                        status = if (savings > 0) "candidate" else "ignored",
+                        status = if (savings > 0) {
+                            StemSilenceLogMerger.STATUS_CANDIDATE
+                        } else {
+                            StemSilenceLogMerger.STATUS_IGNORED
+                        },
                     )
                 }
             }
 
-            val log = StemSilenceLog(
+            val fresh = StemSilenceLog(
                 thresholdDb = thresholdDb,
                 maxTrimMsPerEnd = maxTrimMs,
                 updatedAtEpochMs = System.currentTimeMillis(),
                 entries = entries.sortedByDescending { it.estimatedSavingsBytes },
             )
+            val log = StemSilenceLogMerger.merge(readLog(root.treeUri), fresh, auditedRelPaths)
             if (writeLog(root.treeUri, log)) {
                 written++
             }
-            totalEntries += entries.size
+            totalEntries += log.entries.size
             totalSavings += log.totalEstimatedSavingsBytes
         }
 
@@ -159,6 +168,33 @@ class StemSilenceAudit @Inject constructor(
                 it.statSize.coerceAtLeast(0L)
             } ?: 0L
         }.getOrDefault(0L)
+    }
+
+    /** Existing log under the root, or null when absent/unreadable (a corrupt log is replaced). */
+    private fun readLog(treeUri: String): StemSilenceLog? = try {
+        val tree = Uri.parse(treeUri)
+        findRelative(tree, StemSilenceLog.REL_PATH_JSON)?.let { uri ->
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                json.decodeFromString(StemSilenceLog.serializer(), input.readBytes().toString(Charsets.UTF_8))
+            }
+        }
+    } catch (t: Throwable) {
+        Timber.w(t, "Unreadable stem silence log under %s; it will be replaced", treeUri)
+        null
+    }
+
+    private fun findRelative(treeUri: Uri, relativePath: String): Uri? {
+        val segments = relativePath.split('/').filter { it.isNotEmpty() }
+        if (segments.isEmpty()) return null
+        var docId = if (DocumentsContract.isDocumentUri(context, treeUri)) {
+            DocumentsContract.getDocumentId(treeUri)
+        } else {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        }
+        for (name in segments) {
+            docId = findChild(treeUri, docId, name) ?: return null
+        }
+        return DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
     }
 
     private fun writeLog(treeUri: String, log: StemSilenceLog): Boolean {
@@ -223,6 +259,18 @@ class StemSilenceAudit @Inject constructor(
         isDir: Boolean,
         mime: String = "application/octet-stream",
     ): String? {
+        findChild(treeUri, parentDocId, displayName)?.let { return it }
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+        val created = DocumentsContract.createDocument(
+            context.contentResolver,
+            parentUri,
+            if (isDir) DocumentsContract.Document.MIME_TYPE_DIR else mime,
+            displayName,
+        ) ?: return null
+        return DocumentsContract.getDocumentId(created)
+    }
+
+    private fun findChild(treeUri: Uri, parentDocId: String, displayName: String): String? {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         context.contentResolver.query(
             childrenUri,
@@ -242,14 +290,7 @@ class StemSilenceAudit @Inject constructor(
                 }
             }
         }
-        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-        val created = DocumentsContract.createDocument(
-            context.contentResolver,
-            parentUri,
-            if (isDir) DocumentsContract.Document.MIME_TYPE_DIR else mime,
-            displayName,
-        ) ?: return null
-        return DocumentsContract.getDocumentId(created)
+        return null
     }
 
     companion object {

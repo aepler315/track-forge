@@ -1,37 +1,47 @@
 package dev.trackforge.player.core.data.scan
 
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
-import dev.trackforge.player.core.database.dao.FolderDao
-import dev.trackforge.player.core.database.dao.RootDao
-import dev.trackforge.player.core.database.dao.SongDao
-import dev.trackforge.player.core.database.dao.StemDao
-import dev.trackforge.player.core.database.dao.StemRegistryDao
-import dev.trackforge.player.core.database.dao.StemSetDao
-import dev.trackforge.player.core.database.dao.VariantDao
+import dev.trackforge.player.core.data.waveform.DefaultWaveformPregenerator
+import dev.trackforge.player.core.data.waveform.WaveformRepository
+import dev.trackforge.player.core.database.AppDatabase
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootType
-import dev.trackforge.player.core.model.Song
-import dev.trackforge.player.core.model.Stem
 import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.TagMaskField
-import dev.trackforge.player.core.data.waveform.DefaultWaveformPregenerator
-import dev.trackforge.player.core.data.waveform.WaveformRepository
 import dev.trackforge.player.core.model.VariantType
-import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
-import io.mockk.slot
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.test.runTest
-import org.junit.jupiter.api.Test
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
-/** Exercises the full §5/§6 scanner wiring (tree walk, normKey matching, stem canonicalization) with fakes — no Room needed. */
+/**
+ * Exercises the full §5/§6 scanner wiring (tree walk, normKey matching, stem canonicalization,
+ * tag-mask derivation) against a real in-memory Room database.
+ */
+@RunWith(RobolectricTestRunner::class)
 class FolderScannerTest {
 
-    private val mainRoot = Root(id = 1, type = RootType.MAIN, treeUri = "main")
-    private val instrumentalRoot = Root(id = 2, type = RootType.INSTRUMENTAL, treeUri = "inst")
-    private val stemsRoot = Root(id = 3, type = RootType.STEMS, treeUri = "stems")
+    private lateinit var db: AppDatabase
+
+    @Before
+    fun setUp() {
+        db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
 
     private val tree = mapOf(
         "main" to listOf(dir("main/Avenged Sevenfold", "Avenged Sevenfold")),
@@ -60,180 +70,76 @@ class FolderScannerTest {
             ),
         ),
         "stems/Avenged Sevenfold (Stems)/City Of Evil (Stems)/04 Bat Country (Stems)" to listOf(
-            file(
-                "stems/.../04 Bat Country (Stems)/04 Bat Country (Bass).flac",
-                "04 Bat Country (Bass).flac",
-            ),
-            file(
-                "stems/.../04 Bat Country (Stems)/04 Bat Country (Drums).flac",
-                "04 Bat Country (Drums).flac",
-            ),
+            file("stems/.../04 Bat Country (Stems)/04 Bat Country (Bass).flac", "04 Bat Country (Bass).flac"),
+            file("stems/.../04 Bat Country (Stems)/04 Bat Country (Drums).flac", "04 Bat Country (Drums).flac"),
         ),
     )
 
     @Test
-    fun `scanAll matches the Bat Country instrumental and stems to the main song`() = runTest {
-        var capturedMainSong: Song? = null
-
-        val rootDao = mockk<RootDao> {
-            coEvery { getAllEnabled() } returns listOf(mainRoot, instrumentalRoot, stemsRoot)
-        }
-        var nextFolderId = 100L
-        val folderDao = mockk<FolderDao> {
-            coEvery { findByRelPath(any(), any()) } returns null
-            coEvery { getAll() } returns emptyList()
-            // A distinct id per folder, like real autoIncrement — a fixed constant here previously
-            // gave the "Avenged Sevenfold" folder and its "City Of Evil" child the same id, which
-            // (once FolderScanner started keying an ancestor-walk cache by that id) made the child
-            // parentId-point at itself and infinite-loop effectiveDisabledTagFields.
-            coEvery { upsert(any()) } answers { nextFolderId++ }
-        }
-        val songDao = mockk<SongDao> {
-            coEvery { findByDocUri(any()) } returns null
-            coEvery { getByRoot(any()) } returns emptyList()
-            coEvery { upsert(any()) } answers {
-                val song = firstArg<Song>()
-                capturedMainSong = song
-                42L
-            }
-            coEvery { findByNormKey(any()) } answers {
-                capturedMainSong?.takeIf { it.normKey == firstArg<String>() }?.copy(id = 42L)
-            }
-        }
-        val variantDao = mockk<VariantDao> {
-            coEvery { findByDocUri(any()) } returns null
-            coEvery { upsert(any()) } returns Unit
-        }
-        val stemSetDao = mockk<StemSetDao> {
-            coEvery { getBySong(any()) } returns null
-            coEvery { findByDirDocUri(any()) } returns null
-            coEvery { upsert(any()) } returns 7L
-        }
-        val stemDao = mockk<StemDao> {
-            coEvery { deleteByStemSet(any()) } returns Unit
-            coEvery { upsertAll(any()) } returns listOf(1L, 2L)
-        }
-        val stemRegistryDao = mockk<StemRegistryDao> {
-            coEvery { observeAll() } returns flowOf(
-                listOf(
-                    StemRegistryEntry("Bass", "bass", 0, 0),
-                    StemRegistryEntry("Drums", "drum", 0, 1),
-                ),
-            )
-        }
-
-        val scanner = FolderScanner(
-            fileTreeSource = FakeFileTreeSource(tree),
-            tagExtractor = NullTagExtractor(),
-            rootDao = rootDao,
-            folderDao = folderDao,
-            songDao = songDao,
-            variantDao = variantDao,
-            stemSetDao = stemSetDao,
-            stemDao = stemDao,
-            stemRegistryDao = stemRegistryDao,
-            settingsRepository = fakeSettingsRepository(),
-            libraryHealthDao = mockk(relaxed = true),
+    fun `scanAll matches the Bat Country instrumental and stems to the main song`() = runBlocking<Unit> {
+        db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
+        db.rootDao().upsert(Root(type = RootType.INSTRUMENTAL, treeUri = "inst", sortOrder = 1))
+        db.rootDao().upsert(Root(type = RootType.STEMS, treeUri = "stems", sortOrder = 2))
+        db.stemRegistryDao().upsertAll(
+            listOf(StemRegistryEntry("Bass", "bass", 0, 0), StemRegistryEntry("Drums", "drum", 0, 1)),
         )
 
-        scanner.scanAll()
+        db.scanner(FakeFileTreeSource(tree)).scanAll()
 
-        assertThat(capturedMainSong?.normKey).isEqualTo("avenged sevenfold/city of evil/04 bat country")
-
-        coVerify {
-            variantDao.upsert(match { it.songId == 42L && it.type == VariantType.INSTRUMENTAL })
-        }
-
-        val stemsSlot = slot<List<Stem>>()
-        coVerify { stemDao.upsertAll(capture(stemsSlot)) }
-        assertThat(stemsSlot.captured.map { it.canonicalName }).containsExactly("Bass", "Drums")
-        assertThat(stemsSlot.captured).isNotEmpty()
-        stemsSlot.captured.forEach { assertThat(it.stemSetId).isEqualTo(7L) }
+        val song = db.songDao().observeAll().first().single()
+        assertThat(song.normKey).isEqualTo("avenged sevenfold/city of evil/04 bat country")
+        val variant = db.variantDao().getBySong(song.id).single()
+        assertThat(variant.type).isEqualTo(VariantType.INSTRUMENTAL)
+        val set = db.stemSetDao().getBySong(song.id)!!
+        assertThat(db.stemDao().getByStemSet(set.id).map { it.canonicalName }).containsExactly("Bass", "Drums")
     }
 
     @Test
-    fun `tag-masked fields are derived from the folder path instead of the untrusted embedded tag`() = runTest {
-        val tree = mapOf(
+    fun `tag-masked fields are derived from the folder path instead of the untrusted embedded tag`() = runBlocking<Unit> {
+        val rootId = db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main"))
+        val artistId = db.folderDao().upsert(Folder(rootId = rootId, relPath = "Artist"))
+        db.folderDao().upsert(
+            Folder(
+                rootId = rootId,
+                relPath = "Artist/Album (1999)",
+                parentId = artistId,
+                disabledTagFields = setOf(
+                    TagMaskField.TITLE,
+                    TagMaskField.ARTIST,
+                    TagMaskField.ALBUM,
+                    TagMaskField.TRACK,
+                    TagMaskField.YEAR,
+                    TagMaskField.GENRE,
+                ),
+            ),
+        )
+        val maskedTree = mapOf(
             "main" to listOf(dir("main/Artist", "Artist")),
             "main/Artist" to listOf(dir("main/Artist/Album (1999)", "Album (1999)")),
-            "main/Artist/Album (1999)" to listOf(
-                file("main/Artist/Album (1999)/04 Song.flac", "04 Song.flac"),
-            ),
+            "main/Artist/Album (1999)" to listOf(file("main/Artist/Album (1999)/04 Song.flac", "04 Song.flac")),
         )
-        var capturedSong: Song? = null
-
-        val maskedFolder = Folder(
-            id = 5,
-            rootId = 1,
-            relPath = "Artist/Album (1999)",
-            disabledTagFields = setOf(
-                TagMaskField.TITLE,
-                TagMaskField.ARTIST,
-                TagMaskField.ALBUM,
-                TagMaskField.TRACK,
-                TagMaskField.YEAR,
-                TagMaskField.GENRE,
-            ),
-        )
-        val rootDao = mockk<RootDao> {
-            coEvery { getAllEnabled() } returns listOf(mainRoot)
-        }
-        val folderDao = mockk<FolderDao> {
-            coEvery { getAll() } returns listOf(maskedFolder)
-            coEvery { findByRelPath(1, "Artist/Album (1999)") } returns maskedFolder
-        }
-        val songDao = mockk<SongDao> {
-            coEvery { findByDocUri(any()) } returns null
-            coEvery { findByNormKey(any()) } returns null
-            coEvery { getByRoot(any()) } returns emptyList()
-            coEvery { upsert(any()) } answers {
-                capturedSong = firstArg<Song>()
-                1L
-            }
-        }
-        val stemRegistryDao = mockk<StemRegistryDao> {
-            coEvery { observeAll() } returns flowOf(emptyList())
-            // An empty registry makes scanAll() seed it — stub the seed call, not just the read.
-            coEvery { upsertAll(any()) } returns Unit
-        }
-        val tagExtractor = object : TagExtractor {
-            override suspend fun extract(docUri: String) = ExtractedTags(
-                title = "WRONG TITLE",
-                artist = "WRONG ARTIST",
-                albumArtist = "WRONG ALBUM ARTIST",
-                album = "WRONG ALBUM",
-                trackNo = 99,
-                trackTotal = 12,
-                discNo = 1,
-                year = 1800,
-                genre = "WRONG GENRE",
-                composer = "Real Composer",
-                comment = "Real Comment",
-                durationMs = 200_000,
-                codec = "FLAC",
-                sampleRate = 44_100,
-                bitrate = 900,
-                channels = 2,
-            )
-        }
-
-        val scanner = FolderScanner(
-            fileTreeSource = FakeFileTreeSource(tree),
-            tagExtractor = tagExtractor,
-            rootDao = rootDao,
-            folderDao = folderDao,
-            songDao = songDao,
-            variantDao = mockk(relaxed = true),
-            stemSetDao = mockk(relaxed = true),
-            stemDao = mockk(relaxed = true),
-            stemRegistryDao = stemRegistryDao,
-            settingsRepository = fakeSettingsRepository(),
-            libraryHealthDao = mockk(relaxed = true),
+        val bogus = ExtractedTags(
+            title = "WRONG TITLE",
+            artist = "WRONG ARTIST",
+            albumArtist = "WRONG ALBUM ARTIST",
+            album = "WRONG ALBUM",
+            trackNo = 99,
+            trackTotal = 12,
+            discNo = 1,
+            year = 1800,
+            genre = "WRONG GENRE",
+            composer = "Real Composer",
+            comment = "Real Comment",
+            durationMs = 200_000,
+            codec = "FLAC",
+            sampleRate = 44_100,
+            bitrate = 900,
+            channels = 2,
         )
 
-        scanner.scanAll()
+        db.scanner(FakeFileTreeSource(maskedTree), tagExtractor = CountingTagExtractor(default = bogus)).scanAll()
 
-        val song = requireNotNull(capturedSong)
+        val song = db.songDao().observeAll().first().single()
         assertThat(song.title).isEqualTo("Song")
         assertThat(song.artist).isEqualTo("Artist")
         assertThat(song.album).isEqualTo("Album (1999)")
@@ -247,119 +153,44 @@ class FolderScannerTest {
     }
 
     @Test
-    fun `a tag mask set on an ancestor folder applies to descendant folders' files too`() = runTest {
-        val tree = mapOf(
+    fun `a tag mask set on an ancestor folder applies to descendant folders' files too`() = runBlocking<Unit> {
+        val rootId = db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main"))
+        val artistId = db.folderDao().upsert(
+            Folder(rootId = rootId, relPath = "Artist", disabledTagFields = setOf(TagMaskField.ARTIST)),
+        )
+        db.folderDao().upsert(Folder(rootId = rootId, relPath = "Artist/Album", parentId = artistId))
+        val nested = mapOf(
             "main" to listOf(dir("main/Artist", "Artist")),
             "main/Artist" to listOf(dir("main/Artist/Album", "Album")),
             "main/Artist/Album" to listOf(file("main/Artist/Album/01 Song.flac", "01 Song.flac")),
         )
-        var capturedSong: Song? = null
 
-        val artistFolder = Folder(id = 10, rootId = 1, relPath = "Artist", disabledTagFields = setOf(TagMaskField.ARTIST))
-        val albumFolder = Folder(id = 11, rootId = 1, relPath = "Artist/Album", parentId = 10)
+        db.scanner(FakeFileTreeSource(nested)).scanAll()
 
-        val rootDao = mockk<RootDao> {
-            coEvery { getAllEnabled() } returns listOf(mainRoot)
-        }
-        val folderDao = mockk<FolderDao> {
-            coEvery { getAll() } returns listOf(artistFolder, albumFolder)
-            coEvery { findByRelPath(1, "Artist/Album") } returns albumFolder
-        }
-        val songDao = mockk<SongDao> {
-            coEvery { findByDocUri(any()) } returns null
-            coEvery { findByNormKey(any()) } returns null
-            coEvery { getByRoot(any()) } returns emptyList()
-            coEvery { upsert(any()) } answers {
-                capturedSong = firstArg<Song>()
-                1L
-            }
-        }
-        val stemRegistryDao = mockk<StemRegistryDao> {
-            coEvery { observeAll() } returns flowOf(emptyList())
-            // An empty registry makes scanAll() seed it — stub the seed call, not just the read.
-            coEvery { upsertAll(any()) } returns Unit
-        }
-
-        val scanner = FolderScanner(
-            fileTreeSource = FakeFileTreeSource(tree),
-            tagExtractor = NullTagExtractor(),
-            rootDao = rootDao,
-            folderDao = folderDao,
-            songDao = songDao,
-            variantDao = mockk(relaxed = true),
-            stemSetDao = mockk(relaxed = true),
-            stemDao = mockk(relaxed = true),
-            stemRegistryDao = stemRegistryDao,
-            settingsRepository = fakeSettingsRepository(),
-            libraryHealthDao = mockk(relaxed = true),
-        )
-
-        scanner.scanAll()
-
-        val song = requireNotNull(capturedSong)
-        // Neither the file's tags (NullTagExtractor returns empty tags) nor the Album folder's own
-        // mask (empty) disable ARTIST; only the Artist ancestor's mask does.
-        assertThat(song.artist).isEqualTo("Artist")
+        // Neither the file's tags nor the Album folder's own (empty) mask disable ARTIST; only
+        // the Artist ancestor's mask does.
+        assertThat(db.songDao().observeAll().first().single().artist).isEqualTo("Artist")
     }
 
     @Test
-    fun `scanAll pregenerates waveforms when the setting is on`() = runTest {
-        val playable = Song(
-            id = 9,
-            folderId = 1,
-            normKey = "artist/album/song",
-            fileName = "Song.flac",
-            docUri = "main/Artist/Song.flac",
-            title = "Song",
-            artist = "Artist",
-            albumArtist = null,
-            album = "Album",
-            durationMs = 1_000,
-        )
-        val rootDao = mockk<RootDao> {
-            coEvery { getAllEnabled() } returns listOf(mainRoot)
-        }
-        val folderDao = mockk<FolderDao> {
-            coEvery { getAll() } returns emptyList()
-            coEvery { findByRelPath(any(), any()) } returns null
-            coEvery { upsert(any()) } returns 1L
-        }
-        val songDao = mockk<SongDao> {
-            coEvery { findByDocUri(any()) } returns null
-            coEvery { findByNormKey(any()) } returns null
-            coEvery { getByRoot(any()) } returns listOf(playable)
-            coEvery { upsert(any()) } returns 9L
-            coEvery { markMissing(any()) } returns Unit
-        }
-        val stemRegistryDao = mockk<StemRegistryDao> {
-            coEvery { observeAll() } returns flowOf(emptyList())
-            coEvery { upsertAll(any()) } returns Unit
-        }
+    fun `scanAll pregenerates waveforms when the setting is on`() = runBlocking<Unit> {
+        db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main"))
         val settings = fakeSettingsRepository(
             extras = mapOf("practice.waveformGeneration" to DefaultWaveformPregenerator.MODE_PREGENERATE),
         )
         val repo = mockk<WaveformRepository>(relaxed = true)
-        val scanner = FolderScanner(
-            fileTreeSource = FakeFileTreeSource(
-                mapOf(
-                    "main" to listOf(dir("main/Artist", "Artist")),
-                    "main/Artist" to listOf(file("main/Artist/Song.flac", "Song.flac")),
-                ),
-            ),
-            tagExtractor = NullTagExtractor(),
-            rootDao = rootDao,
-            folderDao = folderDao,
-            songDao = songDao,
-            variantDao = mockk(relaxed = true),
-            stemSetDao = mockk(relaxed = true),
-            stemDao = mockk(relaxed = true),
-            stemRegistryDao = stemRegistryDao,
-            settingsRepository = settings,
-            libraryHealthDao = mockk(relaxed = true),
-            waveformPregenerator = DefaultWaveformPregenerator(repo, settings),
+        val songTree = mapOf(
+            "main" to listOf(dir("main/Artist", "Artist")),
+            "main/Artist" to listOf(file("main/Artist/Song.flac", "Song.flac")),
         )
 
-        scanner.scanAll()
-        coVerify { repo.loadPeaks(playable, false) }
+        db.scanner(
+            FakeFileTreeSource(songTree),
+            settings = settings,
+            waveformPregenerator = DefaultWaveformPregenerator(repo, settings),
+        ).scanAll()
+
+        val song = db.songDao().observeAll().first().single()
+        coVerify { repo.loadPeaks(match { it.id == song.id }, false) }
     }
 }

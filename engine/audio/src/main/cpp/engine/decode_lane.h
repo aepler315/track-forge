@@ -2,6 +2,7 @@
 
 #include "lane_resampler.h"
 #include "spsc_ring.h"
+#include "realtime_handoff.h"
 
 #include <atomic>
 #include <cstdint>
@@ -54,6 +55,25 @@ public:
     void Start();
     void Stop();
     void Seek(int64_t position_ms);
+    /**
+     * Sample-accurate seek in source frames (§8.4 R8.4-05). The worker seeks at or
+     * before the target minus codec pre-roll, decodes, and discards by pts so the
+     * first emitted sample is exactly [source_frame].
+     */
+    void SeekFrame(int64_t source_frame);
+    /**
+     * Optional window end in source frames (cue end / play-window end, §8.2 / §8.7).
+     * The decoder emits nothing at or past it and reports EOS there, so a gapless
+     * promotion joins exactly at that sample. −1 clears. Set before Start().
+     */
+    void SetEndFrame(int64_t source_frame);
+    void SetEndMs(int64_t end_ms);
+    int64_t EndFrame() const { return end_frame_.load(std::memory_order_acquire); }
+    /**
+     * Drop buffered PCM and decode again from the current (not yet consumed)
+     * source frame, e.g. after the end moved earlier than what was already decoded.
+     */
+    void Redecode() { SeekFrame(CurrentSourceFrame()); }
     void Release();
 
     /** Consumer: pull up to [frames] of interleaved float stereo into [out] (engine rate). */
@@ -66,15 +86,38 @@ public:
     int SourceSampleRate() const { return source_rate_.load(std::memory_order_acquire); }
 
     int Channels() const { return channels_.load(std::memory_order_acquire); }
+    /** DSD source decoded to PCM in the worker (§8.2); SourceSampleRate() is the PCM rate. */
+    bool IsDsd() const { return dsd_.load(std::memory_order_acquire); }
     bool IsOpen() const { return open_.load(std::memory_order_acquire); }
     bool DecodeFailed() const { return decode_failed_.load(std::memory_order_acquire); }
+    bool Drained() const { return Eos() && !SeekPending() && ring_->available_read() == 0; }
+    bool Ready(int frames) const { return !test_stalled_.load(std::memory_order_acquire) && !SeekPending() && (eos_.load(std::memory_order_acquire) || ring_->available_read() >= static_cast<size_t>(frames) * kEngineChannels); }
+    bool SeekPending() const { return seek_generation_.load(std::memory_order_acquire) != seek_ack_.load(std::memory_order_acquire); }
     bool Eos() const { return eos_.load(std::memory_order_acquire); }
+    /**
+     * True once the consumer has pulled decoded PCM from this lane since it was
+     * opened (a seek or pause does not clear it). A lane that has never sounded may
+     * be re-decoded under a new window end without anything audible changing.
+     */
+    bool HasSounded() const { return sounded_.load(std::memory_order_acquire); }
+    /** Host tests: report not-ready (a decode that fell behind) while set. */
+    void SetStalledForTest(bool stalled) { test_stalled_.store(stalled, std::memory_order_release); }
 
     /**
      * Source-time position (ms). At 1.0× tempo this equals engine-time when rates
      * are correctly matched via soxr (§8.5 / §8.6).
      */
     int64_t PositionMs() const;
+
+    /**
+     * §8.3 ring sizing: capacity = nextPow2(rate × 2 ch × 0.75 s), so at least
+     * 500 ms stays buffered with the 25 % refill threshold at every engine rate.
+     */
+    static size_t RingSamplesFor(int rate);
+
+    /** Decoded engine-rate frames currently buffered in the ring. */
+    size_t BufferedFrames() const { return ring_->available_read() / kEngineChannels; }
+    size_t RingCapacityFrames() const { return ring_->capacity() / kEngineChannels; }
 
     /** Duration in ms (tag value, or file-derived when tags were empty). */
     int64_t DurationMs() const {
@@ -104,8 +147,11 @@ private:
     bool OpenFfmpeg(int fd);
     void DecodeWavChunk();
     void DecodeFfmpegChunk();
-    void SeekWav(int64_t position_ms);
-    void SeekFfmpeg(int64_t position_ms);
+    void SeekWav(int64_t source_frame);
+    void SeekFfmpeg(int64_t source_frame);
+    int64_t MsToSourceFrames(int64_t ms) const;
+    /** Source frame at the current consume position (engine-rate frames scaled back). */
+    int64_t CurrentSourceFrame() const;
     void CloseBackend();
     void CloseFfmpeg();
     void ConfigureResamplerUnlocked();
@@ -115,8 +161,10 @@ private:
     bool PushEngineInterleavedToRing(const float* samples, size_t sample_count);
 
     static constexpr int kEngineChannels = 2;
-    // ≥500 ms at 48 kHz stereo float (§8.3) ≈ 48000*0.5*2 = 48000 samples; use 64k.
-    static constexpr size_t kRingSamples = 1u << 16;
+    // Default ring before a rate is known (48 kHz worth, see RingSamplesFor).
+    static constexpr size_t kRingSamples = 1u << 17;
+    /** Reallocate the ring for [rate] when its capacity differs. Producer and consumer excluded. */
+    void ResizeRingForRateUnlocked(int rate);
 
     std::mutex open_mutex_;
     std::unique_ptr<SpscRing> ring_;
@@ -127,8 +175,14 @@ private:
     std::atomic<bool> open_{false};
     std::atomic<bool> decode_failed_{false};
     std::atomic<bool> eos_{false};
-    std::atomic<bool> seek_pending_{false};
+    std::atomic<bool> sounded_{false};
+    std::atomic<bool> test_stalled_{false};
+    RealtimeGate consume_gate_;
+    std::atomic<uint64_t> seek_generation_{0}, seek_ack_{0};
     std::atomic<int64_t> seek_ms_{0};
+    std::atomic<int64_t> seek_frame_{0};    // source frames
+    std::atomic<int64_t> end_frame_{-1};    // source frames, −1 = none
+    std::atomic<bool> dsd_{false};
     std::atomic<int> sample_rate_{48000};   // engine / ring rate
     std::atomic<int> source_rate_{48000};   // file rate
     std::atomic<int> channels_{kEngineChannels};

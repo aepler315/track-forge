@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- §20 [R20-16] cache-scoped FileProvider: only cache/shared/ (written by WseqShare) is exposed. -->
+<paths>
+    <cache-path
+        name="shared"
+        path="shared/" />
+</paths>

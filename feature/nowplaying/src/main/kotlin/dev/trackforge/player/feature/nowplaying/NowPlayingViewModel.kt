@@ -17,6 +17,7 @@ import dev.trackforge.player.core.common.SpeedTrainer
 import dev.trackforge.player.core.common.TechReadout
 import dev.trackforge.player.core.data.playback.PlaybackContext
 import dev.trackforge.player.core.data.playback.PlaybackController
+import dev.trackforge.player.core.data.playback.PlaybackPresentation
 import dev.trackforge.player.core.data.playback.PlaybackSession
 import dev.trackforge.player.core.data.playback.SleepTimerController
 import dev.trackforge.player.core.data.playback.SpeedTrainerSnapshot
@@ -35,6 +36,7 @@ import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.StemSet
 import dev.trackforge.player.core.model.VariantMode
 import dev.trackforge.player.core.model.VariantType
+import dev.trackforge.player.core.settings.LyricsFontSize
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -43,6 +45,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -57,6 +60,7 @@ import javax.inject.Inject
 
 data class NowPlayingUiState(
     val currentSong: Song? = null,
+    val playbackError: String? = null,
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -91,6 +95,8 @@ data class NowPlayingUiState(
     val techReadout: String = "",
     val showRating: Boolean = true,
     val showFavorite: Boolean = true,
+    /** §19.8 NP rows, art gestures and haptics (BN-265). */
+    val chrome: NowPlayingChrome = NowPlayingChrome(),
 )
 
 /**
@@ -102,6 +108,7 @@ data class NowPlayingUiState(
 @HiltViewModel
 class NowPlayingViewModel @Inject constructor(
     private val playbackController: PlaybackController,
+    private val presentation: PlaybackPresentation,
     private val libraryRepository: LibraryRepository,
     private val practiceRepository: PracticeRepository,
     private val waveformRepository: WaveformRepository,
@@ -116,14 +123,14 @@ class NowPlayingViewModel @Inject constructor(
     private val pendingFlow = combine(pendingLoopA, pendingLoopB) { a, b -> a to b }
 
     init {
-        playbackController.session
+        presentation.phone
             .map { it.currentSong?.id }
             .distinctUntilChanged()
             .onEach { id ->
                 pendingLoopA.value = null
                 pendingLoopB.value = null
                 if (id != null) {
-                    val song = playbackController.session.value.currentSong
+                    val song = presentation.phone.value.currentSong
                     if (song != null && song.id == id) {
                         viewModelScope.launch { lyricsRepository.resolve(song) }
                     }
@@ -132,11 +139,16 @@ class NowPlayingViewModel @Inject constructor(
             .launchIn(viewModelScope)
     }
 
-    val uiState: StateFlow<NowPlayingUiState> = playbackController.session
-        .flatMapLatest { session ->
-            val song = session.currentSong
+    // The per-song flows (Room queries, settings, lyrics, waveform) are built once per song.
+    // Keying them on the whole session restarted all of them on every position tick, which on
+    // tf35 re-ran a failing ALAC waveform decode about twice a second (BN-283). Session-only
+    // fields (position, play state, queue context) are combined in at the end.
+    val uiState: StateFlow<NowPlayingUiState> = presentation.phone
+        .map { it.currentSong }
+        .distinctUntilChanged()
+        .flatMapLatest { song ->
             if (song == null) {
-                flowOf(session.toUiState(
+                presentation.phone.map { session -> session.toUiState(
                     variantMode = VariantMode.MAIN,
                     hasInstrumental = false,
                     hasStems = false,
@@ -145,8 +157,8 @@ class NowPlayingViewModel @Inject constructor(
                     stemRegistry = emptyList(),
                     currentMix = emptyMap(),
                     masterDb = 0f,
-                    stemProfiles = playbackController.stemMix.value.profiles,
-                    activeProfileId = playbackController.stemMix.value.activeProfileId,
+                    stemProfiles = emptyList(),
+                    activeProfileId = null,
                     stemsAltered = false,
                     loops = emptyList(),
                     markers = emptyList(),
@@ -155,7 +167,7 @@ class NowPlayingViewModel @Inject constructor(
                     waveform = WaveformView(),
                     pendingLoopA = null,
                     pendingLoopB = null,
-                ))
+                ) }
             } else {
                 val stemsFlow = libraryRepository.observeStemSet(song.id).flatMapLatest { set ->
                     if (set == null) flowOf(emptyList()) else libraryRepository.observeStems(set.id)
@@ -200,12 +212,7 @@ class NowPlayingViewModel @Inject constructor(
                 ) { btn, font, hi, tap ->
                     LyricsPrefs(
                         button = btn != "false",
-                        fontSp = when (font) {
-                            "s" -> 14
-                            "l" -> 20
-                            "xl" -> 24
-                            else -> 16
-                        },
+                        fontSp = LyricsFontSize.parseSp(font),
                         highlight = hi != "false",
                         tapToSeek = tap != "false",
                     )
@@ -230,13 +237,17 @@ class NowPlayingViewModel @Inject constructor(
                         rg = ReplayGain.parseMode(rg) != ReplayGain.Mode.Off,
                     )
                 }
-                val base = combine(
+                val songExtras = combine(
                     libraryFlow,
                     practiceFlow,
                     playbackController.speedTrainer,
                     waveformRepository.observe(song),
                     pendingFlow,
-                ) { lib, practice, trainer, wave, pending ->
+                ) { lib, practice, trainer, wave, pending -> SongExtras(lib, practice, trainer, wave, pending) }
+                // Only this song's sessions: a newer song is handled by the next flatMapLatest.
+                val songSessions = presentation.phone.filter { it.currentSong?.id == song.id }
+                val base = combine(songSessions, songExtras) { session, extras ->
+                    val (lib, practice, trainer, wave, pending) = extras
                     session.toUiState(
                         variantMode = session.playbackState.variantMode,
                         hasInstrumental = lib.hasInstrumental,
@@ -258,11 +269,8 @@ class NowPlayingViewModel @Inject constructor(
                         pendingLoopB = pending.second,
                     )
                 }
-                val chromePrefs = combine(
-                    settings.observeValue(SettingsKeys.NP_RATING),
-                    settings.observeValue(SettingsKeys.NP_FAVORITE),
-                ) { ratingOn, favOn ->
-                    ChromePrefs(showRating = ratingOn != "false", showFavorite = favOn != "false")
+                val chromePrefs = combine(NowPlayingChrome.KEYS.map { settings.observeValue(it) }) { values ->
+                    NowPlayingChrome.parse(values.toList())
                 }
                 combine(base, lyricsRepository.observe(song.id), lyricsPrefs, techPrefs) { ui, lyrics, prefs, tech ->
                     val tempo = (ui.practiceState?.speedPct ?: 100) / 100f
@@ -289,23 +297,35 @@ class NowPlayingViewModel @Inject constructor(
                     )
                 }.let { inner ->
                     combine(inner, chromePrefs) { ui, chrome ->
-                        ui.copy(showRating = chrome.showRating, showFavorite = chrome.showFavorite)
+                        ui.copy(showRating = chrome.showRating, showFavorite = chrome.showFavorite, chrome = chrome)
                     }
                 }
             }
         }
         .let { inner ->
-            combine(inner, privacy.state) { ui, priv ->
-                ui.copy(incognito = priv.manualIncognito)
+            combine(
+                inner,
+                privacy.state,
+                playbackController.engineError,
+                presentation.phone.map { it.currentUnavailable != null }.distinctUntilChanged(),
+            ) { ui, priv, error, unavailable ->
+                ui.copy(
+                    incognito = priv.manualIncognito,
+                    playbackError = error?.let { "Playback failed. Select a track to retry." }
+                        // BN-124: a restored row held on an unreachable root.
+                        ?: if (unavailable) "Storage not available. Reconnect it, or press Play to skip." else null,
+                )
             }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), NowPlayingUiState())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, NowPlayingUiState())
 
     fun setIncognito(on: Boolean) = privacy.setManualIncognito(on)
 
     fun play() = playbackController.play()
     fun pause() = playbackController.pause()
-    fun togglePlayPause() = playbackController.togglePlayPause()
+    /** [fromPracticeTransport]: the Practice tools are open, so a Play press may count in (R11-20). */
+    fun togglePlayPause(fromPracticeTransport: Boolean = false) =
+        playbackController.togglePlayPause(fromPracticeTransport)
     fun skipToNext() = playbackController.skipToNext()
     fun skipToPrevious() = playbackController.skipToPrevious()
     fun seekTo(positionMs: Long) = playbackController.seekTo(positionMs)
@@ -548,6 +568,18 @@ class NowPlayingViewModel @Inject constructor(
 
     fun tapTempo() = playbackController.tapTempo()
 
+    /**
+     * R18.4-10 queue peek: the next rows after the current one (as the phone sees them, private
+     * rows hidden by the presentation layer).
+     */
+    val upNext: StateFlow<List<Song>> = presentation.phone
+        .map { session ->
+            val index = session.queue.indexOfFirst { it.queueItem.id == session.currentEntry?.queueItem?.id }
+            session.queue.drop(index + 1).take(UP_NEXT_PEEK).map { it.song }
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     fun setTrim(songId: Long, trimDb: Float) = playbackController.setPracticeTrim(songId, trimDb)
 
     fun setChannelIso(songId: Long, iso: Int) = playbackController.setPracticeChannelIso(songId, iso)
@@ -636,16 +668,20 @@ class NowPlayingViewModel @Inject constructor(
         val stemsAltered: Boolean,
     )
 
+    private data class SongExtras(
+        val lib: LibrarySubState,
+        val practice: PracticeSubState,
+        val trainer: SpeedTrainerSnapshot,
+        val wave: WaveformView,
+        val pending: Pair<Long?, Long?>,
+    )
+
     private data class PracticeSubState(
         val loops: List<PracticeLoop>,
         val markers: List<PracticeMarker>,
         val state: PracticeState?
     )
 
-    private data class ChromePrefs(
-        val showRating: Boolean,
-        val showFavorite: Boolean,
-    )
 
     private data class TechPrefs(
         val show: Boolean,

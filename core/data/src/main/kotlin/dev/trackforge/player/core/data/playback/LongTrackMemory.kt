@@ -1,7 +1,7 @@
 package dev.trackforge.player.core.data.playback
 
 /**
- * §9 long-track position memory: songs at or above the duration threshold resume from the last
+ * §9 long-track position memory: songs whose playable duration exceeds the threshold (R9-13, strict) resume from the last
  * stored position. Near-end (default 95%) is treated as finished so the next play starts at 0.
  */
 object LongTrackMemory {
@@ -9,7 +9,7 @@ object LongTrackMemory {
     const val FINISHED_PERCENT = 95
 
     fun applies(durationMs: Long, thresholdMs: Long, enabled: Boolean): Boolean =
-        enabled && thresholdMs > 0L && durationMs >= thresholdMs
+        enabled && thresholdMs > 0L && durationMs > thresholdMs
 
     /** Start position to use when the caller asked for 0; null means stay at 0. */
     fun resumePositionMs(

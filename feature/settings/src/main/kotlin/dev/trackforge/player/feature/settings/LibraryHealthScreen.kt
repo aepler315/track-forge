@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import dev.trackforge.player.core.data.folders.MusicRoots
 import dev.trackforge.player.core.data.health.LibraryHealth
 import dev.trackforge.player.core.model.LibraryHealthIssue
 import dev.trackforge.player.core.model.Song
@@ -52,6 +53,24 @@ fun LibraryHealthScreen(
     val context = LocalContext.current
     var rebindIssue by remember { mutableStateOf<LibraryHealthIssue?>(null) }
     var locateSongId by remember { mutableStateOf<Long?>(null) }
+    var repickRootId by remember { mutableStateOf<Long?>(null) }
+
+    val repickLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri: Uri? ->
+        val rootId = repickRootId
+        repickRootId = null
+        if (uri == null || rootId == null) return@rememberLauncherForActivityResult
+        val granted = runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }.recoverCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }.isSuccess
+        if (granted) viewModel.repickRoot(rootId, uri.toString())
+    }
 
     val locateLauncher = rememberLauncherForActivityResult(
         contract = PersistableOpenDocument(),
@@ -104,6 +123,31 @@ fun LibraryHealthScreen(
             )
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
+                if (uiState.accessLost.isNotEmpty()) {
+                    item(key = "h-access") {
+                        Text(
+                            text = "Access lost (${uiState.accessLost.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                    items(uiState.accessLost, key = { "r-${it.id}" }) { root ->
+                        ListItem(
+                            headlineContent = { Text(MusicRoots.displayLabel(root.treeUri)) },
+                            supportingContent = {
+                                Text("${MusicRoots.typeLabel(root.type)} folder - re-pick it to restore access; songs and history are kept.")
+                            },
+                            trailingContent = {
+                                TextButton(
+                                    onClick = {
+                                        repickRootId = root.id
+                                        repickLauncher.launch(Uri.parse(root.treeUri))
+                                    },
+                                ) { Text("Re-pick") }
+                            },
+                        )
+                    }
+                }
                 uiState.buckets.forEach { bucket ->
                     item(key = "h-${bucket.type}") {
                         Text(

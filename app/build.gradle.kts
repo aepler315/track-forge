@@ -6,11 +6,16 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
+    // Native packaging, 16 KB alignment, size budget and licence gates (BN-193..BN-196).
+    id("trackforge.native-gates")
 }
 
 android {
     namespace = "dev.trackforge.player.app"
     compileSdk = 35
+    // R2-12 / RB-04 (BN-192): the NDK is pinned here too. Without it AGP had no NDK to strip
+    // with and packaged every native library unstripped (BN-011).
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "dev.TrackForge.player"
@@ -19,7 +24,7 @@ android {
         versionCode = 1
         versionName = "0.1.0-m1"
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "dev.trackforge.player.app.IsolatedTestRunner"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -28,6 +33,8 @@ android {
 
     buildTypes {
         release {
+            // RB-06: keep a symbol-table copy of the native libraries; the APK ships them stripped.
+            ndk { debugSymbolLevel = "SYMBOL_TABLE" }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -39,6 +46,21 @@ android {
             isMinifyEnabled = false
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+        }
+    }
+
+    testOptions { unitTests.isIncludeAndroidResources = true; unitTests.all { it.useJUnitPlatform() } }
+
+    // R2.1-01 / RB-05 (BN-192): personal sideload ships one APK per release ABI, with no universal
+    // APK and no x86. -Ptrackforge.universalApk=true adds a 3-ABI universal APK for local use only;
+    // it is never a release artifact. Debug splits the same way: the emulator installs
+    // app-x86_64-debug.apk, and `installDebug` picks the matching split by itself.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = providers.gradleProperty("trackforge.universalApk").orNull.toBoolean()
         }
     }
 
@@ -137,7 +159,9 @@ dependencies {
     debugImplementation(libs.leakcanary)
 
     // Testing
+    testImplementation(libs.junit.vintage.engine)
     testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.truth)
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
@@ -155,5 +179,25 @@ dependencies {
     androidTestImplementation(libs.test.rules)
     androidTestImplementation(libs.test.espresso.core)
     androidTestImplementation(libs.truth)
+    androidTestImplementation(libs.room.runtime)
     androidTestImplementation(libs.mockk)
+}
+
+// --- Native packaging, 16 KB alignment, size budget and licence gates (BN-193..BN-196) ---------
+// verify<Variant>NativeAlignment, verify<Variant>NativePackaging and verify<Variant>Licences run
+// from `check` and on their own. Reports land in build/reports/native-gates/.
+nativeGates {
+    inventoryFile.set(rootProject.layout.projectDirectory.file("feature/settings/src/main/assets/licenses/inventory.json"))
+    licenseTextRoot.set(rootProject.layout.projectDirectory.dir("feature/settings/src/main/assets/licenses"))
+    thirdPartyDir.set(rootProject.layout.projectDirectory.dir("engine/audio/src/main/cpp/third_party"))
+    soxrPrebuilts.set(rootProject.layout.projectDirectory.dir("engine/audio/src/main/cpp/third_party/soxr/prebuilts"))
+    // Every packaged library must carry a GNU build ID. BN-250 rebuilt FFmpeg and TagLib with
+    // --build-id=sha1 and emptied this list (it held both under BN-194); keep it empty.
+    buildIdExempt.set(emptySet())
+}
+
+// The gate rules have JVM unit tests in the build-logic included build. Run them with the app's
+// unit tests, so `testDebugUnitTest` and `check` cover them.
+tasks.matching { it.name == "testDebugUnitTest" || it.name == "check" }.configureEach {
+    dependsOn(gradle.includedBuild("build-logic").task(":test"))
 }

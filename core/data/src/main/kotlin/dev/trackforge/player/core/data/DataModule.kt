@@ -9,13 +9,23 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.trackforge.player.core.data.health.DefaultLibraryHealthRepository
+import dev.trackforge.player.core.data.health.LibraryHealthPlaybackReporter
 import dev.trackforge.player.core.data.health.LibraryHealthRepository
+import dev.trackforge.player.core.data.health.PlaybackHealthReporter
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.playback.AudioEngine
 import dev.trackforge.player.core.data.playback.NativeAudioEngine
 import dev.trackforge.player.core.data.scan.FileTreeSource
-import dev.trackforge.player.core.data.scan.MediaMetadataRetrieverTagExtractor
+import dev.trackforge.player.core.data.scan.TagLibTagExtractor
 import dev.trackforge.player.core.data.scan.SafFileTreeSource
+import dev.trackforge.player.core.data.scan.BroadcastVolumeMountSource
+import dev.trackforge.player.core.data.scan.DefaultRootRecovery
+import dev.trackforge.player.core.data.scan.RootAccess
+import dev.trackforge.player.core.data.scan.RootRecovery
+import dev.trackforge.player.core.data.scan.VolumeMountSource
+import dev.trackforge.player.core.data.scan.RoomScanTransactionRunner
+import dev.trackforge.player.core.data.scan.SafRootAccess
+import dev.trackforge.player.core.data.scan.ScanTransactionRunner
 import dev.trackforge.player.core.data.scan.TagExtractor
 import dev.trackforge.player.core.data.search.DefaultSearchRepository
 import dev.trackforge.player.core.data.search.SearchRepository
@@ -65,7 +75,22 @@ abstract class DataModule {
     abstract fun bindFileTreeSource(impl: SafFileTreeSource): FileTreeSource
 
     @Binds
-    abstract fun bindTagExtractor(impl: MediaMetadataRetrieverTagExtractor): TagExtractor
+    abstract fun bindRootAccess(impl: SafRootAccess): RootAccess
+
+    @Binds
+    abstract fun bindRootRecovery(impl: DefaultRootRecovery): RootRecovery
+
+    @Binds
+    abstract fun bindPlaybackHealthReporter(impl: LibraryHealthPlaybackReporter): PlaybackHealthReporter
+
+    @Binds
+    abstract fun bindVolumeMountSource(impl: BroadcastVolumeMountSource): VolumeMountSource
+
+    @Binds
+    abstract fun bindScanTransactionRunner(impl: RoomScanTransactionRunner): ScanTransactionRunner
+
+    @Binds
+    abstract fun bindTagExtractor(impl: TagLibTagExtractor): TagExtractor
 
     @Binds
     abstract fun bindWaveformPregenerator(impl: DefaultWaveformPregenerator): WaveformPregenerator

@@ -19,7 +19,7 @@ import dev.trackforge.player.core.data.playback.ApplicationScope
 
 /**
  * Tracks the active playback output route and maps it to an [OutputProfile.deviceKey]
- * (SPEAKER / WIRED / USB / bt:&lt;mac&gt;). Emits on connect/disconnect via [AudioDeviceCallback].
+ * (SPEAKER / WIRED / USB / bt:&lt;mac&gt; / btname:&lt;type&gt;:&lt;name&gt;). Emits on connect/disconnect via [AudioDeviceCallback].
  */
 @Singleton
 class AudioRouteMonitor @Inject constructor(
@@ -111,7 +111,8 @@ class AudioRouteMonitor @Inject constructor(
     }
 
     private fun btKey(info: AudioDeviceInfo): String {
-        val address = try {
+        // AudioDeviceInfo.getAddress is API 28+; older releases fall back to the btname key (BN-084).
+        val address = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) null else try {
             info.address?.takeIf { it.isNotBlank() && it != "00:00:00:00:00:00" }
         } catch (_: Throwable) {
             null
@@ -119,8 +120,10 @@ class AudioRouteMonitor @Inject constructor(
         return if (address != null) {
             OutputProfile.bluetoothKey(address)
         } else {
-            // No MAC (some OEMs) — still a BT profile bucket.
-            "bt:unknown"
+            // No readable MAC (BLUETOOTH_CONNECT denied / OEM): §4 btname:<type+productName> key,
+            // so each device still gets its own profile and rule instead of one shared bucket.
+            val type = if (info.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) "a2dp" else "ble"
+            OutputProfile.bluetoothNameKey(type, info.productName?.toString())
         }
     }
 }

@@ -32,6 +32,20 @@ class VariantMappingTest {
     }
 
     @Test
+    fun `removed roots are neither rows nor choices nor current mappings`() {
+        val roots = listOf(
+            root(1, RootType.MAIN, 0),
+            root(2, RootType.MAIN, 1).copy(removed = true, enabled = false),
+            root(10, RootType.INSTRUMENTAL, 2, mappedMainRootId = 1).copy(removed = true, enabled = false),
+            root(11, RootType.INSTRUMENTAL, 3),
+        )
+        val rows = VariantMapping.rows(roots)
+        assertThat(rows.map { it.main.id }).containsExactly(1L)
+        assertThat(rows.single().instrumentalRootId).isNull()
+        assertThat(VariantMapping.choices(roots, RootType.INSTRUMENTAL).map { it.id }).containsExactly(11L)
+    }
+
+    @Test
     fun `duplicate mappings for one main keep the first by sortOrder`() {
         val roots = listOf(
             root(1, RootType.MAIN, 0),

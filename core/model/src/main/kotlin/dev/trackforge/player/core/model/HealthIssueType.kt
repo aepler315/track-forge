@@ -12,4 +12,7 @@ enum class HealthIssueType {
     DUPLICATE_MAIN,
     BROKEN_CUE,
     DECODE_FAILURE,
+
+    /** §5 R5-18: a new file that matches more than one missing song (or is contested); Locate to relink. */
+    RELINK_CANDIDATE,
 }

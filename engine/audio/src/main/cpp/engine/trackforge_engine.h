@@ -1,8 +1,11 @@
 #pragma once
 
 #include "dsp_bus.h"
+#include "output_policy.h"
+#include "transport_events.h"
 
 #include <cstdint>
+#include <string>
 
 // Public engine API — prefab-published header root (§B.1).
 // Transport + dual decode lanes (gapless / equal-power crossfade) + DSP bus.
@@ -23,6 +26,7 @@ void DspSetPracticeOverlay(int channelIso, bool metroOn, float bpm, int num, int
                            int64_t offsetMs, float gain, int countInBeats);
 void DspSetSourceTimeMs(int64_t sourceMs);
 bool DspCountInActive();
+void DspConfigureNext(const DspParams& params);
 
 /**
  * Singleton native transport. Threading model (§8.3):
@@ -43,13 +47,13 @@ public:
     Engine& operator=(const Engine&) = delete;
 
     void Prepare(const char* uri, int64_t duration_ms, int64_t start_position_ms);
-    void PrepareFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms);
+    bool PrepareFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms);
 
     /**
      * Pre-open the next track without disturbing the current lane.
-     * Takes ownership of [fd]. Replaces any previously prepared next.
+     * Borrows [fd] for this call and duplicates it. Replaces any previously prepared next.
      */
-    void PrepareNextFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms = 0);
+    bool PrepareNextFd(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms = 0);
 
     /**
      * Arm a transition into the pre-opened next lane.
@@ -57,8 +61,38 @@ public:
      */
     void BeginTransition(int64_t crossfade_ms);
 
+    /**
+     * Promote the pre-opened next lane immediately (manual skip, 0 ms crossfade),
+     * regardless of the primary position. Hard-skip discontinuity (§8.10); raises
+     * TransitionComplete. Returns false when no healthy next lane is prepared.
+     */
+    bool PromoteNextNow();
+
+    /**
+     * Sample-accurate end of the current play window (cue end / play-window end) in
+     * source-time ms; the lane emits nothing past it and drains there, so the
+     * gapless join with the next lane is exact. ≤0 clears. Set right after prepare.
+     */
+    void SetWindowEndMs(int64_t end_ms);
+    /** Same, for the pre-opened next lane(s). */
+    void SetNextWindowEndMs(int64_t end_ms);
+
+    /**
+     * Host tests only: make the pre-opened next lane(s) report not-ready, as if
+     * their decode had fallen behind, to exercise the R8.3-05 hold at a gapless join.
+     */
+    void StallNextLaneForTest(bool stalled);
+
     /** Drop a pre-opened next lane (e.g. queue edited). */
     void CancelNext();
+
+    /**
+     * §21.3 offline render harness: render [frames] interleaved stereo float frames
+     * through the exact callback path (lanes → DSP bus → sink input) without Oboe.
+     * Host tests only; never call while a live stream is pulling the callback.
+     * Returns frames rendered (0 when a control publication held the gate).
+     */
+    int RenderOffline(float* out, int frames);
 
     void Play();
     void Pause();
@@ -69,10 +103,12 @@ public:
     int64_t DurationMs() const;
     bool IsPlaying() const;
     bool Ended() const;
-    const char* PreparedUri() const;
+    int FailureCode() const;
+    bool IsBuffering() const;
+    std::string PreparedUri() const;
 
     bool HasNextPrepared() const;
-    const char* NextUri() const;
+    std::string NextUri() const;
     /** True after a next lane was promoted to primary (gapless or post-crossfade). */
     bool TransitionComplete() const;
     /** Clear the transition-complete latch after the host adopts the new queue item. */
@@ -82,6 +118,25 @@ public:
     void CloseStream();
 
     /**
+     * §19.4 / §8.6 output configuration: performance mode, bit depth, buffer size,
+     * resampler quality and the resolved rate policy (forced rate + the routed
+     * sink's supported rates). Stream-shape changes rebuild an open stream with
+     * position and play state preserved; resampler quality reaches every lane.
+     */
+    void ConfigureOutput(const OutputConfig& config);
+
+    /**
+     * Negotiated stream parameters for the tech readout (R8.6-10), as six values:
+     * sample rate, delivered integer bits (0 = float), framesPerBurst,
+     * bufferSizeInFrames, bufferCapacityInFrames, performance mode
+     * (0 none, 1 low latency, 2 power saving). All 0 before the first open.
+     */
+    void GetOutputInfo(int32_t* out) const;
+
+    /** True once after the output route was lost (stream disconnected and rebuilt). */
+    bool TakeRouteLost();
+
+    /**
      * Route-change rebuild (§8.6): close/reopen Oboe, keep decode lanes, re-seek.
      * [sample_rate_override_hz] ≤0 keeps match-source / current desired rate.
      */
@@ -89,11 +144,11 @@ public:
 
     /**
      * Open N stem lanes in sample-sync (§8.1 / §8.4). Replaces the primary decode
-     * lane. Takes ownership of each fd (closed on Release). Duration is
+     * lane. Borrows each fd for this call; owned duplicates are closed on Release. Duration is
      * max(provided, decoded). [logical_uri] is the host identity (e.g. "stems:<id>").
-     * Extra lanes beyond the engine cap are closed and ignored.
+     * Graphs beyond the engine cap are rejected.
      */
-    void PrepareStems(
+    bool PrepareStems(
         const int* fds,
         const char* const* uris,
         const int64_t* durations_ms,
@@ -103,9 +158,9 @@ public:
 
     /**
      * Pre-open stem lanes for a variant swap without disturbing the current graph.
-     * Takes ownership of each fd. Extra lanes beyond the cap are closed.
+     * Borrows each fd; a graph beyond the lane cap is rejected.
      */
-    void PrepareIncomingStems(
+    bool PrepareIncomingStems(
         const int* fds,
         const char* const* uris,
         const int64_t* durations_ms,
@@ -119,6 +174,13 @@ public:
      * [crossfade_ms] 0 = instant promote.
      */
     void BeginVariantSwap(int64_t crossfade_ms);
+
+    /**
+     * §9 queue transition (next song) into the pre-opened incoming stem set.
+     * [crossfade_ms] > 0 crossfades now through the dual front end; 0 joins at the
+     * end of the current graph. Raises TransitionComplete.
+     */
+    void BeginStemTransition(int64_t crossfade_ms);
 
     /** Per-lane linear gains (0 = mute). Missing entries stay at 1; extras ignored. */
     void SetStemGains(const float* linear_gains, int count);
@@ -134,8 +196,22 @@ public:
     void ClearLoop();
     int64_t LoopWrapCount() const;
 
+    /**
+     * §8.3b [R8.3b-01]–[R8.3b-03] typed transport events. The render path (Oboe callback or
+     * RenderOffline) writes them to a lock-free SPSC ring; control threads to a side queue.
+     * One non-realtime transport thread drains them here, in order, each stamped with its
+     * presentation time (CLOCK_MONOTONIC ns, §8.3a). Returns how many were written to [out].
+     */
+    int DrainTransportEvents(TransportEvent* out, int max);
+    /** Item token of the current item (assigned at prepare; becomes the next's at a boundary). */
+    int64_t CurrentItemToken() const;
+    /** Item token of the pre-opened next item, 0 when none. */
+    int64_t NextItemToken() const;
+    /** Events lost to a full ring or queue (should stay 0). */
+    uint64_t DroppedTransportEvents();
+
 private:
-    Engine() = default;
+    Engine();
     ~Engine();
 
     class Impl;

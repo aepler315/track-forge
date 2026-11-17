@@ -8,11 +8,14 @@ import dev.trackforge.player.core.data.folders.MusicRoots
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.data.privacy.PrivacyState
 import dev.trackforge.player.core.data.privacy.RevealToggleResult
+import dev.trackforge.player.core.data.scan.ScanMode
 import dev.trackforge.player.core.data.scan.ScanScheduler
+import dev.trackforge.player.core.data.scan.ScanTrigger
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootType
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -24,7 +27,9 @@ class RootsViewModel @Inject constructor(
     private val privacy: PrivacyController,
 ) : ViewModel() {
 
+    /** Music roots list: removed roots (R5-21 Remove, BN-066) are hidden; disabled ones stay listed. */
     val roots: StateFlow<List<Root>> = libraryRepository.observeRoots()
+        .map { roots -> roots.filterNot { it.removed } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val privacyState: StateFlow<PrivacyState> = privacy.state
@@ -40,7 +45,7 @@ class RootsViewModel @Inject constructor(
     fun addRoot(treeUri: String, type: RootType) {
         viewModelScope.launch {
             libraryRepository.addRoot(MusicRoots.append(roots.value, treeUri, type))
-            scanScheduler.scanNow()
+            scanScheduler.scan(ScanMode.QUICK, ScanTrigger.USER)
         }
     }
 
@@ -61,22 +66,32 @@ class RootsViewModel @Inject constructor(
         persist(MusicRoots.move(roots.value, from, to), rescan = true)
     }
 
+    /** §5 R5-21: soft-disable; rows, rules and user data are kept and come back on re-add. */
     fun removeRoot(rootId: Long) {
+        viewModelScope.launch { libraryRepository.removeRoot(rootId) }
+    }
+
+    /**
+     * §5 R5-06 re-pick for an Access lost / Unmounted root: [treeUri] already has a persisted
+     * grant. Rebinds the existing row and rescans so files rebind by relPath (songIds kept).
+     */
+    fun repickRoot(rootId: Long, treeUri: String) {
         viewModelScope.launch {
-            libraryRepository.deleteRoot(rootId)
-            scanScheduler.scanNow()
+            if (libraryRepository.rebindRoot(rootId, treeUri)) {
+                scanScheduler.scan(ScanMode.QUICK, ScanTrigger.USER)
+            }
         }
     }
 
     fun rescan() {
-        scanScheduler.scanNow()
+        scanScheduler.scan(ScanMode.QUICK, ScanTrigger.USER)
     }
 
     private fun persist(next: List<Root>, rescan: Boolean) {
         if (next == roots.value) return
         viewModelScope.launch {
             next.forEach { libraryRepository.addRoot(it) }
-            if (rescan) scanScheduler.scanNow()
+            if (rescan) scanScheduler.scan(ScanMode.QUICK, ScanTrigger.USER)
         }
     }
 }

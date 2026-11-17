@@ -24,12 +24,43 @@ class PlaylistRepositoryRoomIntegrationTest {
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        repository = DefaultPlaylistRepository(db.playlistDao(), db.playlistItemDao(), db.songDao())
+        repository = DefaultPlaylistRepository(db)
     }
 
     @After
     fun tearDown() {
         db.close()
+    }
+
+    @Test
+    fun `picker batch appends once in order and rejects deleted playlists`() = runBlocking {
+        val id = repository.createPlaylist("Selected songs")
+        val a = insertSong("a", "A.flac")
+        val b = insertSong("b", "B.flac")
+        val songs = db.songDao().getAllActive().associateBy { it.id }
+        repository.addSongs(id, listOf(songs.getValue(a), songs.getValue(b), songs.getValue(a)))
+        val items = repository.observeItems(id).first()
+        assertThat(items.map { it.item.songId }).containsExactly(a, b).inOrder()
+        assertThat(items.map { it.item.position }).containsExactly(0, 1).inOrder()
+        repository.deletePlaylist(id)
+        val result = runCatching { repository.addSongs(id, listOf(songs.getValue(a))) }
+        assertThat(result.isFailure).isTrue()
+        assertThat(repository.observeItems(id).first()).isEmpty()
+    }
+
+    @Test
+    fun `failed picker batch rolls back all inserted songs`() = runBlocking {
+        val id = repository.createPlaylist("Atomic add")
+        val a = insertSong("a", "A.flac")
+        val b = insertSong("b", "B.flac")
+        val songs = db.songDao().getAllActive().associateBy { it.id }
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_second BEFORE INSERT ON playlist_items WHEN NEW.position = 1 " +
+                "BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+        )
+        val result = runCatching { repository.addSongs(id, listOf(songs.getValue(a), songs.getValue(b))) }
+        assertThat(result.isFailure).isTrue()
+        assertThat(repository.observeItems(id).first()).isEmpty()
     }
 
     private suspend fun insertSong(normKey: String, fileName: String): Long =
@@ -46,6 +77,20 @@ class PlaylistRepositoryRoomIntegrationTest {
                 durationMs = 200_000,
             ),
         )
+
+    @Test
+    fun `failed reorder retains original playlist`() = runBlocking {
+        val id = repository.createPlaylist("Rollback")
+        repository.addSong(id, null, "A.flac")
+        repository.addSong(id, null, "B.flac")
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_playlist BEFORE INSERT ON playlist_items " +
+                "BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+        )
+        try { repository.move(id, 0, 1) } catch (_: Exception) { }
+        assertThat(repository.observeItems(id).first().map { it.item.relPath })
+            .containsExactly("A.flac", "B.flac").inOrder()
+    }
 
     @Test
     fun `create, rename, add songs, reorder, and remove`() = runBlocking {

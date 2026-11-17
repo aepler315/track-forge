@@ -65,4 +65,83 @@ class CueSheetParserTest {
         val decoded = CueSheetParser.decodeCueBytes(win)
         assertThat(decoded).contains("Caf")
     }
+
+    @Test
+    fun `a leading BOM does not hide the first command`() {
+        val sheet = CueSheetParser.parse(
+            "﻿TITLE \"Album\"\nFILE \"a.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n",
+        )
+        assertThat(sheet.title).isEqualTo("Album")
+        assertThat(sheet.tracks).hasSize(1)
+
+        val bytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "TITLE \"X\"".toByteArray()
+        assertThat(CueSheetParser.decodeCueBytes(bytes)).isEqualTo("TITLE \"X\"")
+    }
+
+    @Test
+    fun `UTF-16 sheets with a BOM decode in either byte order`() {
+        val text = "TITLE \"Ünïcødé 日本\"\nFILE \"a.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"
+        val le = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + text.toByteArray(Charsets.UTF_16LE)
+        val be = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + text.toByteArray(Charsets.UTF_16BE)
+        for (bytes in listOf(le, be)) {
+            val sheet = CueSheetParser.parse(CueSheetParser.decodeCueBytes(bytes))
+            assertThat(sheet.title).isEqualTo("Ünïcødé 日本")
+            assertThat(sheet.tracks).hasSize(1)
+            assertThat(sheet.fileName).isEqualTo("a.flac")
+        }
+    }
+
+    @Test
+    fun `non-UTF-8 legacy bytes without a BOM fall back to windows-1252`() {
+        // Shift_JIS for one kanji (0x8B 0xC8) is not valid UTF-8; the documented fallback is
+        // windows-1252 (BN-099), which never throws and keeps the sheet's structure.
+        val bytes = "TITLE \"".toByteArray() + byteArrayOf(0x8B.toByte(), 0xC8.toByte()) +
+            "\"\nTRACK 01 AUDIO\n  INDEX 01 00:00:00\n".toByteArray()
+        val sheet = CueSheetParser.parse(CueSheetParser.decodeCueBytes(bytes))
+        assertThat(sheet.tracks).hasSize(1)
+        assertThat(sheet.title).isEqualTo("‹È")
+    }
+
+    @Test
+    fun `INDEX 00 pregap is not the child start - INDEX 01 is`() {
+        val sheet = CueSheetParser.parse(
+            """
+            FILE "a.flac" WAVE
+              TRACK 01 AUDIO
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                INDEX 00 02:58:00
+                INDEX 01 03:00:00
+              TRACK 03 AUDIO
+                INDEX 00 05:59:74
+                INDEX 01 06:00:00
+            """.trimIndent(),
+        )
+        assertThat(sheet.tracks.map { it.startMs }).containsExactly(0L, 180_000L, 360_000L).inOrder()
+        // Ends chain to the next INDEX 01, so children stay gapless (the pregap belongs to N).
+        assertThat(sheet.tracks.map { it.endMs }).containsExactly(180_000L, 360_000L, null).inOrder()
+    }
+
+    @Test
+    fun `multi-FILE sheets record each track's FILE and end tracks per file`() {
+        val sheet = CueSheetParser.parse(
+            """
+            FILE "Disc1.flac" WAVE
+              TRACK 01 AUDIO
+                INDEX 01 00:00:00
+              TRACK 02 AUDIO
+                INDEX 01 03:00:00
+            FILE "Disc2.flac" WAVE
+              TRACK 03 AUDIO
+                INDEX 01 00:00:00
+            """.trimIndent(),
+        )
+        assertThat(sheet.fileNames).containsExactly("Disc1.flac", "Disc2.flac").inOrder()
+        assertThat(sheet.fileName).isEqualTo("Disc1.flac")
+        assertThat(sheet.tracks.map { it.fileName }).containsExactly("Disc1.flac", "Disc1.flac", "Disc2.flac").inOrder()
+        assertThat(sheet.tracks[0].endMs).isEqualTo(180_000L)
+        // Track 02 is the last of Disc1: it ends at that file's end, not at Disc2's 00:00:00.
+        assertThat(sheet.tracks[1].endMs).isNull()
+        assertThat(sheet.tracks[2].endMs).isNull()
+    }
 }

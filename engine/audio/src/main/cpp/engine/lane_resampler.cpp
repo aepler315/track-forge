@@ -18,10 +18,10 @@ namespace trackforge {
 
 const char* LaneResampler::QualityName(Quality q) {
     switch (q) {
-        case Quality::Fast: return "fast/QQ";
+        case Quality::Fast: return "fast/LQ";
         case Quality::Audiophile: return "audiophile/VHQ";
         case Quality::Balanced:
-        default: return "balanced/MQ";
+        default: return "balanced/HQ";
     }
 }
 
@@ -85,13 +85,11 @@ void LaneResampler::Reset() {
 #if defined(TF_HAVE_SOXR)
 bool LaneResampler::CreateSoxr() {
     soxr_error_t err = nullptr;
-    unsigned long recipe = SOXR_MQ;
-    switch (quality_) {
-        case Quality::Fast: recipe = SOXR_QQ; break;
-        case Quality::Audiophile: recipe = SOXR_VHQ; break;
-        case Quality::Balanced:
-        default: recipe = SOXR_MQ; break;
-    }
+    // R8.6-08 (BN-267): fast/balanced/audiophile = LQ/HQ/VHQ (was QQ/MQ/VHQ).
+    static_assert(SoxrRecipe(Quality::Fast) == SOXR_LQ, "Fast = soxr LQ");
+    static_assert(SoxrRecipe(Quality::Balanced) == SOXR_HQ, "Balanced = soxr HQ");
+    static_assert(SoxrRecipe(Quality::Audiophile) == SOXR_VHQ, "Audiophile = soxr VHQ");
+    const unsigned long recipe = SoxrRecipe(quality_);
     const soxr_io_spec_t io = soxr_io_spec(SOXR_FLOAT32_I, SOXR_FLOAT32_I);
     const soxr_quality_spec_t q = soxr_quality_spec(recipe, 0);
     // Single-threaded: decode worker owns the instance.

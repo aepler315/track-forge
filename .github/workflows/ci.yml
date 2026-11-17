@@ -1,0 +1,180 @@
+# TrackForge CI (plan v1.1 §21.3 / §21.4, gap test-ci-and-native-harness, BN-084 / BN-161).
+# Runs on every push and pull request. Needs no secrets: debug builds plus the unsigned release
+# APKs the release native gates read (BN-250), no signing, no uploads on success (failure-only
+# reports, BN-180). Recommended required checks (a repository setting the owner applies): docs/ci.md.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Must match engine/audio/build.gradle.kts ndkVersion and externalNativeBuild cmake version.
+  NDK_VERSION: "28.2.13676358"
+  CMAKE_VERSION: "3.22.1"
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false"
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 500M
+  # Absolute source paths differ per runner checkout only by workspace; hash relative paths.
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_NOHASHDIR: "true"
+
+jobs:
+  android:
+    name: Unit tests, assemble, lint (JDK ${{ matrix.java }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ["17", "21"]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v5
+
+      # The Gradle daemon runs on JDK 21 (gradle/gradle-daemon-jvm.properties, any vendor); the
+      # matrix JDK is listed last so it stays JAVA_HOME for the build itself (BN-180).
+      - name: Set up JDK 21 (daemon) and JDK ${{ matrix.java }}
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            ${{ matrix.java }}
+
+      # v3 installed the removed "tools" package by default and failed on cmdline-tools 16
+      # (run 44085306962); v4 defaults to platform-tools only.
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+
+      - name: Restore NDK and CMake
+        id: ndk-cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+            ${{ env.ANDROID_HOME }}/cmake/${{ env.CMAKE_VERSION }}
+          key: android-ndk-${{ runner.os }}-${{ env.NDK_VERSION }}-cmake-${{ env.CMAKE_VERSION }}
+
+      - name: Install SDK platform, build tools, NDK and CMake
+        run: |
+          packages=("platforms;android-35" "build-tools;35.0.0")
+          if [[ "${{ steps.ndk-cache.outputs.cache-hit }}" != "true" ]]; then
+            packages+=("ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}")
+          fi
+          sdkmanager --install "${packages[@]}" > /dev/null
+
+      - name: Install ccache
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ccache
+
+      - name: Restore ccache
+        uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ccache-android-${{ runner.os }}-jdk${{ matrix.java }}-${{ hashFiles('engine/audio/src/**/*.cpp', 'engine/audio/src/**/*.h', 'engine/audio/src/**/CMakeLists.txt') }}
+          restore-keys: |
+            ccache-android-${{ runner.os }}-jdk${{ matrix.java }}-
+
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          # Pushes (any branch) write the cache; pull requests only read it. The default branch
+          # (main) rarely runs, so restricting writes to it would leave the cache empty.
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Make the Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      # JDK 17 also runs the native host suite through the Gradle task that `check` uses, so the
+      # wiring itself is exercised in CI (required there: missing tools fail instead of skipping).
+      # It also builds the unsigned release APKs and runs the release native gates (R21.3-48,
+      # R21.3-49, R21.1-11; BN-250): 16 KB alignment, stripping, build IDs with no exemptions,
+      # ABIs, soxr SIMD, size budgets, FFmpeg LGPL-only with no host paths, inventory. Only one
+      # leg runs them because the R8 release build is the slowest step; nothing is uploaded.
+      - name: Unit tests, debug APK, lint (+ release native gates on JDK 17)
+        run: |
+          extra=()
+          if [[ "${{ matrix.java }}" == "17" ]]; then
+            extra+=(":engine:audio:nativeHostTests" "-PrequireNativeHostTests=true")
+            extra+=(":app:verifyReleaseNativeAlignment" ":app:verifyReleaseNativePackaging" ":app:verifyReleaseLicences")
+          fi
+          ./gradlew testDebugUnitTest :app:assembleDebug lintDebug "${extra[@]}" \
+            -Ptrackforge.ccache=true --continue --stacktrace
+
+      - name: ccache statistics
+        if: always()
+        run: ccache --show-stats || true
+
+      # Reports are diagnostics, not a gate: upload them only when the build failed, and never
+      # let the upload itself fail the job (run 44103676660 hit the account's artifact storage
+      # quota after a green build, BN-180).
+      - name: Upload test and lint reports
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: reports-jdk${{ matrix.java }}
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+            **/build/reports/lint-results-*.html
+            **/build/intermediates/lint_intermediate_text_report/
+            engine/audio/build/native-host-tests/*/Testing/
+            app/build/reports/native-gates/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  native-host-tests:
+    name: Native host tests (${{ matrix.sanitizer || 'plain' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: ["", "address"]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v5
+
+      - name: Install CMake, Ninja and ccache
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build ccache
+
+      - name: Restore ccache
+        uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: ccache-host-${{ runner.os }}-${{ matrix.sanitizer || 'plain' }}-${{ hashFiles('engine/audio/src/**/*.cpp', 'engine/audio/src/**/*.h', 'engine/audio/src/**/CMakeLists.txt') }}
+          restore-keys: |
+            ccache-host-${{ runner.os }}-${{ matrix.sanitizer || 'plain' }}-
+
+      - name: Configure
+        run: >
+          cmake -S engine/audio/src/test/cpp -B build/native-tests -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DTF_SANITIZER=${{ matrix.sanitizer }}
+
+      - name: Build
+        run: cmake --build build/native-tests --parallel
+
+      - name: Run ctest
+        run: ctest --test-dir build/native-tests --output-on-failure --timeout 600
+
+      - name: ccache statistics
+        if: always()
+        run: ccache --show-stats || true

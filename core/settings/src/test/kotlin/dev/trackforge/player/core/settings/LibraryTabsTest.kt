@@ -6,6 +6,60 @@ import org.junit.jupiter.api.Test
 class LibraryTabsTest {
 
     @Test
+    fun `library views preserve order without readding disabled destinations`() {
+        val tabs = LibraryTabs.move(LibraryTabs.toggle(LibraryTabs.ALL, "artists"), 2, 0)
+        assertThat(LibraryTabs.libraryViews(tabs).map { it.id })
+            .containsExactly("songs", "albums").inOrder()
+    }
+
+    @Test
+    fun `legacy settings without a library view recover a usable default`() {
+        val tabs = LibraryTabs.ALL.map { it.copy(enabled = it.id == "queue") }
+        assertThat(LibraryTabs.libraryViews(tabs).map { it.id }).containsExactly("songs")
+    }
+
+    @Test
+    fun `last library view cannot be disabled while supporting destinations remain enabled`() {
+        val tabs = LibraryTabs.ALL.map { it.copy(enabled = it.id !in setOf("artists", "albums")) }
+        assertThat(LibraryTabs.toggleLibraryView(tabs, "songs")).isEqualTo(tabs)
+    }
+
+    @Test
+    fun `library views preserve order and do not append disabled views`() {
+        val tabs = LibraryTabs.move(LibraryTabs.ALL, 2, 0).map {
+            if (it.id == "albums") it.copy(enabled = false) else it
+        }
+        assertThat(LibraryTabs.libraryViews(tabs).map { it.id }).containsExactly("songs", "artists").inOrder()
+    }
+
+    @Test
+    fun `legacy queue only configuration recovers songs without readding all views`() {
+        val tabs = LibraryTabs.ALL.map { it.copy(enabled = it.id == "queue") }
+        assertThat(LibraryTabs.libraryViews(tabs).map { it.id }).containsExactly("songs")
+    }
+
+    @Test
+    fun `cannot disable last library view even when legacy destinations remain enabled`() {
+        val tabs = LibraryTabs.ALL.map { if (it.id in setOf("artists", "albums")) it.copy(enabled = false) else it }
+        assertThat(LibraryTabs.toggleLibraryView(tabs, "songs")).isEqualTo(tabs)
+        assertThat(LibraryTabs.toggleLibraryView(tabs, "queue")).isEqualTo(tabs)
+    }
+
+    @Test
+    fun `library views preserve order and do not resurrect disabled tabs`() {
+        val tabs = LibraryTabs.parse("""[{"id":"songs","on":false},{"id":"albums","on":true},{"id":"artists","on":true}]""")
+        assertThat(LibraryTabs.libraryViews(tabs).map { it.id })
+            .containsExactly("albums", "artists").inOrder()
+    }
+
+    @Test
+    fun `legacy configuration with only queue enabled has a usable library fallback`() {
+        val tabs = LibraryTabs.ALL.map { it.copy(enabled = it.id == "queue") }
+        assertThat(LibraryTabs.libraryViews(tabs).map { it.id }).containsExactly("songs")
+        assertThat(LibraryTabs.visibleIds(tabs)).containsExactly("queue")
+    }
+
+    @Test
     fun `blank or garbage falls back to all six on in spec order`() {
         assertThat(LibraryTabs.parse("").map { it.id }).containsExactly(
             "artists", "albums", "songs", "folders", "playlists", "queue",

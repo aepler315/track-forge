@@ -1,6 +1,12 @@
 package dev.trackforge.player.feature.browse
 
 import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Button
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,18 +26,23 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import dev.trackforge.player.core.data.browse.AlbumKey
 import dev.trackforge.player.core.data.browse.ArtistPage
+import dev.trackforge.player.core.data.browse.ArtistSort
 
 /** Artists tab (§18.1/§18.2): list → artist page (albums + loose files) → album page. */
 @Composable
-fun ArtistsScreen(viewModel: ArtistsViewModel = hiltViewModel()) {
+fun ArtistsScreen(viewModel: ArtistsViewModel = hiltViewModel(), onAddMusic: () -> Unit = {}) {
     val uiState by viewModel.uiState.collectAsState()
     val album = uiState.album
     val page = uiState.page
+    BackHandler(enabled = album != null || page != null, onBack = viewModel::back)
     when {
         album != null -> AlbumPageScreen(
             page = album,
@@ -50,8 +61,9 @@ fun ArtistsScreen(viewModel: ArtistsViewModel = hiltViewModel()) {
         )
         else -> ArtistList(
             uiState = uiState,
-            onCycleSort = viewModel::cycleSort,
+            onSort = viewModel::setSort,
             onOpen = viewModel::openArtist,
+            onAddMusic = onAddMusic,
         )
     }
 }
@@ -60,24 +72,34 @@ fun ArtistsScreen(viewModel: ArtistsViewModel = hiltViewModel()) {
 @Composable
 private fun ArtistList(
     uiState: ArtistsUiState,
-    onCycleSort: () -> Unit,
+    onSort: (ArtistSort) -> Unit,
     onOpen: (String) -> Unit,
+    onAddMusic: () -> Unit,
 ) {
+    var sortOpen by remember { mutableStateOf(false) }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Artists") },
                 actions = {
-                    TextButton(onClick = onCycleSort) { Text(uiState.sort.label) }
+                    Box {
+                        TextButton(onClick = { sortOpen = true }) { Text("Sort: ${uiState.sort.label}") }
+                        DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
+                            ArtistSort.entries.forEach { option ->
+                                DropdownMenuItem(text = { Text(if (option == uiState.sort) "✓ ${option.label}" else option.label) },
+                                    onClick = { onSort(option); sortOpen = false })
+                            }
+                        }
+                    }
                 },
             )
         },
     ) { padding ->
         if (uiState.artists.isEmpty()) {
-            Text(
-                text = "No artists yet — add a folder and scan.",
-                modifier = Modifier.padding(padding).padding(16.dp),
-            )
+            Column(modifier = Modifier.padding(padding).padding(16.dp)) {
+                Text("No artists yet. Add a music folder to get started.")
+                Button(onClick = onAddMusic) { Text("Add music folder") }
+            }
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
                 items(uiState.artists, key = { it.name.lowercase() }) { artist ->

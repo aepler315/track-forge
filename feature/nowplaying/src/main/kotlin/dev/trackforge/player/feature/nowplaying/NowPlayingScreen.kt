@@ -12,6 +12,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -93,6 +97,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
 import dev.trackforge.player.core.common.ArtSource
@@ -123,13 +138,21 @@ fun NowPlayingScreen(
     onOpenContext: (String) -> Unit = {},
     onMinimize: () -> Unit = {},
     viewModel: NowPlayingViewModel = hiltViewModel(),
+    openPractice: Boolean = false,
+    /** R18.4-07 secondary row: queue and EQ open their own routes. */
+    onOpenQueue: () -> Unit = {},
+    onOpenEq: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val upNext by viewModel.upNext.collectAsState()
+    var showQueuePeek by remember { mutableStateOf(false) }
+    var showQuickMenu by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
     val sleepRunning by viewModel.sleepRunning.collectAsState()
     val sleepRemainingMs by viewModel.sleepRemainingMs.collectAsState()
     val song = uiState.currentSong
     var showMixer by remember { mutableStateOf(false) }
-    var showPractice by remember { mutableStateOf(false) }
+    var showPractice by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(openPractice) }
     var showLyrics by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
 
@@ -182,7 +205,7 @@ fun NowPlayingScreen(
         if (song == null) {
             Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 Text(
-                    text = "Nothing playing — tap a song in Songs or Queue to start.",
+                    text = uiState.playbackError ?: "Nothing playing — tap a song in Songs or Queue to start.",
                     style = MaterialTheme.typography.bodyLarge,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(32.dp),
@@ -195,15 +218,80 @@ fun NowPlayingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            uiState.playbackError?.let { message ->
+                Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
+            }
             // Art Zone (§18.4)
             Spacer(modifier = Modifier.height(16.dp))
+            val gestures = uiState.chrome.artGestures(lyricsShown = showLyrics)
+            val swipeThresholdPx = with(LocalDensity.current) { ART_SWIPE_THRESHOLD.toPx() }
+            val openQuickMenu = {
+                // R18.9-08: haptics on long-press menus, gated by the Haptics setting.
+                if (uiState.chrome.haptics) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                showQuickMenu = true
+            }
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(1f),
+                    .aspectRatio(1f)
+                    // R18.4-02 art swipe prev/next, R18.4-10 swipe-up queue peek (BN-265). With both
+                    // off no drag detector is installed, so the column scrolls; with swipe alone only
+                    // horizontal drags are taken.
+                    .then(
+                        if (!gestures.swipe && !gestures.queuePeek) {
+                            Modifier
+                        } else {
+                            Modifier.pointerInput(gestures, swipeThresholdPx) {
+                                var dx = 0f
+                                var dy = 0f
+                                val onEnd = {
+                                    when (NowPlayingChrome.classifyDrag(dx, dy, swipeThresholdPx, gestures)) {
+                                        ArtDrag.NEXT -> viewModel.skipToNext()
+                                        ArtDrag.PREVIOUS -> viewModel.skipToPrevious()
+                                        ArtDrag.QUEUE_PEEK -> showQueuePeek = true
+                                        ArtDrag.NONE -> Unit
+                                    }
+                                }
+                                if (gestures.queuePeek) {
+                                    detectDragGestures(onDragStart = { dx = 0f; dy = 0f }, onDragEnd = onEnd) { change, amount ->
+                                        change.consume()
+                                        dx += amount.x
+                                        dy += amount.y
+                                    }
+                                } else {
+                                    detectHorizontalDragGestures(onDragStart = { dx = 0f; dy = 0f }, onDragEnd = onEnd) { change, amount ->
+                                        change.consume()
+                                        dx += amount
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    // R18.4-02 double-tap action and long-press quick menu.
+                    .pointerInput(gestures) {
+                        detectTapGestures(
+                            onDoubleTap = when (gestures.doubleTap) {
+                                DoubleTapAction.FAVORITE -> { _ -> viewModel.toggleFavorite() }
+                                DoubleTapAction.PLAY_PAUSE -> { _ -> viewModel.togglePlayPause(fromPracticeTransport = false) }
+                                DoubleTapAction.NONE -> null
+                            },
+                            onLongPress = if (gestures.longPressMenu) ({ _ -> openQuickMenu() }) else null,
+                        )
+                    }
+                    // R18.9-01: every art gesture is also a TalkBack custom action.
+                    .semantics {
+                        customActions = listOf(
+                            CustomAccessibilityAction("Previous track") { viewModel.skipToPrevious(); true },
+                            CustomAccessibilityAction("Next track") { viewModel.skipToNext(); true },
+                            CustomAccessibilityAction("Favorite") { viewModel.toggleFavorite(); true },
+                            CustomAccessibilityAction("Quick menu") { showQuickMenu = true; true },
+                            CustomAccessibilityAction("Queue peek") { showQueuePeek = true; true },
+                        )
+                    },
                 shape = RoundedCornerShape(12.dp),
             ) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -226,6 +314,24 @@ fun NowPlayingScreen(
                             contentDescription = null,
                             modifier = Modifier.size(120.dp),
                             tint = MaterialTheme.colorScheme.primaryContainer,
+                        )
+                    }
+                    DropdownMenu(expanded = showQuickMenu, onDismissRequest = { showQuickMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (song.favorite) "Remove from favorites" else "Add to favorites") },
+                            onClick = { showQuickMenu = false; viewModel.toggleFavorite() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Up next") },
+                            onClick = { showQuickMenu = false; showQueuePeek = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (showPractice) "Hide practice tools" else "Show practice tools") },
+                            onClick = { showQuickMenu = false; showPractice = !showPractice },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Open queue") },
+                            onClick = { showQuickMenu = false; onOpenQueue() },
                         )
                     }
                     if (uiState.lyricsButton) {
@@ -328,7 +434,8 @@ fun NowPlayingScreen(
                 repeatMode = uiState.repeatMode,
                 onSeek = viewModel::seekTo,
                 onPrevious = viewModel::skipToPrevious,
-                onToggle = viewModel::togglePlayPause,
+                // R11-20: Play counts in only while the Practice tools are open (BN-211).
+                onToggle = { viewModel.togglePlayPause(fromPracticeTransport = showPractice) },
                 onNext = viewModel::skipToNext,
                 onJumpBack = viewModel::jumpBack,
                 onToggleShuffle = viewModel::toggleShuffle,
@@ -352,6 +459,29 @@ fun NowPlayingScreen(
                 onCancel = viewModel::cancelSleepTimer,
             )
 
+            if (uiState.chrome.secondaryRow) {
+                SecondaryRow(
+                    practiceOn = showPractice,
+                    sleepRunning = sleepRunning,
+                    onJumpBack = viewModel::jumpBack,
+                    onTogglePractice = { showPractice = !showPractice },
+                    onToggleSleep = viewModel::toggleSleepTimer,
+                    onOpenEq = onOpenEq,
+                    onOpenQueue = onOpenQueue,
+                )
+            }
+
+            if (showQueuePeek) {
+                QueuePeekSheet(
+                    upNext = upNext,
+                    onDismiss = { showQueuePeek = false },
+                    onOpenQueue = {
+                        showQueuePeek = false
+                        onOpenQueue()
+                    },
+                )
+            }
+
             if (uiState.techReadout.isNotEmpty()) {
                 Text(
                     text = uiState.techReadout,
@@ -364,12 +494,75 @@ fun NowPlayingScreen(
             }
 
             // Practice Tools (Expanding or bottom section)
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(16.dp))
             PracticeToolsSection(uiState, song, viewModel, showPractice) { showPractice = it }
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
+
+/** R18.4-07 secondary row (toggleable, `ui.npSecondaryRow`): jump-back · practice · sleep timer · EQ · queue. */
+@Composable
+private fun SecondaryRow(
+    practiceOn: Boolean,
+    sleepRunning: Boolean,
+    onJumpBack: () -> Unit,
+    onTogglePractice: () -> Unit,
+    onToggleSleep: () -> Unit,
+    onOpenEq: () -> Unit,
+    onOpenQueue: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        IconButton(onClick = onJumpBack) { Icon(Icons.Default.Replay, contentDescription = "Jump back") }
+        IconButton(onClick = onTogglePractice) {
+            Icon(
+                Icons.Default.Mic,
+                contentDescription = if (practiceOn) "Hide practice tools" else "Practice",
+                tint = if (practiceOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        IconButton(onClick = onToggleSleep) {
+            Icon(
+                Icons.Default.Bedtime,
+                contentDescription = "Sleep timer",
+                tint = if (sleepRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        IconButton(onClick = onOpenEq) { Icon(Icons.Default.Tune, contentDescription = "Equalizer") }
+        IconButton(onClick = onOpenQueue) { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Queue") }
+    }
+}
+
+/** R18.4-10 queue peek (`ui.npQueuePeek`): the next rows, with a way into the full queue. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QueuePeekSheet(upNext: List<dev.trackforge.player.core.model.Song>, onDismiss: () -> Unit, onOpenQueue: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState()) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text("Up next", style = MaterialTheme.typography.titleMedium)
+            if (upNext.isEmpty()) {
+                Text(
+                    "Nothing queued after this track.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            }
+            upNext.forEach { next ->
+                ListItem(
+                    headlineContent = { Text(next.title ?: next.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = { Text(next.artist ?: "Unknown Artist", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                )
+            }
+            TextButton(onClick = onOpenQueue, modifier = Modifier.align(Alignment.End)) { Text("Open queue") }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+private val ART_SWIPE_THRESHOLD = 56.dp
 
 @Composable
 private fun RatingRow(rating: Int, onStar: (Int) -> Unit) {
@@ -604,6 +797,7 @@ private fun StemRow(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun PracticeToolsSection(
     uiState: NowPlayingUiState,
     song: dev.trackforge.player.core.model.Song,
@@ -621,7 +815,7 @@ private fun PracticeToolsSection(
         }
 
         if (showPractice) {
-            LazyColumn(modifier = Modifier.height(300.dp)) {
+            LazyColumn(modifier = Modifier.height(300.dp).testTag("practice-tools")) {
                 item { SectionHeader("Metronome") }
                 item {
                     MetronomePanel(uiState = uiState, songId = song.id, viewModel = viewModel)
@@ -634,7 +828,7 @@ private fun PracticeToolsSection(
 
                 item { SectionHeader("Speed (pitch-locked)") }
                 item {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -649,7 +843,7 @@ private fun PracticeToolsSection(
                 }
                 item { SectionHeader("Pitch") }
                 item {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -752,7 +946,15 @@ private fun MetronomePanel(uiState: NowPlayingUiState, songId: Long, viewModel: 
             color = MaterialTheme.colorScheme.secondary,
         )
         Spacer(modifier = Modifier.height(8.dp))
-        Button(onClick = viewModel::tapTempo, modifier = Modifier.fillMaxWidth()) {
+        val tapHaptics = LocalHapticFeedback.current
+        Button(
+            onClick = {
+                // R18.9-08: haptics on the tap-tempo pad, gated by the Haptics setting.
+                if (uiState.chrome.haptics) tapHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                viewModel.tapTempo()
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Text("Tap tempo")
         }
     }
@@ -1095,11 +1297,7 @@ private fun TransportSection(
                 onMoveHandle = onMoveHandle,
             )
         } else {
-            Slider(
-                value = positionMs.coerceIn(0L, duration).toFloat(),
-                onValueChange = { onSeek(it.toLong()) },
-                valueRange = 0f..duration.toFloat(),
-            )
+            SeekSlider(positionMs = positionMs, durationMs = duration, onSeek = onSeek)
         }
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),

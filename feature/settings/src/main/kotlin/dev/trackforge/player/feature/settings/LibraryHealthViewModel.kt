@@ -8,6 +8,11 @@ import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.health.LibraryHealth
 import dev.trackforge.player.core.data.health.LibraryHealthRepository
 import dev.trackforge.player.core.data.privacy.PrivacyController
+import dev.trackforge.player.core.data.scan.ScanMode
+import dev.trackforge.player.core.data.scan.ScanScheduler
+import dev.trackforge.player.core.data.scan.ScanTrigger
+import dev.trackforge.player.core.model.Root
+import dev.trackforge.player.core.model.RootAvailability
 import dev.trackforge.player.core.model.HealthIssueType
 import dev.trackforge.player.core.model.LibraryHealthIssue
 import dev.trackforge.player.core.model.Song
@@ -25,19 +30,22 @@ data class HealthBucket(
 )
 
 data class LibraryHealthUiState(
+    /** §5 R5-06 Access lost bucket: enabled roots whose persisted grant is gone. */
+    val accessLost: List<Root> = emptyList(),
     val buckets: List<HealthBucket> = emptyList(),
     val missing: List<Song> = emptyList(),
     val noArt: List<Song> = emptyList(),
     val songs: List<Song> = emptyList(),
 ) {
-    val isEmpty: Boolean get() = buckets.isEmpty() && missing.isEmpty() && noArt.isEmpty()
+    val isEmpty: Boolean get() = accessLost.isEmpty() && buckets.isEmpty() && missing.isEmpty() && noArt.isEmpty()
 }
 
 @HiltViewModel
 class LibraryHealthViewModel @Inject constructor(
     private val health: LibraryHealthRepository,
-    library: LibraryRepository,
+    private val library: LibraryRepository,
     privacy: PrivacyController,
+    private val scanScheduler: ScanScheduler,
 ) : ViewModel() {
 
     val uiState: StateFlow<LibraryHealthUiState> = combine(
@@ -45,12 +53,13 @@ class LibraryHealthViewModel @Inject constructor(
         health.observeMissingSongs(),
         health.observeNoArtSongs(),
         library.observeAllSongs(),
-        combine(library.observeAllFolders(), privacy.state, ::Pair),
-    ) { issues, missing, noArt, songs, folderPrivacy ->
-        val (folders, privacyState) = folderPrivacy
+        combine(library.observeAllFolders(), privacy.state, library.observeRoots(), ::Triple),
+    ) { issues, missing, noArt, songs, folderPrivacyRoots ->
+        val (folders, privacyState, roots) = folderPrivacyRoots
         val visible = PrivacyFilter.visibleSongs(songs, folders, privacyState.revealed)
         val visibleIds = visible.map { it.id }.toSet()
         LibraryHealthUiState(
+            accessLost = roots.filter { it.enabled && it.availability == RootAvailability.PERMISSION_LOST },
             buckets = LibraryHealth.buckets(issues).map { (type, rows) ->
                 HealthBucket(
                     type,
@@ -70,6 +79,13 @@ class LibraryHealthViewModel @Inject constructor(
 
     fun locate(songId: Long, docUri: String, fileName: String) {
         viewModelScope.launch { health.locateSong(songId, docUri, fileName) }
+    }
+
+    /** One-tap re-pick: rebinds the root row to the re-granted tree, then rescans (songIds kept). */
+    fun repickRoot(rootId: Long, treeUri: String) {
+        viewModelScope.launch {
+            if (library.rebindRoot(rootId, treeUri)) scanScheduler.scan(ScanMode.QUICK, ScanTrigger.USER)
+        }
     }
 
     fun rebind(issueId: Long, songId: Long) {

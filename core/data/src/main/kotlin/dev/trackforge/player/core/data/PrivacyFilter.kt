@@ -34,6 +34,14 @@ object PrivacyFilter {
     /** Now-playing / widget / BT metadata: hide the title until the session is revealed. */
     fun publicSong(song: Song?, folders: List<Folder>, revealed: Boolean): Song? {
         if (song == null) return null
+        val byId = folders.associateBy { it.id }
+        var folderId: Long? = song.folderId
+        val visited = mutableSetOf<Long>()
+        while (folderId != null) {
+            if (!visited.add(folderId)) return null
+            val folder = byId[folderId] ?: return null
+            folderId = folder.parentId
+        }
         if (!revealed && isPrivateSong(song, folders)) return null
         return song
     }

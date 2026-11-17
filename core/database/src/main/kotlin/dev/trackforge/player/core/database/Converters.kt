@@ -6,6 +6,7 @@ import dev.trackforge.player.core.model.HealthIssueType
 import dev.trackforge.player.core.model.LyricsSource
 import dev.trackforge.player.core.model.QueueItemSource
 import dev.trackforge.player.core.model.RepeatMode
+import dev.trackforge.player.core.model.RootAvailability
 import dev.trackforge.player.core.model.RootType
 import dev.trackforge.player.core.model.ShuffleMode
 import dev.trackforge.player.core.model.TagMaskField
@@ -24,6 +25,14 @@ internal class Converters {
 
     @TypeConverter
     fun rootTypeFromString(value: String): RootType = RootType.valueOf(value)
+
+    @TypeConverter
+    fun rootAvailabilityToString(value: RootAvailability): String = value.name
+
+    /** Unknown (newer-build) values read as [RootAvailability.OK]: the next scan re-probes the tree. */
+    @TypeConverter
+    fun rootAvailabilityFromString(value: String): RootAvailability =
+        RootAvailability.entries.firstOrNull { it.name == value } ?: RootAvailability.OK
 
     @TypeConverter
     fun variantTypeToString(value: VariantType): String = value.name

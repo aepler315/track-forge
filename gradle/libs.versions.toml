@@ -8,7 +8,7 @@ hilt = "2.53.1"
 hilt-navigation-compose = "1.2.0"
 room = "2.6.1"
 media3 = "1.5.1"
-oboe = "1.9.0"
+oboe = "1.9.3" # First 1.9 patch release with 16 KB-aligned prefab shared libraries.
 work = "2.10.0"
 kotlinx-serialization = "1.7.3"
 kotlinx-coroutines = "1.9.0"
@@ -94,6 +94,7 @@ timber = { group = "com.jakewharton.timber", name = "timber", version.ref = "tim
 
 # Testing
 junit-jupiter = { group = "org.junit.jupiter", name = "junit-jupiter", version.ref = "junit" }
+junit-platform-launcher = { group = "org.junit.platform", name = "junit-platform-launcher", version = "1.11.3" }
 # Robolectric only runs JUnit4-style tests; the vintage engine lets JUnit Platform (which every
 # other test in this repo uses via Jupiter) discover and run those alongside the Jupiter ones.
 junit-vintage-engine = { group = "org.junit.vintage", name = "junit-vintage-engine", version.ref = "junit" }
@@ -102,10 +103,10 @@ mockk = { group = "io.mockk", name = "mockk", version.ref = "mockk" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 compose-ui-test = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
-test-core-ktx = { group = "androidx.test", name = "core-ktx", version = "1.6.1" }
-test-runner = { group = "androidx.test", name = "runner", version = "1.6.2" }
-test-rules = { group = "androidx.test", name = "rules", version = "1.6.1" }
-test-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version = "3.6.1" }
+test-core-ktx = { group = "androidx.test", name = "core-ktx", version = "1.7.0" }
+test-runner = { group = "androidx.test", name = "runner", version = "1.7.0" }
+test-rules = { group = "androidx.test", name = "rules", version = "1.7.0" }
+test-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version = "3.7.0" }
 room-testing = { group = "androidx.room", name = "room-testing", version.ref = "room" }
 
 # LeakCanary
@@ -115,6 +116,7 @@ leakcanary = { group = "com.squareup.leakcanary", name = "leakcanary-android", v
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }

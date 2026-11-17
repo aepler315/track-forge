@@ -12,6 +12,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -24,6 +27,9 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
@@ -34,8 +40,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -45,10 +54,35 @@ import dev.trackforge.player.core.data.QueueEntry
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun QueueScreen(viewModel: QueueViewModel = hiltViewModel()) {
+fun QueueScreen(viewModel: QueueViewModel = hiltViewModel(), onBack: () -> Unit = {}) {
     val uiState by viewModel.uiState.collectAsState()
     val listState = rememberLazyListState()
     var jumpToken by remember { mutableIntStateOf(0) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(viewModel) {
+        viewModel.removedItems.collectLatest { removal ->
+            val result = snackbar.showSnackbar("Song removed from queue", actionLabel = "Undo", withDismissAction = true)
+            if (result == SnackbarResult.ActionPerformed) {
+                try {
+                    if (!viewModel.undo(removal)) snackbar.showSnackbar("The queue changed. The song could not be restored.")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    snackbar.showSnackbar("Could not restore the song. Try adding it to the queue again.")
+                }
+            }
+        }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear queue?") },
+            text = { Text("Remove all queued songs? Your music files and playlists will not be deleted.") },
+            confirmButton = { TextButton(onClick = { confirmClear = false; viewModel.clear() }) { Text("Clear queue") } },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
+    }
     val currentId = uiState.playbackState.currentQueueItemId
     val currentTitle = uiState.entries
         .firstOrNull { it.queueItem.id == currentId }
@@ -60,11 +94,16 @@ fun QueueScreen(viewModel: QueueViewModel = hiltViewModel()) {
         val idx = QueueTab.currentIndex(uiState.entries.map { it.queueItem.id }, currentId)
         if (idx >= 0) listState.animateScrollToItem(idx)
     }
-
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = { Text("Queue") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
                 actions = {
                     if (currentId != null && uiState.entries.isNotEmpty()) {
                         IconButton(onClick = { jumpToken += 1 }) {
@@ -72,7 +111,7 @@ fun QueueScreen(viewModel: QueueViewModel = hiltViewModel()) {
                         }
                     }
                     if (uiState.entries.isNotEmpty()) {
-                        IconButton(onClick = { viewModel.clear() }) {
+                        IconButton(onClick = { confirmClear = true }) {
                             Icon(Icons.Filled.Clear, contentDescription = "Clear queue")
                         }
                     }

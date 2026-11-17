@@ -1,0 +1,279 @@
+{
+  "schema": 1,
+  "about": "Third-party inventory (plan §2 [R2-10], Appendix B.3 [RB-12]); source of the About & licenses screen (§19.16). Checked by :app:verify<Variant>Licences (BN-195): every packaged .so, every vendored third_party/ directory and every release runtime Maven module must match an entry.",
+  "components": [
+    {
+      "id": "ffmpeg",
+      "name": "FFmpeg",
+      "version": "7.1.1",
+      "kind": "native",
+      "license": "LGPL-2.1-or-later",
+      "licenseText": "texts/LGPL-2.1.txt",
+      "url": "https://ffmpeg.org",
+      "soFiles": ["libffmpeg.so"],
+      "vendoredDir": "ffmpeg"
+    },
+    {
+      "id": "soxr",
+      "name": "libsoxr (SoX Resampler)",
+      "version": "0.1.3",
+      "kind": "native",
+      "license": "LGPL-2.1-or-later",
+      "licenseText": "texts/soxr-LGPL-2.1.txt",
+      "url": "https://sourceforge.net/projects/soxr/",
+      "soFiles": ["libsoxr.so"],
+      "vendoredDir": "soxr"
+    },
+    {
+      "id": "pffft",
+      "name": "PFFFT (inside libsoxr)",
+      "version": "soxr 0.1.3",
+      "kind": "native",
+      "license": "BSD-like (FFTPACKv5)",
+      "licenseText": "texts/pffft-FFTPACK.txt",
+      "url": "https://bitbucket.org/jpommier/pffft"
+    },
+    {
+      "id": "taglib",
+      "name": "TagLib",
+      "version": "2.1.1",
+      "kind": "native",
+      "license": "LGPL-2.1 OR MPL-1.1",
+      "licenseText": "texts/TagLib-LGPL-2.1-or-MPL-1.1.txt",
+      "url": "https://taglib.org",
+      "soFiles": ["libtag.so"],
+      "vendoredDir": "taglib"
+    },
+    {
+      "id": "utfcpp",
+      "name": "UTF8-CPP (inside TagLib)",
+      "version": "TagLib 2.1.1",
+      "kind": "native",
+      "license": "BSL-1.0",
+      "licenseText": "texts/BSL-1.0-utfcpp.txt",
+      "url": "https://github.com/nemtrif/utfcpp"
+    },
+    {
+      "id": "signalsmith-stretch",
+      "name": "Signalsmith Stretch",
+      "kind": "native",
+      "license": "MIT",
+      "licenseText": "texts/MIT-signalsmith-stretch.txt",
+      "url": "https://github.com/Signalsmith-Audio/signalsmith-stretch",
+      "vendoredDir": "signalsmith-stretch"
+    },
+    {
+      "id": "signalsmith-linear",
+      "name": "Signalsmith Linear (inside Signalsmith Stretch)",
+      "kind": "native",
+      "license": "MIT",
+      "licenseText": "texts/MIT-signalsmith-linear.txt",
+      "url": "https://github.com/Signalsmith-Audio/linear"
+    },
+    {
+      "id": "oboe",
+      "name": "Oboe",
+      "version": "1.9.3",
+      "kind": "native",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://github.com/google/oboe",
+      "soFiles": ["liboboe.so"],
+      "maven": ["com.google.oboe:*"]
+    },
+    {
+      "id": "libcxx",
+      "name": "LLVM libc++ (Android NDK 28.2.13676358)",
+      "version": "NDK r28c",
+      "kind": "native",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "licenseText": "texts/Apache-2.0-WITH-LLVM-exception.txt",
+      "url": "https://libcxx.llvm.org",
+      "soFiles": ["libc++_shared.so"]
+    },
+    {
+      "id": "trackforge",
+      "name": "TrackForge native engine and tag reader",
+      "kind": "first-party",
+      "license": "Proprietary (owner)",
+      "soFiles": ["libtrackforge_engine.so", "libtrackforge_tags.so"]
+    },
+    {
+      "id": "media3",
+      "name": "AndroidX Media3",
+      "version": "1.5.1",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://developer.android.com/jetpack/androidx/releases/media3",
+      "maven": ["androidx.media3"]
+    },
+    {
+      "id": "room",
+      "name": "AndroidX Room and SQLite",
+      "version": "2.6.1",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://developer.android.com/jetpack/androidx/releases/room",
+      "maven": ["androidx.room", "androidx.sqlite"]
+    },
+    {
+      "id": "compose",
+      "name": "Jetpack Compose",
+      "version": "BOM 2024.12.01",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://developer.android.com/jetpack/compose",
+      "maven": ["androidx.compose*"]
+    },
+    {
+      "id": "androidx",
+      "name": "AndroidX libraries",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://developer.android.com/jetpack/androidx",
+      "soFiles": ["libandroidx.graphics.path.so", "libdatastore_shared_counter.so"],
+      "maven": ["androidx.*"]
+    },
+    {
+      "id": "kotlin",
+      "name": "Kotlin standard library",
+      "version": "2.1.0",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://kotlinlang.org",
+      "maven": ["org.jetbrains.kotlin"]
+    },
+    {
+      "id": "kotlinx-coroutines",
+      "name": "kotlinx.coroutines",
+      "version": "1.9.0",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://github.com/Kotlin/kotlinx.coroutines",
+      "maven": ["org.jetbrains.kotlinx:kotlinx-coroutines-*"]
+    },
+    {
+      "id": "kotlinx-serialization",
+      "name": "kotlinx.serialization",
+      "version": "1.7.3",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://github.com/Kotlin/kotlinx.serialization",
+      "maven": ["org.jetbrains.kotlinx:kotlinx-serialization-*"]
+    },
+    {
+      "id": "jetbrains-annotations",
+      "name": "JetBrains Java Annotations",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://github.com/JetBrains/java-annotations",
+      "maven": ["org.jetbrains:annotations"]
+    },
+    {
+      "id": "dagger-hilt",
+      "name": "Dagger and Hilt",
+      "version": "2.53.1",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://dagger.dev",
+      "maven": ["com.google.dagger"]
+    },
+    {
+      "id": "guava",
+      "name": "Guava (and failureaccess, listenablefuture)",
+      "version": "33.3.1-android",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://github.com/google/guava",
+      "maven": ["com.google.guava"]
+    },
+    {
+      "id": "jsr305",
+      "name": "JSR 305 annotations",
+      "version": "3.0.2",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://github.com/findbugsproject/findbugs",
+      "maven": ["com.google.code.findbugs:jsr305"]
+    },
+    {
+      "id": "javax-inject",
+      "name": "javax.inject and Jakarta Inject",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://github.com/jakartaee/inject",
+      "maven": ["javax.inject", "jakarta.inject"]
+    },
+    {
+      "id": "jspecify",
+      "name": "JSpecify",
+      "version": "1.0.0",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://jspecify.dev",
+      "maven": ["org.jspecify"]
+    },
+    {
+      "id": "accompanist",
+      "name": "Accompanist",
+      "version": "0.36.0",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://github.com/google/accompanist",
+      "maven": ["com.google.accompanist"]
+    },
+    {
+      "id": "coil",
+      "name": "Coil",
+      "version": "2.7.0",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://coil-kt.github.io/coil/",
+      "maven": ["io.coil-kt"]
+    },
+    {
+      "id": "okhttp-okio",
+      "name": "OkHttp and Okio",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://square.github.io/okhttp/",
+      "maven": ["com.squareup.okhttp3", "com.squareup.okio"]
+    },
+    {
+      "id": "leakcanary",
+      "name": "LeakCanary and Curtains (debug builds only)",
+      "version": "2.14",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://square.github.io/leakcanary/",
+      "maven": ["com.squareup.leakcanary", "com.squareup.curtains"]
+    },
+    {
+      "id": "timber",
+      "name": "Timber",
+      "version": "5.0.1",
+      "kind": "jvm",
+      "license": "Apache-2.0",
+      "licenseText": "texts/Apache-2.0.txt",
+      "url": "https://github.com/JakeWharton/timber",
+      "maven": ["com.jakewharton.timber"]
+    }
+  ]
+}

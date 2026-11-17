@@ -10,11 +10,28 @@ data class FileTreeEntry(
 )
 
 /**
+ * §5 [R5-02] a tree query that could not be answered: a null cursor or a provider exception.
+ * It MUST NOT be read as an empty folder — the scanner skips the root instead of marking its
+ * files missing. [kind] says whether the grant is gone or the provider/volume is unavailable.
+ */
+class TreeQueryException(
+    val kind: Kind,
+    message: String,
+    cause: Throwable? = null,
+) : java.io.IOException(message, cause) {
+    enum class Kind { PERMISSION_LOST, UNAVAILABLE }
+}
+
+/**
  * Abstraction over enumerating a document tree (§5). Kept separate from the SAF implementation
  * so scan/matching logic can be exercised with a fake tree in unit tests, without SAF or Robolectric.
  */
 interface FileTreeSource {
-    /** Immediate children of [treeUri] (a root's tree URI, or a child directory's document URI). */
+    /**
+     * Immediate children of [treeUri] (a root's tree URI, or a child directory's document URI).
+     * Throws [TreeQueryException] when the query fails (null cursor, revoked grant, provider
+     * error); an empty list always means a genuinely empty folder (§5 R5-02).
+     */
     suspend fun listChildren(treeUri: String): List<FileTreeEntry>
 
     /** Read a document's full bytes (cue sidecars, small tags). Null if unreadable. */
@@ -32,7 +49,7 @@ interface FileTreeSource {
      */
     suspend fun readSibling(docUri: String, name: String): ByteArray? {
         val parent = docUri.substringBeforeLast('/', missingDelimiterValue = "")
-        val listed = listChildren(parent).firstOrNull {
+        val listed = runCatching { listChildren(parent) }.getOrElse { return null }.firstOrNull {
             !it.isDirectory && it.name.equals(name, ignoreCase = true)
         }
         val uri = listed?.docUri ?: if (parent.isEmpty()) name else "$parent/$name"
@@ -45,7 +62,7 @@ interface FileTreeSource {
      */
     suspend fun writeSibling(docUri: String, name: String, bytes: ByteArray): Boolean {
         val parent = docUri.substringBeforeLast('/', missingDelimiterValue = "")
-        val listed = listChildren(parent).firstOrNull {
+        val listed = runCatching { listChildren(parent) }.getOrElse { return false }.firstOrNull {
             !it.isDirectory && it.name.equals(name, ignoreCase = true)
         }
         val uri = listed?.docUri ?: if (parent.isEmpty()) name else "$parent/$name"

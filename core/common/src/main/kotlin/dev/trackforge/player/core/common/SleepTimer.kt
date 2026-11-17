@@ -18,9 +18,15 @@ object SleepTimer {
     /** Quick-start presets on the Now Playing long-press menu. */
     val PRESETS_MIN: List<Int> = listOf(15, 30, 45, 60)
 
+    /** §19.3 Sleep timer defaults: 30 min, fade 10 s, finish-track on. */
+    const val DEFAULT_FADE_SEC = 10
+
+    /** §9 R9-20: finish-current-track waits at most this long past the duration. */
+    const val FINISH_TRACK_CAP_MS = 10 * 60_000L
+
     data class Config(
         val durationMin: Int = 30,
-        val fadeSec: Int = 15,
+        val fadeSec: Int = DEFAULT_FADE_SEC,
         val finishCurrent: Boolean = true,
     ) {
         fun clamp(): Config = copy(
@@ -48,7 +54,7 @@ object SleepTimer {
             val obj = Json.parseToJsonElement(raw).jsonObject
             Config(
                 durationMin = obj["durationMin"]?.jsonPrimitive?.intOrNull ?: 30,
-                fadeSec = obj["fadeSec"]?.jsonPrimitive?.intOrNull ?: 15,
+                fadeSec = obj["fadeSec"]?.jsonPrimitive?.intOrNull ?: DEFAULT_FADE_SEC,
                 finishCurrent = obj["finishCurrent"]?.jsonPrimitive?.booleanOrNull ?: true,
             ).clamp()
         } catch (_: Exception) {

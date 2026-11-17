@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
 import dev.trackforge.player.core.database.AppDatabase
+import dev.trackforge.player.core.model.DailyStat
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.FolderFlag
 import dev.trackforge.player.core.model.Song
@@ -72,6 +73,27 @@ class StatsRepositoryRoomIntegrationTest {
     }
 
     @Test
+    fun `events record a unique uuid, the end reason and the local offset`() = runBlocking<Unit> {
+        val songId = insertSong("Tune.flac", durationMs = 200_000)
+        repository.recordPlayEvent(
+            PlayEventRequest(songId = songId, startedAt = 1_000, msListened = 5_000, skippedAtMs = 5_000,
+                endReason = dev.trackforge.player.core.model.PlayEndReason.SKIP),
+        )
+        repository.recordPlayEvent(
+            PlayEventRequest(songId = songId, startedAt = 2_000, msListened = 200_000,
+                endReason = dev.trackforge.player.core.model.PlayEndReason.NATURAL),
+        )
+
+        val events = repository.observeEventsForSong(songId).first().sortedBy { it.startedAt }
+        assertThat(events.map { it.endReason }).containsExactly(
+            dev.trackforge.player.core.model.PlayEndReason.SKIP,
+            dev.trackforge.player.core.model.PlayEndReason.NATURAL,
+        ).inOrder()
+        assertThat(events.map { it.eventUuid }.toSet()).hasSize(2)
+        assertThat(events.first().tzOffsetMin).isEqualTo(java.util.TimeZone.getDefault().getOffset(1_000L) / 60_000)
+    }
+
+    @Test
     fun `counting thresholds are read from settings, not hardcoded`() = runBlocking {
         val songId = insertSong("Tune.flac", durationMs = 200_000)
         settings.setStatsCountThresholdPercent(90)
@@ -130,5 +152,18 @@ class StatsRepositoryRoomIntegrationTest {
         assertThat(global.plays).isEqualTo(2)
         assertThat(global.skips).isEqualTo(1)
         assertThat(global.msListened).isEqualTo(330_000)
+    }
+
+    @Test
+    fun `play counts by song are aggregated in SQL across days, ignoring global rows`() = runBlocking<Unit> {
+        db.dailyStatsDao().insertAll(
+            listOf(
+                DailyStat(date = "2026-07-01", songId = 1, plays = 2, msListened = 1, skips = 0),
+                DailyStat(date = "2026-07-02", songId = 1, plays = 3, msListened = 1, skips = 0),
+                DailyStat(date = "2026-07-02", songId = 2, plays = 1, msListened = 1, skips = 0),
+                DailyStat(date = "2026-07-02", songId = null, plays = 6, msListened = 3, skips = 0),
+            ),
+        )
+        assertThat(repository.observePlayCountsBySong().first()).containsExactly(1L, 5, 2L, 1)
     }
 }

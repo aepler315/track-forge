@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.os.StrictMode
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import dagger.hilt.android.HiltAndroidApp
@@ -17,14 +18,14 @@ import dev.trackforge.player.core.data.output.DeviceAutomationController
 import dev.trackforge.player.core.data.output.OutputRouteController
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.data.playback.ApplicationScope
+import dev.trackforge.player.core.data.playback.NativeLibraryPreload
 import dev.trackforge.player.core.data.scan.LibraryChangeWatcher
-import dev.trackforge.player.core.data.scan.ScanScheduler
+import dev.trackforge.player.core.data.scan.LibraryScanTriggers
 import dev.trackforge.player.core.data.stats.StatsScheduler
-import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import dev.trackforge.player.core.data.maintenance.AppLogController
 import timber.log.Timber
 import javax.inject.Inject
 
@@ -54,12 +55,15 @@ class TrackForgeApplication : Application(), Configuration.Provider {
     /** Nightly §14 daily_stats rollup from play_events. */
     @Inject lateinit var statsScheduler: StatsScheduler
 
-    @Inject lateinit var scanScheduler: ScanScheduler
+    @Inject lateinit var scanTriggers: LibraryScanTriggers
 
     /** §5 / §19.1 FileObserver + MediaStore watch → rescan. */
     @Inject lateinit var libraryChangeWatcher: LibraryChangeWatcher
 
     @Inject lateinit var settings: SettingsRepository
+
+    /** §19.15 Logging (BN-266): buffers redacted log lines while advanced.logging is on. */
+    @Inject lateinit var appLog: AppLogController
 
     @Inject @ApplicationScope lateinit var appScope: CoroutineScope
 
@@ -70,6 +74,22 @@ class TrackForgeApplication : Application(), Configuration.Provider {
     }
 
     override fun onCreate() {
+        // §21.1 [R21.1-10] / BN-210: System.loadLibrary for the engine runs on its own thread,
+        // overlapping injection and the first frame, instead of on the first main-thread engine call.
+        NativeLibraryPreload.start()
+        // §21.1 [R21.1-10]: main-thread disk/network I/O is flagged in debug builds. Installed
+        // before super.onCreate() so Hilt's eager graph (DB open, settings) is covered. Log
+        // penalty only for now (BN-106): the first emulator run must count, not crash.
+        if (BuildConfig.DEBUG) {
+            StrictMode.setThreadPolicy(
+                StrictMode.ThreadPolicy.Builder().detectDiskReads().detectDiskWrites().detectNetwork()
+                    .penaltyLog().build(),
+            )
+            StrictMode.setVmPolicy(
+                StrictMode.VmPolicy.Builder().detectLeakedClosableObjects().detectLeakedSqlLiteObjects()
+                    .penaltyLog().build(),
+            )
+        }
         super.onCreate()
         if (BuildConfig.DEBUG) {
             Timber.plant(Timber.DebugTree())
@@ -77,6 +97,7 @@ class TrackForgeApplication : Application(), Configuration.Provider {
         // Touch the field so R8/Hilt cannot treat the injection as unused.
         playbackServiceConnector
         widgetUpdater
+        appLog.start()
         outputRouteController.start()
         deviceAutomation.start()
         audioFocus.start()
@@ -84,10 +105,17 @@ class TrackForgeApplication : Application(), Configuration.Provider {
         statsScheduler.start()
         libraryChangeWatcher.start()
         appScope.launch {
-            if (settings.observeValue(SettingsKeys.SCAN_ON_LAUNCH).first() != "false") {
-                scanScheduler.scanNow()
+            // R19.10-02: the upgrade deletes any stored meta.geniusKey (and other removed keys).
+            try {
+                settings.purgeRemovedKeys()
+            } catch (t: Throwable) {
+                Timber.e(t, "Purging removed settings failed")
             }
         }
+        // §5 R5-04 availability reconcile + throttled scan-on-launch (quick, KEEP), and a
+        // debounced quick scan whenever a §19.1 scanner-rule setting changes.
+        scanTriggers.onLaunch()
+        scanTriggers.observeScannerRules()
         val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED)

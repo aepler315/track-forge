@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
+import timber.log.Timber
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.trackforge.player.app.MainActivity
 import dev.trackforge.player.app.R
@@ -36,7 +37,18 @@ class LauncherShortcuts @Inject constructor(
         )
         try {
             manager.dynamicShortcuts = shortcuts
-        } catch (_: Throwable) {
+        } catch (error: RuntimeException) {
+            Timber.w(error, "Unable to publish launcher shortcuts")
+        }
+    }
+
+    fun reportUsed(id: String) {
+        if (id !in setOf(ID_SHUFFLE, ID_RESUME, ID_SEARCH, ID_LAST_PLAYLIST)) return
+        try {
+            context.getSystemService(ShortcutManager::class.java)?.reportShortcutUsed(id)
+        } catch (error: RuntimeException) {
+            // Launcher bookkeeping must not prevent the requested action from running.
+            Timber.w(error, "Unable to report launcher shortcut usage")
         }
     }
 
@@ -46,11 +58,8 @@ class LauncherShortcuts @Inject constructor(
                 val songs = library.observeAllSongs().first()
                 val folders = library.observeAllFolders().first()
                 val visible = PrivacyFilter.visibleSongs(songs, folders, privacy.state.value.revealed)
-                playback.playSongIds(
-                    visible.map { it.id },
-                    shuffle = true,
-                    honorShuffleExclusions = true,
-                )
+                // R9-07 global shuffle: all-songs context (never the expanded id list).
+                playback.shuffleAll(eligibleSongIds = visible.map { it.id })
             }
             ID_RESUME -> playback.play()
             ID_LAST_PLAYLIST -> {

@@ -1,6 +1,7 @@
 package dev.trackforge.player.feature.songs
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.data.LibraryRepository
@@ -8,6 +9,7 @@ import dev.trackforge.player.core.data.PlaylistRepository
 import dev.trackforge.player.core.data.PracticeRepository
 import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.QueueRepository
+import dev.trackforge.player.core.data.SongAvailability
 import dev.trackforge.player.core.data.browse.AlbumKey
 import dev.trackforge.player.core.data.browse.AlbumPage
 import dev.trackforge.player.core.data.browse.ArtistPage
@@ -15,8 +17,11 @@ import dev.trackforge.player.core.data.browse.LibraryBrowse
 import dev.trackforge.player.core.data.browse.SongStats
 import dev.trackforge.player.core.data.playback.PlaybackContext
 import dev.trackforge.player.core.data.playback.PlaybackController
+import dev.trackforge.player.core.data.playback.TapOutcome
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.data.search.SearchRepository
+import dev.trackforge.player.core.data.search.LibraryGroupSearch
+import dev.trackforge.player.core.data.search.LibrarySearchGroups
 import dev.trackforge.player.core.data.stats.StatsRepository
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.Playlist
@@ -44,6 +49,11 @@ data class SongsUiState(
     val query: String = "",
     val songs: List<Song> = emptyList(),
     val isSearching: Boolean = false,
+    val groups: LibrarySearchGroups = LibrarySearchGroups(),
+    val detailTitle: String? = null,
+    val isLoading: Boolean = false,
+    /** §5 R5-05: songs whose root is unreachable — listed, greyed, skipped at prepare. */
+    val unavailableSongIds: Set<Long> = emptySet(),
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -57,9 +67,14 @@ class SongsViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
     private val statsRepository: StatsRepository,
     private val practiceRepository: PracticeRepository,
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
 
-    private val query = MutableStateFlow("")
+    private val query = savedState.getStateFlow("query", "")
+    private val selectedArtist = savedState.getStateFlow<String?>("searchArtist", null)
+    private val selectedAlbumFolder = savedState.getStateFlow<Long?>("searchAlbumFolder", null)
+    private val selectedAlbumTitle = savedState.getStateFlow<String?>("searchAlbumTitle", null)
+    private val selection = combine(selectedArtist, selectedAlbumFolder, selectedAlbumTitle, ::Triple)
 
     /** Debounced so every keystroke doesn't re-run the §7 tiered/fuzzy scan against the full library. */
     private val searchResults = combine(
@@ -68,62 +83,126 @@ class SongsViewModel @Inject constructor(
     ) { q, revealed -> q to revealed }
         .flatMapLatest { (q, revealed) ->
             if (q.isBlank()) {
-                flowOf<List<Song>?>(null)
+                flowOf<Pair<String, List<Song>>?>(null)
             } else {
-                flow { emit(searchRepository.searchSongs(q, privateRevealed = revealed)) }
+                flow { emit(q to searchRepository.searchSongs(q, privateRevealed = revealed)) }
             }
         }
 
-    val uiState: StateFlow<SongsUiState> = combine(
+    private val libraryState = combine(
         query,
         libraryRepository.observeAllSongs(),
         libraryRepository.observeAllFolders(),
         searchResults,
         privacy.state,
     ) { query, allSongs, folders, searchResults, privacyState ->
-        val source = searchResults ?: allSongs
+        val eligible = LibraryGroupSearch.eligibleSongs(allSongs, folders, privacyState.revealed)
+        val eligibleIds = eligible.mapTo(HashSet()) { it.id }
+        val source = if (query.isBlank()) allSongs else searchResults?.takeIf { it.first == query }?.second.orEmpty()
         SongsUiState(
             query = query,
-            songs = PrivacyFilter.visibleSongs(source, folders, privacyState.revealed),
+            songs = if (query.isBlank()) PrivacyFilter.visibleSongs(source, folders, privacyState.revealed)
+                else source.filter { it.id in eligibleIds },
             isSearching = query.isNotBlank(),
-        )
+            groups = LibraryGroupSearch.search(query, eligible, folders),
+            isLoading = query.isNotBlank() && searchResults?.first != query,
+        ) to (eligible to folders)
+    }
+
+    val uiState: StateFlow<SongsUiState> = combine(
+        libraryState,
+        selection,
+        libraryRepository.observeUnavailableRootIds(),
+    ) { (base, library), selected, unavailableRoots ->
+        val (eligible, folders) = library
+        val (artist, folderId, albumTitle) = selected
+        val state = when {
+            folderId != null && albumTitle != null -> {
+                val songs = LibraryBrowse.orderedTracks(eligible.filter { it.folderId == folderId && LibraryBrowse.albumTitle(it) == albumTitle })
+                base.copy(detailTitle = if (songs.isEmpty()) "Unavailable music" else albumTitle, songs = songs, isLoading = false)
+            }
+            artist != null -> {
+                val ids = LibraryBrowse.artistPage(eligible, artist).allSongIds.toSet()
+                base.copy(detailTitle = if (ids.isEmpty()) "Unavailable music" else artist,
+                    songs = LibraryBrowse.orderedTracks(eligible.filter { it.id in ids }), isLoading = false)
+            }
+            else -> base
+        }
+        state.copy(unavailableSongIds = SongAvailability.unavailableSongIds(state.songs, unavailableRoots, folders))
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SongsUiState())
 
     val playlists: StateFlow<List<Playlist>> = playlistRepository.observePlaylists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun onQueryChange(value: String) {
-        query.value = value
+        savedState["query"] = value
+        closeSearchDetail()
     }
 
-    /** Tap-to-play: front of queue + start transport (§18.1). */
+    fun openArtistResult(name: String) { savedState["searchArtist"] = name }
+
+    fun openAlbumResult(key: AlbumKey) {
+        savedState["searchAlbumFolder"] = key.folderId
+        savedState["searchAlbumTitle"] = key.title
+    }
+
+    fun closeSearchDetail() {
+        savedState["searchArtist"] = null
+        savedState["searchAlbumFolder"] = null
+        savedState["searchAlbumTitle"] = null
+    }
+
+    /** Song id awaiting the §19.3 "Ask" chooser (Play in context · Play only · Play next · Add to queue). */
+    private val _askSongId = MutableStateFlow<Long?>(null)
+    val askSongId: StateFlow<Long?> = _askSongId
+
+    /** Tap on a song row: applies the §19.3 Tap action (R19.3-01). */
     fun play(songId: Long) {
-        val state = uiState.value
-        if (state.isSearching) {
-            playbackController.playSong(
-                songId,
-                contextType = PlaybackContext.SEARCH,
-                contextId = PlaybackContext.encodeList(state.songs.map { it.id }),
-            )
-        } else {
-            playbackController.playSong(songId)
-        }
-    }
-
-    fun playNext(songId: Long) {
+        val (type, id) = tapContext()
         viewModelScope.launch {
-            val current = queueRepository.observePlaybackState().first().currentQueueItemId
-            if (current == null) playbackController.playSong(songId)
-            else queueRepository.playNext(songId)
+            if (playbackController.onSongTapped(songId, type, id) == TapOutcome.ASK) {
+                _askSongId.value = songId
+            }
         }
     }
 
-    fun addToQueue(songId: Long) {
-        viewModelScope.launch { queueRepository.addToQueue(songId) }
+    /** Play in context regardless of the tap setting (chooser, Practice). */
+    fun playInContext(songId: Long) {
+        val (type, id) = tapContext()
+        playbackController.playSong(songId, contextType = type, contextId = id)
     }
+
+    fun playOnly(songId: Long) = playbackController.playOnly(songId)
+
+    fun dismissAsk() {
+        _askSongId.value = null
+    }
+
+    /** The list containing the tapped song: search results, else all songs. */
+    private fun tapContext(): Pair<String, String> {
+        val state = uiState.value
+        return if (state.isSearching) {
+            PlaybackContext.SEARCH to PlaybackContext.encodeList(state.songs.map { it.id })
+        } else {
+            PlaybackContext.ALL_SONGS to ""
+        }
+    }
+
+    /** §19.3 Play-next insertion is applied by the controller (plays when nothing is current). */
+    fun playNext(songId: Long) = playbackController.playNext(songId)
+
+    fun addToQueue(songId: Long) = playbackController.addToQueue(songId)
 
     fun addToPlaylist(playlistId: Long, song: Song) {
         viewModelScope.launch { playlistRepository.addSong(playlistId, song.id, song.fileName) }
+    }
+
+    fun createPlaylistAndAdd(name: String, song: Song) {
+        val trimmed = name.trim().takeIf { it.isNotEmpty() } ?: return
+        viewModelScope.launch {
+            val id = playlistRepository.createPlaylist(trimmed)
+            playlistRepository.addSong(id, song.id, song.fileName)
+        }
     }
 
     suspend fun variantAvailability(songId: Long): Pair<Boolean, Boolean> {

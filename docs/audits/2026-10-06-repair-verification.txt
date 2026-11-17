@@ -1,0 +1,232 @@
+TRACKFORGE SIX-REPAIR IMPLEMENTATION AND VERIFICATION
+Date: 2026-10-06 (America/Los_Angeles)
+Workspace: V:\Development\track-forge
+Branch: fix/audit-six-repairs
+Base HEAD: 13a7452decc639d6cd943e414c6d9264845261af
+Instructions: docs/audits/2026-10-06-6.1-sol-implementation-prompt.txt
+
+Implementation is present in the working tree. No commit, push, PR, or merge was
+performed. Existing user changes and original audio/library data were preserved.
+Final gates passed. The accompanying repair-results.json records inspected XML
+counts, file lists, native diagnostics and exact evidence paths.
+
+1. Migration discovery, lint, and remote playback: IMPLEMENTED.
+The database module uses JUnit Platform. AppMigrationsTest runs in debug/release,
+including an invalid-chain regression; schema v9 and migration history remain.
+Legacy browser/search actions and actual Media3 onAddMediaItems resolution now
+return privacy-checked playable song identities, stripping supplied document URIs.
+Pinned Media3 constants and local UnstableApi opt-in fix all ten lint errors.
+
+2. Queue and playlist integrity: IMPLEMENTED.
+Room transactions cover reads plus dependent writes, so insertion errors roll
+back deletion and concurrent mutations retain entries. Batch replacement commits
+queue, initial selection and context together. Position persistence conditionally
+updates the expected current item, avoiding stale writes after clear/removal.
+Play Next appends to the pending block immediately after the current item; the
+no-current front behavior is retained. Removing the current item selects its
+successor (or the last remaining row); clearing stops/releases the graph.
+Stable queue identities distinguish repeated songs, including native adoption.
+
+3. Presentation privacy: IMPLEMENTED.
+Shared phone and remote session projections fail closed for unloaded/invalid
+folder ancestry. Phone hide/screen-off removes current/queue metadata, context,
+art, lyrics, notes and late asynchronous payloads without deleting queue data.
+Eager ViewModel state prevents stale private content surviving unsubscription.
+Remote metadata remains redacted even when the phone is revealed: generic title,
+constant private media ID, no document/art URI or identifying artist. Public media
+retains normal metadata. Filtered queue move actions resolve stable item IDs.
+Actual Now Playing/MiniPlayer/Queue and Media3 adapter/callback tests exercise this.
+
+4. Native ownership and real-time synchronization: IMPLEMENTED; audio acceptance
+limits remain below.
+Control writers serialize lifecycle changes. A nonblocking reader gate protects
+callback lane references: publication waits off callback for existing readers,
+and a callback encountering a writer emits silence instead of waiting. Prepared
+lanes, workers and scratch buffers are created off callback. Callback promotion
+moves ownership into one fixed retirement slot; a maintenance thread destroys and
+joins retired resources after all callback references are gone. If that slot is
+occupied, promotion stays pending and retries at a later callback boundary.
+Transport commands are serialized rather than silently dropped into a full queue.
+The maintenance thread currently polls every millisecond; power optimization was
+outside this correctness pass.
+
+DSP parameters use a bounded three-slot latest-value mailbox. Superseded settings
+coalesce deliberately; the callback applies lightweight parameters at a boundary.
+Mutable DSP processing state belongs to the callback, except protected off-callback
+sample-rate preparation. Fixed 256-frame processing chunks keep buffers bounded.
+Discontinuity commands flush stretch/limiter/reverb/filter history after seeks.
+Decode seeks use generations and a consumer gate; ring reset occurs only with
+consumption excluded, and acknowledgement follows reset publication. Pending seeks
+produce silence; all active stems must be ready before any lane advances. Normal
+short-stem EOF pads silence while keeping source clocks aligned. JNI strings are
+owned snapshots. Source-time transitions are checked at 0.5x, 1x and 2x tempo.
+
+5. Native failures and descriptors: IMPLEMENTED.
+Preparation returns success/failure across native/JNI/Kotlin; failure codes cover
+initial decode, later decode, output open/start, and incoming decode failure.
+Invalid bytes no longer become successful silent playback. Failed incoming graphs
+are not promoted and retain the current graph, including paused variant changes.
+Missing-song selection cannot play a previous prepared graph under a new identity.
+Now Playing and Media3 expose generic errors without leaking document paths.
+Cancellation propagates; no URI-only playback fallback masks failure.
+Descriptor contract: Kotlin retains and closes each original ParcelFileDescriptor;
+native duplicates borrowed FDs during the call and owns every duplicate. Partial
+open, rejected handoff and cancellation close originals in finally/use blocks.
+An incomplete stem set is rejected as a whole, rather than playing a partial mix.
+
+6. Listening statistics and incognito: IMPLEMENTED.
+An injectable monotonic clock accumulates active listening, excluding paused,
+buffering and failed intervals. Natural end does not imply full-duration listening.
+Source skip position is independent of elapsed listening; loops, non-1x tempo,
+seeks, resume, variants and transitions have deterministic regression coverage.
+Production privacy transitions synchronously advance a suppression generation,
+so even incognito on/off between transport ticks suppresses the in-flight listen.
+Finishing is idempotent, and a new public listen after incognito can record.
+
+Verification boundaries:
+Host native tests compile the actual engine, decode lane, resampler and DSP with
+vendored signalsmith. Test-only Oboe/log stubs replace the Android device layer.
+Windows host allocation hooks observe C++ new/delete; production instrumentation
+flags forbidden callback work paths. These detectors do not intercept every libc
+allocator or device/vendor call. Linux ASan and TSan cover that host target, not
+Android Oboe, vendor drivers or the optional FFmpeg/soxr backend.
+
+Device fixtures run in a separate engine-module test APK with no app library or
+Hilt controllers. The existing LibraryPlaybackFlowTest clears the real library,
+so it was inspected and intentionally not executed. Real Oboe/JNI tests exercise
+play/pause/resume, seeks, crossfade, natural adoption, incoming stems, gains, loops,
+DSP edits, stream rebuild and repeated invalid-FD failure/recovery.
+Phone privacy, Play Next and remote browsing are verified through production
+ViewModel/controller/Room/Media3 tests, not a complete physical app/head-unit flow.
+No audio was listened to or captured. No USB route or physical route-switch during
+playback was driven; rebuild tests reopen the current route. Physical Android Auto
+and remote Bluetooth-controller interaction remain unverified. Consequently the
+device checks establish native execution and state/identity/timing evidence, not
+audible quality or absence of dropouts. Recorded underruns are disclosed below.
+
+Separate product gap remains: tag editor save/restore updates Room only. It does
+not reversibly write file tags; rescan can restore unchanged source metadata, and
+the backup is TagFields JSON rather than the full original tag block. This pass
+does not implement or claim working file-tag editing.
+
+Final command results and inspected XML counts:
+  gradlew.bat :core:database:testDebugUnitTest :core:database:testReleaseUnitTest
+    --tests "*AppMigrationsTest" --console=plain: PASS; 2 tests each variant.
+  gradlew.bat test :app:assembleDebug :app:lintDebug --console=plain:
+    PASS (final run 18s, 1077 tasks, 17 executed / 1060 up-to-date).
+  Unit XML: 904 tests across debug/release, 0 failures, 0 errors, 0 skips.
+    Per variant: core:common 138, core:data 269, core:settings 39,
+    core:database 2, app 2, feature:nowplaying 1, feature:queue 1.
+    Core:data includes PlaybackController 44, NativeAudioEngine 7,
+    QueueRepositoryRoomIntegration 12, PlaylistRepositoryRoomIntegration 6,
+    ListenRecorder 9, PlaybackPresentation 1, plus existing suite coverage.
+  Windows native: cmake -S engine/audio/src/test/cpp
+    -B .superpowers/audit-six-repairs/native -G Ninja
+    cmake --build .superpowers/audit-six-repairs/native
+    ctest --test-dir .superpowers/audit-six-repairs/native --output-on-failure
+    PASS 1/1; production engine tests, 0 callback allocations/frees,
+    0 forbidden-work calls. Includes output-open/start failure, empty/partial
+    incoming stems, late truncated-file failure, seek/reset and lifecycle stress.
+  WSL Ubuntu GCC host sanitizers:
+    cmake -S engine/audio/src/test/cpp
+      -B .superpowers/audit-six-repairs/linux-asan -DTF_SANITIZER=address
+    cmake -S engine/audio/src/test/cpp
+      -B .superpowers/audit-six-repairs/linux-tsan -DTF_SANITIZER=thread
+    cmake --build <directory> -j4
+    ctest --test-dir <directory> --output-on-failure
+    ASan PASS 1/1; TSan PASS 1/1. Both report zero callback allocations/frees
+    and forbidden-work calls. Limits above apply.
+  gradlew.bat :feature:nowplaying:testDebugUnitTest
+    :engine:audio:connectedDebugAndroidTest :app:assembleDebug :app:lintDebug
+    --console=plain: PASS; isolated real-device tests 2/2, zero failures/skips.
+
+Latest device evidence: SM-S948U1, Android 17, arm64-v8a; WAV PCM16 stereo
+48000Hz fixtures. Current route was Galaxy Buds4 Pro Bluetooth A2DP. AAudio
+reported legacy device 1467, burst 1920; Android route format log reported
+96000Hz stereo. There were 114 callbacks, maximum 10,888,646ns (10.89ms),
+42 underrun blocks, and zero flagged forbidden-work calls. FD count was 121
+before and 121 after 50 failed preparations. An earlier run used the phone
+speaker and passed; the latest Bluetooth log is the retained final evidence.
+The route changed between runs, not as a driven mid-playback route-switch test.
+Underruns can include startup, publication, seeks and deliberate stress. No
+claim of glitch-free audible output follows from these counters.
+
+Lint: 0 errors; 93 warnings plus 1 informational item. Classification:
+  75 GradleDependency and 6 AndroidGradlePluginVersion: upgrade suggestions;
+    pinned dependencies/toolchain retained as instructed.
+  9 UnusedAttribute: existing minimum-SDK/resource compatibility suggestions.
+  1 OldTargetApi: pinned target-SDK warning.
+  1 ExportedService: the media browser/session service intentionally supports
+    external controllers; callback resolution and metadata use remote privacy.
+  1 MissingApplicationIcon: existing application branding gap.
+  1 ReportShortcutUsage (information): existing shortcut usage reporting.
+No lint baseline, abortOnError bypass, or global suppression was added.
+
+Fresh focused review identified eight must-fix issues during implementation.
+All were addressed, including incoming failure/cancellation, decoded-source tempo,
+late decode failures, eager privacy caches, position persistence and paused variant
+rejection. The final reviewer verified the paused branch and found no remaining
+must-fix among those original eight. This is a focused review, not proof that the
+entire codebase has no other bugs.
+
+git diff --check: PASS. Working tree remains intentionally uncommitted. The
+preexisting MainActivitySmokeTest modification and all seven listed user-owned
+paths remain in place. No destructive library fixtures were run.
+Full implementation file inventory is in repair-results.json. Tracked diff stat
+includes the preexisting user change, so it is not an authorship count.
+
+Changed implementation and test/artifact files:
+  app/build.gradle.kts
+  app/src/main/AndroidManifest.xml
+  app/src/main/kotlin/dev/trackforge/player/app/playback/PlaybackService.kt
+  app/src/main/kotlin/dev/trackforge/player/app/playback/PlaybackServiceConnector.kt
+  app/src/main/kotlin/dev/trackforge/player/app/playback/TrackForgePlayer.kt
+  app/src/main/kotlin/dev/trackforge/player/app/widget/WidgetUpdater.kt
+  app/src/test/kotlin/dev/trackforge/player/app/playback/RemotePlaybackRepairTest.kt
+  core/data/build.gradle.kts
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/DefaultPlaylistRepository.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/DefaultQueueRepository.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/PrivacyFilter.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/QueueRepository.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/auto/AutoBrowse.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/playback/AudioEngine.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/playback/NativeAudioEngine.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/playback/PlaybackController.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/playback/PlaybackPresentation.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/privacy/PrivacyController.kt
+  core/data/src/main/kotlin/dev/trackforge/player/core/data/stats/ListenRecorder.kt
+  core/data/src/test/kotlin/dev/trackforge/player/core/data/PlaylistRepositoryRoomIntegrationTest.kt
+  core/data/src/test/kotlin/dev/trackforge/player/core/data/QueueRepositoryRoomIntegrationTest.kt
+  core/data/src/test/kotlin/dev/trackforge/player/core/data/playback/NativeAudioEngineTest.kt
+  core/data/src/test/kotlin/dev/trackforge/player/core/data/playback/PlaybackControllerTest.kt
+  core/data/src/test/kotlin/dev/trackforge/player/core/data/playback/PlaybackPresentationTest.kt
+  core/data/src/test/kotlin/dev/trackforge/player/core/data/stats/ListenRecorderTest.kt
+  core/database/build.gradle.kts
+  core/database/src/main/kotlin/dev/trackforge/player/core/database/dao/PlaybackStateDao.kt
+  core/database/src/test/kotlin/dev/trackforge/player/core/database/AppMigrationsTest.kt
+  docs/audits/2026-10-06-repair-results.json
+  docs/audits/2026-10-06-repair-verification.txt
+  engine/audio/build.gradle.kts
+  engine/audio/src/androidTest/kotlin/dev/trackforge/player/engine/audio/NativePlaybackRepairTest.kt
+  engine/audio/src/main/cpp/engine/decode_lane.cpp
+  engine/audio/src/main/cpp/engine/decode_lane.h
+  engine/audio/src/main/cpp/engine/dsp_bus.cpp
+  engine/audio/src/main/cpp/engine/dsp_bus.h
+  engine/audio/src/main/cpp/engine/dsp_stretch.h
+  engine/audio/src/main/cpp/engine/engine.cpp
+  engine/audio/src/main/cpp/engine/realtime_handoff.h
+  engine/audio/src/main/cpp/engine/trackforge_engine.h
+  engine/audio/src/main/cpp/jni/jni_bridge.cpp
+  engine/audio/src/main/kotlin/dev/trackforge/player/engine/audio/NativeEngine.kt
+  engine/audio/src/test/cpp/CMakeLists.txt
+  engine/audio/src/test/cpp/native_tests.cpp
+  engine/audio/src/test/cpp/stubs/android/log.h
+  engine/audio/src/test/cpp/stubs/oboe/Oboe.h
+  feature/nowplaying/build.gradle.kts
+  feature/nowplaying/src/main/kotlin/dev/trackforge/player/feature/nowplaying/MiniPlayerViewModel.kt
+  feature/nowplaying/src/main/kotlin/dev/trackforge/player/feature/nowplaying/NowPlayingScreen.kt
+  feature/nowplaying/src/main/kotlin/dev/trackforge/player/feature/nowplaying/NowPlayingViewModel.kt
+  feature/nowplaying/src/test/kotlin/dev/trackforge/player/feature/nowplaying/PlaybackPrivacyViewModelTest.kt
+  feature/queue/build.gradle.kts
+  feature/queue/src/main/kotlin/dev/trackforge/player/feature/queue/QueueViewModel.kt
+  feature/queue/src/test/kotlin/dev/trackforge/player/feature/queue/QueuePrivacyViewModelTest.kt

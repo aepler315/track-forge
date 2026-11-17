@@ -26,6 +26,10 @@ import dev.trackforge.player.core.database.dao.StemRegistryDao
 import dev.trackforge.player.core.database.dao.StemSetDao
 import dev.trackforge.player.core.database.dao.TagBackupDao
 import dev.trackforge.player.core.database.dao.VariantDao
+import dev.trackforge.player.core.database.dao.FolderRuleDao
+import dev.trackforge.player.core.database.dao.HealthIgnoreDao
+import dev.trackforge.player.core.database.dao.SongTagValueDao
+import dev.trackforge.player.core.database.dao.VariantOverrideDao
 import dev.trackforge.player.core.model.DailyStat
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.LibraryHealthIssue
@@ -48,6 +52,10 @@ import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.StemSet
 import dev.trackforge.player.core.model.TagBackup
 import dev.trackforge.player.core.model.Variant
+import dev.trackforge.player.core.model.FolderRule
+import dev.trackforge.player.core.model.HealthIgnore
+import dev.trackforge.player.core.model.SongTagValue
+import dev.trackforge.player.core.model.VariantOverride
 
 @Database(
     entities = [
@@ -74,6 +82,10 @@ import dev.trackforge.player.core.model.Variant
         StemProfile::class,
         TagBackup::class,
         Lyrics::class,
+        FolderRule::class,
+        SongTagValue::class,
+        VariantOverride::class,
+        HealthIgnore::class,
     ],
     version = AppDatabase.VERSION,
     // Schema JSONs land in core/database/schemas/ (room.schemaLocation KSP arg). Every bump
@@ -85,7 +97,7 @@ import dev.trackforge.player.core.model.Variant
 abstract class AppDatabase : RoomDatabase() {
     companion object {
         /** Single source of truth for the schema version (annotation + migration gate test). */
-        const val VERSION = 9
+        const val VERSION = 12
     }
 
     abstract fun rootDao(): RootDao
@@ -111,4 +123,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun stemProfileDao(): StemProfileDao
     abstract fun tagBackupDao(): TagBackupDao
     abstract fun lyricsDao(): LyricsDao
+    abstract fun folderRuleDao(): FolderRuleDao
+    abstract fun songTagValueDao(): SongTagValueDao
+    abstract fun variantOverrideDao(): VariantOverrideDao
+    abstract fun healthIgnoreDao(): HealthIgnoreDao
 }

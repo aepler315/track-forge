@@ -1,6 +1,7 @@
 package dev.trackforge.player.feature.folders
 
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +18,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -26,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -40,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import dev.trackforge.player.core.data.folders.MusicRoots
 import dev.trackforge.player.core.model.Root
+import dev.trackforge.player.core.model.RootAvailability
 import dev.trackforge.player.core.model.RootType
 
 /** §19.1 Music roots list-editor: add/remove/reorder SAF trees; per-root enable and watch. */
@@ -52,6 +57,24 @@ fun MusicRootsScreen(
     val context = LocalContext.current
     val roots by viewModel.roots.collectAsState()
     var pendingType by remember { mutableStateOf(RootType.MAIN) }
+    var repickRootId by remember { mutableStateOf<Long?>(null) }
+
+    // §5 R5-06: re-pick rebinds the existing root row (and its files, by relPath).
+    val repickLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        val rootId = repickRootId
+        repickRootId = null
+        if (uri != null && rootId != null) {
+            val granted = runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }.isSuccess
+            if (granted) viewModel.repickRoot(rootId, uri.toString())
+        }
+    }
 
     val pickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
@@ -68,7 +91,7 @@ fun MusicRootsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Music roots") },
+                title = { Text("Music folders") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -83,8 +106,8 @@ fun MusicRootsScreen(
         ) {
             item {
                 Text(
-                    "Add, remove, and reorder SAF library trees. Disabled roots are not scanned; " +
-                        "Watch uses inotify on primary storage or MediaStore otherwise.",
+                    "Choose folders TrackForge can access. Music is scanned automatically when you add a folder. " +
+                        "Use Instrumentals or Stems for alternate versions, not your original songs.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
@@ -109,7 +132,7 @@ fun MusicRootsScreen(
             if (roots.isEmpty()) {
                 item {
                     Text(
-                        "No library roots yet.",
+                        "No music folders yet.",
                         modifier = Modifier.padding(vertical = 16.dp),
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -125,6 +148,10 @@ fun MusicRootsScreen(
                         onWatch = { viewModel.setWatch(root.id, it) },
                         onMove = { from, to -> viewModel.move(from, to) },
                         onRemove = { viewModel.removeRoot(root.id) },
+                        onRepick = {
+                            repickRootId = root.id
+                            repickLauncher.launch(Uri.parse(root.treeUri))
+                        },
                     )
                 }
             }
@@ -142,6 +169,7 @@ private fun MusicRootRow(
     onWatch: (Boolean) -> Unit,
     onMove: (Int, Int) -> Unit,
     onRemove: () -> Unit,
+    onRepick: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -157,6 +185,27 @@ private fun MusicRootRow(
             MusicRoots.displayLabel(root.treeUri),
             style = MaterialTheme.typography.bodyLarge,
         )
+        // §19.1 per-root availability chip (OK / Access lost / Unmounted) with Re-pick.
+        if (root.availability != RootAvailability.OK) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AssistChip(
+                    onClick = onRepick,
+                    label = {
+                        Text(
+                            when (root.availability) {
+                                RootAvailability.PERMISSION_LOST -> "Access lost"
+                                RootAvailability.UNMOUNTED -> "Unmounted"
+                                RootAvailability.OK -> "OK"
+                            },
+                        )
+                    },
+                    colors = AssistChipDefaults.assistChipColors(
+                        labelColor = MaterialTheme.colorScheme.error,
+                    ),
+                )
+                TextButton(onClick = onRepick) { Text("Re-pick") }
+            }
+        }
         Text(
             root.treeUri,
             style = MaterialTheme.typography.bodySmall,

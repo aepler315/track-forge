@@ -110,6 +110,46 @@ class ShuffleOrderTest {
         assertThat(ShuffleOrder.encodeMode(ShuffleMode.OFF)).isEqualTo("songs")
     }
 
+    @Test
+    fun `anti-repeat is a stable partition with recent songs last, oldest first`() {
+        // recent: oldest → newest
+        val ordered = ShuffleOrder.avoidRecent(
+            ids = listOf(5, 1, 4, 2, 3),
+            recentIds = listOf(1, 2, 3),
+            window = 32,
+        )
+        assertThat(ordered).containsExactly(5L, 4L, 1L, 2L, 3L).inOrder()
+    }
+
+    @Test
+    fun `effective window is min of window and pool minus one, zero disables`() {
+        assertThat(ShuffleOrder.effectiveWindow(32, 5)).isEqualTo(4)
+        assertThat(ShuffleOrder.effectiveWindow(2, 50)).isEqualTo(2)
+        assertThat(ShuffleOrder.effectiveWindow(0, 50)).isEqualTo(0)
+        assertThat(ShuffleOrder.effectiveWindow(900, 10_000)).isEqualTo(500)
+        // Window 0: order untouched.
+        assertThat(ShuffleOrder.avoidRecent(listOf(1, 2, 3), listOf(1L), 0)).containsExactly(1L, 2L, 3L).inOrder()
+        // Effective window = pool − 1 keeps the only allowed song first.
+        assertThat(ShuffleOrder.avoidRecent(listOf(1, 2, 3), listOf(9L, 1L, 2L, 3L), 32).first()).isEqualTo(1L)
+    }
+
+    @Test
+    fun `seeded order is deterministic per seed`() {
+        val songs = (1L..20L).map { song(it) }
+        val ids = songs.map { it.id }
+        val a = ShuffleOrder.seededOrder(ids, songs, ShuffleMode.SONGS, seed = 42L)
+        val b = ShuffleOrder.seededOrder(ids, songs, ShuffleMode.SONGS, seed = 42L)
+        val c = ShuffleOrder.seededOrder(ids, songs, ShuffleMode.SONGS, seed = 43L)
+        assertThat(a).isEqualTo(b)
+        assertThat(a).isNotEqualTo(c)
+        assertThat(a.toSet()).isEqualTo(ids.toSet())
+    }
+
+    @Test
+    fun `stored within_context reads as songs`() {
+        assertThat(ShuffleOrder.parseMode("within_context")).isEqualTo(ShuffleMode.SONGS)
+        assertThat(ShuffleOrder.encodeMode(ShuffleMode.WITHIN_CONTEXT)).isEqualTo("songs")
+    }
     private fun song(
         id: Long,
         folderId: Long = 1,

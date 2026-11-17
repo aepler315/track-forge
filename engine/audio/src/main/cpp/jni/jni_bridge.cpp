@@ -1,10 +1,12 @@
 #include <jni.h>
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "trackforge_engine.h"
+#include "realtime_handoff.h"
 
 extern "C" {
 
@@ -23,12 +25,12 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepare(
     env->ReleaseStringUTFChars(uri, chars);
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareFd(
     JNIEnv* env, jobject /* this */, jint fd, jstring uri, jlong durationMs, jlong startPositionMs) {
     const char* chars = uri != nullptr ? env->GetStringUTFChars(uri, nullptr) : nullptr;
-    // Ownership of fd transfers to the engine (closed on Release).
-    trackforge::Engine::Instance().PrepareFd(
+    // Caller retains fd ownership; Engine duplicates only after JNI marshalling.
+    const bool opened = trackforge::Engine::Instance().PrepareFd(
         static_cast<int>(fd),
         chars,
         static_cast<int64_t>(durationMs),
@@ -36,6 +38,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareFd(
     if (chars != nullptr) {
         env->ReleaseStringUTFChars(uri, chars);
     }
+    return opened ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -60,7 +63,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeRelease(JNIEnv*, jobj
 
 JNIEXPORT jstring JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativeGetPreparedUri(JNIEnv* env, jobject) {
-    return env->NewStringUTF(trackforge::Engine::Instance().PreparedUri());
+    return env->NewStringUTF(trackforge::Engine::Instance().PreparedUri().c_str());
 }
 
 JNIEXPORT jlong JNICALL
@@ -100,7 +103,9 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeDspUnityIsBitExact(
     unity.rgGainDb = 0.f;
     unity.rgPreampDb = 0.f;
     unity.masterVolume = 1.f;
-    trackforge::DspConfigure(unity);
+    trackforge::DspBus testBus;
+    testBus.Configure(unity);
+    testBus.SourceFramesFor(1);
 
     trackforge::DspProcessUnity(in, out.data(), static_cast<int>(n), 1);
     bool exact = true;
@@ -111,7 +116,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeDspUnityIsBitExact(
         }
     }
     if (exact) {
-        trackforge::DspProcessBus(in, out.data(), static_cast<int>(n), 1);
+        testBus.Process(in, out.data(), static_cast<int>(n), 1);
         for (jsize i = 0; i < n; ++i) {
             if (in[i] != out[static_cast<size_t>(i)]) {
                 exact = false;
@@ -157,11 +162,15 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureDsp(
     jfloat reverbWet,
     jfloat reverbDry,
     jfloat reverbWetLowCutHz,
+    jfloat reverbSize,
+    jfloat reverbDampingHz,
     jfloat tempoRatio,
     jfloat pitchSemitones,
     jfloat pitchCents,
-    jboolean formantPreserve) {
+    jboolean formantPreserve,
+    jint eqSwapGen) {
     trackforge::DspParams p{};
+    p.eqSwapGen = static_cast<uint32_t>(eqSwapGen);  // R12-15 structural swap counter
     p.trimDb = trimDb;
     p.rgGainDb = rgGainDb;
     p.rgPeak = rgPeak;
@@ -186,6 +195,8 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureDsp(
     p.reverb.wet = reverbWet;
     p.reverb.dry = reverbDry;
     p.reverb.wetLowCutHz = reverbWetLowCutHz;
+    p.reverb.size = reverbSize > 0.f ? reverbSize : 1.f;
+    p.reverb.dampingHz = reverbDampingHz;  // ≤0: migrate the legacy 0–1 damping (R12-07)
     p.stretch.tempoRatio = tempoRatio > 0.f ? tempoRatio : 1.f;
     p.stretch.pitchSemitones = pitchSemitones;
     p.stretch.pitchCents = pitchCents;
@@ -222,11 +233,11 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeDspIsUnity(JNIEnv*, j
     return trackforge::DspIsUnity() ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareNextFd(
     JNIEnv* env, jobject /* this */, jint fd, jstring uri, jlong durationMs, jlong startPositionMs) {
     const char* chars = uri != nullptr ? env->GetStringUTFChars(uri, nullptr) : nullptr;
-    trackforge::Engine::Instance().PrepareNextFd(
+    const bool opened = trackforge::Engine::Instance().PrepareNextFd(
         static_cast<int>(fd),
         chars,
         static_cast<int64_t>(durationMs),
@@ -234,12 +245,18 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareNextFd(
     if (chars != nullptr) {
         env->ReleaseStringUTFChars(uri, chars);
     }
+    return opened ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativeBeginTransition(
     JNIEnv*, jobject, jlong crossfadeMs) {
     trackforge::Engine::Instance().BeginTransition(static_cast<int64_t>(crossfadeMs));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativePromoteNextNow(JNIEnv*, jobject) {
+    return trackforge::Engine::Instance().PromoteNextNow() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -254,7 +271,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeHasNextPrepared(JNIEn
 
 JNIEXPORT jstring JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativeGetNextUri(JNIEnv* env, jobject) {
-    return env->NewStringUTF(trackforge::Engine::Instance().NextUri());
+    return env->NewStringUTF(trackforge::Engine::Instance().NextUri().c_str());
 }
 
 JNIEXPORT jboolean JNICALL
@@ -276,7 +293,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeRebuildStream(
         static_cast<int64_t>(resumePositionMs));
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareStems(
     JNIEnv* env,
     jobject /* this */,
@@ -285,9 +302,9 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareStems(
     jlongArray durationsMs,
     jlong startPositionMs,
     jstring logicalUri) {
-    if (fds == nullptr) return;
+    if (fds == nullptr) return JNI_FALSE;
     const jsize n = env->GetArrayLength(fds);
-    if (n <= 0) return;
+    if (n <= 0) return JNI_FALSE;
 
     jint* fd_elems = env->GetIntArrayElements(fds, nullptr);
     jlong* dur_elems = durationsMs != nullptr ? env->GetLongArrayElements(durationsMs, nullptr) : nullptr;
@@ -321,7 +338,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareStems(
         logical = env->GetStringUTFChars(logicalUri, nullptr);
     }
 
-    trackforge::Engine::Instance().PrepareStems(
+    const bool opened = trackforge::Engine::Instance().PrepareStems(
         fd_vec.data(),
         uri_ptrs.data(),
         dur_vec.data(),
@@ -338,6 +355,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareStems(
     if (dur_elems != nullptr) {
         env->ReleaseLongArrayElements(durationsMs, dur_elems, JNI_ABORT);
     }
+    return opened ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -360,7 +378,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeStemCount(JNIEnv*, jo
     return static_cast<jint>(trackforge::Engine::Instance().StemCount());
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareIncomingStems(
     JNIEnv* env,
     jobject /* this */,
@@ -369,9 +387,9 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareIncomingStems(
     jlongArray durationsMs,
     jlong startPositionMs,
     jstring logicalUri) {
-    if (fds == nullptr) return;
+    if (fds == nullptr) return JNI_FALSE;
     const jsize n = env->GetArrayLength(fds);
-    if (n <= 0) return;
+    if (n <= 0) return JNI_FALSE;
 
     jint* fd_elems = env->GetIntArrayElements(fds, nullptr);
     jlong* dur_elems = durationsMs != nullptr ? env->GetLongArrayElements(durationsMs, nullptr) : nullptr;
@@ -405,7 +423,7 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareIncomingStems(
         logical = env->GetStringUTFChars(logicalUri, nullptr);
     }
 
-    trackforge::Engine::Instance().PrepareIncomingStems(
+    const bool opened = trackforge::Engine::Instance().PrepareIncomingStems(
         fd_vec.data(),
         uri_ptrs.data(),
         dur_vec.data(),
@@ -422,6 +440,46 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareIncomingStems(
     if (dur_elems != nullptr) {
         env->ReleaseLongArrayElements(durationsMs, dur_elems, JNI_ABORT);
     }
+    return opened ? JNI_TRUE : JNI_FALSE;
+}
+
+/**
+ * §8.1 dual front end: per-track parameters of the prepared next song (trim,
+ * ReplayGain + preamp, clip protection, tempo/pitch). The limiter flag only
+ * selects the clip-protection rule (R8.8-03); the shared chain is untouched.
+ */
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureNextDsp(
+    JNIEnv*,
+    jobject,
+    jfloat trimDb,
+    jfloat rgGainDb,
+    jfloat rgPeak,
+    jfloat rgPreampDb,
+    jboolean clipProtection,
+    jboolean limiterOn,
+    jfloat tempoRatio,
+    jfloat pitchSemitones,
+    jfloat pitchCents,
+    jboolean formantPreserve) {
+    trackforge::DspParams p{};
+    p.trimDb = trimDb;
+    p.rgGainDb = rgGainDb;
+    p.rgPeak = rgPeak;
+    p.rgPreampDb = rgPreampDb;
+    p.clipProtection = clipProtection == JNI_TRUE;
+    p.limiterOn = limiterOn == JNI_TRUE;
+    p.stretch.tempoRatio = tempoRatio > 0.f ? tempoRatio : 1.f;
+    p.stretch.pitchSemitones = pitchSemitones;
+    p.stretch.pitchCents = pitchCents;
+    p.stretch.formantPreserve = formantPreserve == JNI_TRUE;
+    trackforge::DspConfigureNext(p);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeBeginStemTransition(
+    JNIEnv*, jobject, jlong crossfadeMs) {
+    trackforge::Engine::Instance().BeginStemTransition(static_cast<int64_t>(crossfadeMs));
 }
 
 JNIEXPORT void JNICALL
@@ -479,4 +537,137 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeLoopWrapCount(JNIEnv*
     return static_cast<jlong>(trackforge::Engine::Instance().LoopWrapCount());
 }
 
+// --- §8.3b transport events (BN-232) -------------------------------------------
+
+/** Drains up to out.size / 8 events, 8 longs each: seq, type, frame, presentationNs, token, arg0..arg2. */
+JNIEXPORT jint JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeDrainEvents(JNIEnv* env, jobject, jlongArray out) {
+    constexpr int kFields = 8;
+    constexpr int kBatch = 64;
+    if (out == nullptr) return 0;
+    int max = static_cast<int>(env->GetArrayLength(out)) / kFields;
+    if (max <= 0) return 0;
+    if (max > kBatch) max = kBatch;
+    trackforge::TransportEvent events[kBatch];
+    const int n = trackforge::Engine::Instance().DrainTransportEvents(events, max);
+    jlong flat[kBatch * kFields];
+    for (int i = 0; i < n; ++i) {
+        jlong* f = flat + i * kFields;
+        f[0] = static_cast<jlong>(events[i].seq);
+        f[1] = static_cast<jlong>(events[i].type);
+        f[2] = static_cast<jlong>(events[i].frame);
+        f[3] = static_cast<jlong>(events[i].presentationNs);
+        f[4] = static_cast<jlong>(events[i].token);
+        f[5] = static_cast<jlong>(events[i].arg0);
+        f[6] = static_cast<jlong>(events[i].arg1);
+        f[7] = static_cast<jlong>(events[i].arg2);
+    }
+    if (n > 0) env->SetLongArrayRegion(out, 0, n * kFields, flat);
+    return static_cast<jint>(n);
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeCurrentItemToken(JNIEnv*, jobject) {
+    return static_cast<jlong>(trackforge::Engine::Instance().CurrentItemToken());
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeNextItemToken(JNIEnv*, jobject) {
+    return static_cast<jlong>(trackforge::Engine::Instance().NextItemToken());
+}
+
+// --- §8.6 output configuration / stream info -----------------------------------
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureOutput(
+    JNIEnv* env, jobject, jint perfMode, jint bitDepth, jint bufferFrames, jint resamplerQuality,
+    jint forcedRateHz, jintArray supportedRates) {
+    trackforge::OutputConfig cfg;
+    cfg.perfMode = static_cast<int>(perfMode);
+    cfg.bitDepth = static_cast<int>(bitDepth);
+    cfg.bufferFrames = static_cast<int>(bufferFrames);
+    cfg.resamplerQuality = static_cast<int>(resamplerQuality);
+    cfg.forcedRateHz = static_cast<int>(forcedRateHz);
+    if (supportedRates != nullptr) {
+        const jsize n = env->GetArrayLength(supportedRates);
+        const jsize take = n < trackforge::OutputConfig::kMaxRates ? n : trackforge::OutputConfig::kMaxRates;
+        if (take > 0) {
+            jint values[trackforge::OutputConfig::kMaxRates];
+            env->GetIntArrayRegion(supportedRates, 0, take, values);
+            for (jsize i = 0; i < take; ++i) cfg.supportedRates[i] = static_cast<int>(values[i]);
+            cfg.supportedRateCount = static_cast<int>(take);
+        }
+    }
+    trackforge::Engine::Instance().ConfigureOutput(cfg);
+}
+
+JNIEXPORT jintArray JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeOutputInfo(JNIEnv* env, jobject) {
+    int32_t info[6] = {0, 0, 0, 0, 0, 0};
+    trackforge::Engine::Instance().GetOutputInfo(info);
+    jintArray result = env->NewIntArray(6);
+    if (result) {
+        const jint values[6] = {info[0], info[1], info[2], info[3], info[4], info[5]};
+        env->SetIntArrayRegion(result, 0, 6, values);
+    }
+    return result;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeSetWindowEnd(JNIEnv*, jobject, jlong endMs, jboolean nextLane) {
+    if (nextLane == JNI_TRUE) {
+        trackforge::Engine::Instance().SetNextWindowEndMs(static_cast<int64_t>(endMs));
+    } else {
+        trackforge::Engine::Instance().SetWindowEndMs(static_cast<int64_t>(endMs));
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeTakeRouteLost(JNIEnv*, jobject) {
+    return trackforge::Engine::Instance().TakeRouteLost() ? JNI_TRUE : JNI_FALSE;
+}
+
 }  // extern "C"
+
+extern "C" JNIEXPORT jint JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeFailureCode(JNIEnv*, jobject) { return trackforge::Engine::Instance().FailureCode(); }
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeIsBuffering(JNIEnv*, jobject) { return trackforge::Engine::Instance().IsBuffering() ? JNI_TRUE : JNI_FALSE; }
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeCallbackDiagnostics(JNIEnv* env, jobject) {
+    const jlong values[] = {trackforge::callbackCount.load(), trackforge::callbackMaxNs.load(), trackforge::callbackUnderruns.load(), trackforge::callbackBlockingWork.load(), trackforge::callbackJoinUnderruns.load()};
+    jlongArray result = env->NewLongArray(5);
+    if (result) env->SetLongArrayRegion(result, 0, 5, values);
+    return result;
+}
+
+// §8.1 [R8.1-07] / §12 [R12-04] EQ spectrum overlay (BN-213). The callback only writes the tap;
+// the window copy, FFT and band reduction run here on the calling (non-realtime) thread.
+namespace {
+std::mutex gSpectrumMutex;
+trackforge::SpectrumAnalyzer* gSpectrumAnalyzer = nullptr;
+std::vector<float> gSpectrumBands;
+}  // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeSetSpectrumEnabled(JNIEnv*, jobject, jboolean on) {
+    trackforge::DspBus::Instance().Spectrum().SetEnabled(on == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeReadSpectrum(
+    JNIEnv* env, jobject, jfloatArray out, jfloat minHz, jfloat maxHz) {
+    if (out == nullptr) return JNI_FALSE;
+    const jsize bands = env->GetArrayLength(out);
+    if (bands <= 0) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gSpectrumMutex);
+    if (gSpectrumAnalyzer == nullptr) gSpectrumAnalyzer = new trackforge::SpectrumAnalyzer();
+    if (gSpectrumBands.size() != static_cast<size_t>(bands)) gSpectrumBands.assign(static_cast<size_t>(bands), 0.f);
+    if (!gSpectrumAnalyzer->Analyze(trackforge::DspBus::Instance().Spectrum(), gSpectrumBands.data(),
+                                    static_cast<int>(bands), minHz, maxHz)) {
+        return JNI_FALSE;
+    }
+    env->SetFloatArrayRegion(out, 0, bands, gSpectrumBands.data());
+    return JNI_TRUE;
+}

@@ -6,6 +6,8 @@ import com.google.common.truth.Truth.assertThat
 import dev.trackforge.player.core.database.AppDatabase
 import dev.trackforge.player.core.data.scan.FakeFileTreeSource
 import dev.trackforge.player.core.data.scan.FileTreeEntry
+import dev.trackforge.player.core.data.scan.TreeQueryException
+import dev.trackforge.player.core.data.scan.FileTreeSource
 import dev.trackforge.player.core.data.scan.FolderScanner
 import dev.trackforge.player.core.common.ArtSource
 import dev.trackforge.player.core.data.scan.FailingTagExtractor
@@ -168,7 +170,7 @@ class LibraryHealthRoomIntegrationTest {
     @Test
     fun `rebind orphan instrumental attaches a variant and survives rescan`() = runBlocking {
         db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
-        db.rootDao().upsert(Root(type = RootType.INSTRUMENTAL, treeUri = "inst", sortOrder = 1))
+        val instRootId = db.rootDao().upsert(Root(type = RootType.INSTRUMENTAL, treeUri = "inst", sortOrder = 1))
         val tree = mapOf(
             "main" to listOf(file("main/Other Song.flac", "Other Song.flac")),
             "inst" to listOf(file("inst/Song (Instrumental).flac", "Song (Instrumental).flac")),
@@ -179,8 +181,11 @@ class LibraryHealthRoomIntegrationTest {
         val orphan = db.libraryHealthDao().getAll().single { it.type == HealthIssueType.ORPHAN_INSTRUMENTAL }
         healthRepository().rebindOrphan(orphan.id, main.id)
 
-        assertThat(db.variantDao().getBySong(main.id).single().docUri)
-            .isEqualTo("inst/Song (Instrumental).flac")
+        val rebound = db.variantDao().getBySong(main.id).single()
+        assertThat(rebound.docUri).isEqualTo("inst/Song (Instrumental).flac")
+        // §4 identity is recorded on rebind too, so per-root enable applies to it.
+        assertThat(rebound.rootId).isEqualTo(instRootId)
+        assertThat(rebound.relPath).isEqualTo("Song (Instrumental).flac")
         assertThat(db.libraryHealthDao().getAll()).isEmpty()
 
         scannerFor(tree).scanAll()
@@ -191,7 +196,7 @@ class LibraryHealthRoomIntegrationTest {
     @Test
     fun `rebind orphan stem set attaches stems and survives rescan`() = runBlocking {
         db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
-        db.rootDao().upsert(Root(type = RootType.STEMS, treeUri = "stems", sortOrder = 1))
+        val stemsRootId = db.rootDao().upsert(Root(type = RootType.STEMS, treeUri = "stems", sortOrder = 1))
         val tree = mapOf(
             "main" to listOf(file("main/Other Song.flac", "Other Song.flac")),
             "stems" to listOf(dir("stems/Song (Stems)", "Song (Stems)")),
@@ -208,12 +213,39 @@ class LibraryHealthRoomIntegrationTest {
 
         val set = db.stemSetDao().getBySong(main.id)!!
         assertThat(set.dirDocUri).isEqualTo("stems/Song (Stems)")
+        assertThat(set.rootId).isEqualTo(stemsRootId)
         assertThat(db.stemDao().getByStemSet(set.id).map { it.rawName }).containsExactly("drums", "bass")
+        assertThat(db.stemDao().getByStemSet(set.id).map { it.relPath })
+            .containsExactly("Song (Stems)/drums.flac", "Song (Stems)/bass.flac")
         assertThat(db.libraryHealthDao().getAll()).isEmpty()
 
         scannerFor(tree).scanAll()
         assertThat(db.libraryHealthDao().getAll()).isEmpty()
         assertThat(db.stemSetDao().getBySong(main.id)?.dirDocUri).isEqualTo("stems/Song (Stems)")
+    }
+
+    @Test
+    fun `rebind of an unreadable stem folder writes nothing and keeps the Health row`() = runBlocking<Unit> {
+        db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
+        db.rootDao().upsert(Root(type = RootType.STEMS, treeUri = "stems", sortOrder = 1))
+        val tree = mapOf(
+            "main" to listOf(file("main/Other Song.flac", "Other Song.flac")),
+            "stems" to listOf(dir("stems/Song (Stems)", "Song (Stems)")),
+            "stems/Song (Stems)" to listOf(file("stems/Song (Stems)/drums.flac", "drums.flac")),
+        )
+        scannerFor(tree).scanAll()
+        val main = db.songDao().observeAll().first().single()
+        val orphan = db.libraryHealthDao().getAll().single { it.type == HealthIssueType.ORPHAN_STEM_SET }
+
+        // The stems tree became unreadable (revoked grant) between the scan and the tap.
+        val revoked = FakeFileTreeSource(
+            tree,
+            failing = mapOf("stems/Song (Stems)" to TreeQueryException.Kind.PERMISSION_LOST),
+        )
+        healthRepository(source = revoked).rebindOrphan(orphan.id, main.id)
+
+        assertThat(db.stemSetDao().getBySong(main.id)).isNull()
+        assertThat(db.libraryHealthDao().getById(orphan.id)).isNotNull()
     }
 
     @Test
@@ -421,7 +453,10 @@ class LibraryHealthRoomIntegrationTest {
         assertThat(healthRepository().observeNoArtSongs().first()).isEmpty()
     }
 
-    private fun healthRepository(tree: Map<String, List<FileTreeEntry>> = emptyMap()) =
+    private fun healthRepository(
+        tree: Map<String, List<FileTreeEntry>> = emptyMap(),
+        source: FileTreeSource = FakeFileTreeSource(tree),
+    ) =
         DefaultLibraryHealthRepository(
             libraryHealthDao = db.libraryHealthDao(),
             songDao = db.songDao(),
@@ -429,6 +464,6 @@ class LibraryHealthRoomIntegrationTest {
             stemSetDao = db.stemSetDao(),
             stemDao = db.stemDao(),
             stemRegistryDao = db.stemRegistryDao(),
-            fileTreeSource = FakeFileTreeSource(tree),
+            fileTreeSource = source,
         )
 }

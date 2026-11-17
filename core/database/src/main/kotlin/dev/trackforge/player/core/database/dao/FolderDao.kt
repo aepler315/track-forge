@@ -26,6 +26,12 @@ interface FolderDao {
     @Upsert
     suspend fun upsert(folder: Folder): Long
 
+    @Query("SELECT * FROM folders WHERE rootId = :rootId")
+    suspend fun getByRoot(rootId: Long): List<Folder>
+
+    @Query("DELETE FROM folders WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
     @Query("DELETE FROM folders WHERE rootId = :rootId")
     suspend fun deleteByRoot(rootId: Long)
 }

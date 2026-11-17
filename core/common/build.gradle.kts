@@ -18,7 +18,14 @@ android {
     testOptions {
         // AGP's default unit test task only recognizes JUnit4-style tests; without this, every
         // JUnit Jupiter @Test in this module silently runs as "0 tests" instead of failing loudly.
-        unitTests.all { it.useJUnitPlatform() }
+        unitTests.all {
+            it.useJUnitPlatform()
+            // TraceabilityCheckTest (R21.4-02) reads these, so a change re-runs the test.
+            it.inputs.file(rootProject.file("docs/traceability.md")).withPropertyName("traceabilityTable")
+            it.inputs.file(rootProject.file("trackforge-design-plan.md")).withPropertyName("designPlan")
+            // EqResponseTest (BN-230) checks the port against the C++-generated EQ vectors.
+            it.inputs.file(rootProject.file("engine/audio/src/test/cpp/eq_vectors.tsv")).withPropertyName("eqVectors")
+        }
     }
 }
 
@@ -30,6 +37,7 @@ dependencies {
     ksp(libs.hilt.compiler)
 
     testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.truth)
     testImplementation(libs.kotlinx.coroutines.test)
 }

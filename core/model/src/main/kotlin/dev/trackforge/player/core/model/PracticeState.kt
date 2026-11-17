@@ -33,6 +33,8 @@ data class PracticeState(
     /** 0 = both, 1 = left only, 2 = right only (§11 channel isolation). */
     val channelIso: Int = 0,
     val metronomeOn: Boolean = false,
+    /** §4: epoch ms of the last write (set by PracticeRepository on every save); 0 = legacy row. */
+    val updatedAt: Long = 0,
 ) {
     companion object {
         const val ISO_BOTH = 0

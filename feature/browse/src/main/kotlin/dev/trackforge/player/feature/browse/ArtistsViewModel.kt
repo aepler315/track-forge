@@ -45,7 +45,7 @@ class ArtistsViewModel @Inject constructor(
         combine(
             libraryRepository.observeAllSongs(),
             libraryRepository.observeAllFolders(),
-            statsRepository.observeDailyStats(),
+            statsRepository.observePlayCountsBySong(),
             ::Triple,
         ),
         sort,
@@ -53,9 +53,8 @@ class ArtistsViewModel @Inject constructor(
         selectedAlbum,
         privacy.state,
     ) { library, sort, artistName, albumKey, privacyState ->
-        val (allSongs, folders, stats) = library
+        val (allSongs, folders, counts) = library
         val songs = PrivacyFilter.visibleSongs(allSongs, folders, privacyState.revealed)
-        val counts = LibraryBrowse.playCounts(stats)
         val page = artistName?.let { LibraryBrowse.artistPage(songs, it, folders, counts) }
         ArtistsUiState(
             sort = sort,
@@ -67,6 +66,10 @@ class ArtistsViewModel @Inject constructor(
 
     fun cycleSort() {
         sort.value = sort.value.next()
+    }
+
+    fun setSort(value: ArtistSort) {
+        sort.value = value
     }
 
     fun openArtist(name: String) {
@@ -99,10 +102,11 @@ class ArtistsViewModel @Inject constructor(
 
     fun playSong(songId: Long) {
         val artist = uiState.value.page?.name
+        // §19.3 Tap action (Ask falls back to Play in context here; chooser lives on Songs).
         if (artist != null) {
-            playbackController.playSong(songId, contextType = PlaybackContext.ARTIST, contextId = artist)
+            playbackController.tapSong(songId, PlaybackContext.ARTIST, artist)
         } else {
-            playbackController.playSong(songId)
+            playbackController.tapSong(songId, PlaybackContext.ALL_SONGS)
         }
     }
 }
