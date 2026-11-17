@@ -1297,11 +1297,7 @@ private fun TransportSection(
                 onMoveHandle = onMoveHandle,
             )
         } else {
-            Slider(
-                value = positionMs.coerceIn(0L, duration).toFloat(),
-                onValueChange = { onSeek(it.toLong()) },
-                valueRange = 0f..duration.toFloat(),
-            )
+            SeekSlider(positionMs = positionMs, durationMs = duration, onSeek = onSeek)
         }
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
