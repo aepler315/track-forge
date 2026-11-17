@@ -1,8 +1,9 @@
 package dev.trackforge.player.core.common
 
 /**
- * Sidecar `.cue` sheet parser (§5 MUST). Supports UTF-8 and Windows-1252 via [decodeCueBytes].
- * Embedded FLAC CUESHEET is native/TagLib work — this path covers FILE/TRACK/INDEX sheets.
+ * Cue sheet parser (§5 MUST) for sidecar `.cue` files and embedded CUESHEET tags. UTF-16 (BOM),
+ * UTF-8 and Windows-1252 via [decodeCueBytes]. The FLAC CUESHEET metadata block is parsed
+ * natively (engine/audio tags/tag_logic) and mapped by the scanner's EmbeddedCueSheets.
  *
  * INDEX times are MM:SS:FF where FF is 1/75 s CD frames.
  */
@@ -105,9 +106,17 @@ object CueSheetParser {
     }
 
     /**
-     * Decode cue file bytes: try UTF-8; if replacement chars appear (malformed), Windows-1252.
+     * Decode cue file bytes (§5 R5-29): a UTF-16 BOM (`FF FE` / `FE FF`, as EAC can write) is
+     * decoded as declared; otherwise UTF-8, and when that is malformed, Windows-1252 — the
+     * documented fallback for other legacy code pages such as Shift_JIS (BN-099).
      */
     fun decodeCueBytes(bytes: ByteArray): String {
+        if (bytes.size >= 2) {
+            val b0 = bytes[0].toInt() and 0xff
+            val b1 = bytes[1].toInt() and 0xff
+            if (b0 == 0xFF && b1 == 0xFE) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            if (b0 == 0xFE && b1 == 0xFF) return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        }
         val asUtf8 = bytes.toString(Charsets.UTF_8)
         if ('\uFFFD' !in asUtf8) return asUtf8.removePrefix("\uFEFF")
         return bytes.toString(charset("windows-1252"))

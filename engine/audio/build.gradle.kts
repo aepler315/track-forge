@@ -61,12 +61,13 @@ android {
     }
 
     // Package LGPL shared natives next to libtrackforge_engine.so (§2).
-    // Layout: third_party/{ffmpeg,soxr}/prebuilts/<abi>/lib*.so
+    // Layout: third_party/{ffmpeg,soxr,taglib}/prebuilts/<abi>/lib*.so
     sourceSets {
         getByName("main") {
             jniLibs.srcDirs(
                 "src/main/cpp/third_party/ffmpeg/prebuilts",
                 "src/main/cpp/third_party/soxr/prebuilts",
+                "src/main/cpp/third_party/taglib/prebuilts",
             )
         }
     }

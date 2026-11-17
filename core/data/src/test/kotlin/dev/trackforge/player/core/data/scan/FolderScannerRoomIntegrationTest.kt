@@ -281,7 +281,7 @@ class FolderScannerRoomIntegrationTest {
 
         realScanner(before).scanAll()
         val original = db.songDao().observeAll().first().single()
-        db.songDao().setRating(original.id, 8)
+        db.songDao().setRating(original.id, 8, 1_000L)
 
         realScanner(after).scanAll()
         val all = db.songDao().getByRoot(original.rootId!!)

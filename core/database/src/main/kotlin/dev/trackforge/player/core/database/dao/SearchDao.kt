@@ -14,7 +14,7 @@ interface SearchDao {
      */
     @Query(
         "SELECT songs.* FROM songs JOIN songs_fts ON songs.id = songs_fts.rowid " +
-            "WHERE songs_fts MATCH :ftsQuery AND songs.missing = 0 AND songs.isCueSource = 0 " +
+            "WHERE songs_fts MATCH :ftsQuery AND songs.missing = 0 AND songs.excluded = 0 AND songs.isCueSource = 0 " +
             "AND $SONG_ROOT_ENABLED",
     )
     suspend fun searchSongCandidates(ftsQuery: String): List<Song>

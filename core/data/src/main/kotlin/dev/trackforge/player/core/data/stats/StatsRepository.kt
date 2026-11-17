@@ -2,6 +2,7 @@ package dev.trackforge.player.core.data.stats
 
 import dev.trackforge.player.core.data.browse.LibraryBrowse
 import dev.trackforge.player.core.model.DailyStat
+import dev.trackforge.player.core.model.PlayEndReason
 import dev.trackforge.player.core.model.PlayEvent
 import dev.trackforge.player.core.model.VariantMode
 import kotlinx.coroutines.flow.Flow
@@ -21,6 +22,8 @@ data class PlayEventRequest(
     val contextType: String? = null,
     val contextId: String? = null,
     val sessionId: String? = null,
+    /** §14 [R14-09] how the load ended; written to `play_events.endReason` (v11). */
+    val endReason: PlayEndReason? = null,
     /** §16: incognito/private sessions write no rows at all — enforced here, not by callers remembering. */
     val incognito: Boolean = false,
 )

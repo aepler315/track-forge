@@ -43,6 +43,10 @@ interface RootDao {
     @Query("UPDATE roots SET enabled = :enabled WHERE id = :id")
     suspend fun setEnabled(id: Long, enabled: Boolean)
 
+    /** §5 R5-21 Remove: soft-disable and hide from the Music roots list (BN-066). */
+    @Query("UPDATE roots SET enabled = 0, removed = 1 WHERE id = :id")
+    suspend fun markRemoved(id: Long)
+
     @Query("SELECT MAX(lastSeenAt) FROM roots WHERE enabled = 1")
     suspend fun lastEnumeratedAt(): Long?
 

@@ -20,7 +20,7 @@ object LibraryGroupSearch {
     fun eligibleSongs(songs: List<Song>, folders: List<Folder>, revealed: Boolean): List<Song> {
         val excluded = excludedFolderIds(folders, FolderFlag.EXCL_SEARCH)
         return PrivacyFilter.visibleSongs(songs, folders, revealed)
-            .filterNot { it.folderId in excluded || it.missing || it.isCueSource }
+            .filterNot { it.folderId in excluded || it.missing || it.excluded || it.isCueSource }
     }
 
     fun search(query: String, songs: List<Song>, folders: List<Folder>): LibrarySearchGroups {

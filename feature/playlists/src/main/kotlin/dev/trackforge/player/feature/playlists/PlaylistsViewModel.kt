@@ -54,7 +54,7 @@ class PlaylistsViewModel @Inject constructor(
     val availableSongs = combine(libraryRepository.observeAllSongs(), libraryRepository.observeAllFolders(), privacy.state) {
         songs, folders, privacyState ->
         PrivacyFilter.visibleSongs(songs, folders, privacyState.revealed)
-            .filterNot { it.missing || it.isCueSource }
+            .filterNot { it.missing || it.excluded || it.isCueSource }
             .sortedBy { (it.title ?: it.fileName).lowercase() }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 

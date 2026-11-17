@@ -15,6 +15,7 @@ import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootType
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -26,7 +27,9 @@ class RootsViewModel @Inject constructor(
     private val privacy: PrivacyController,
 ) : ViewModel() {
 
+    /** Music roots list: removed roots (R5-21 Remove, BN-066) are hidden; disabled ones stay listed. */
     val roots: StateFlow<List<Root>> = libraryRepository.observeRoots()
+        .map { roots -> roots.filterNot { it.removed } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val privacyState: StateFlow<PrivacyState> = privacy.state

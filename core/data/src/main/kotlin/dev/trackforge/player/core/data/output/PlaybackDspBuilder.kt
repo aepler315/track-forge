@@ -48,6 +48,7 @@ class PlaybackDspBuilder @Inject constructor(
                 r128AlbumGainDb = song.r128AlbumGain,
                 r128Enabled = settings.observeValue("audio.r128Support").first()
                     .toBooleanStrictOrNull() ?: true,
+                isOpus = song.codec.equals("opus", ignoreCase = true),
             )
         } else {
             ReplayGain.Result(0f, null, false)

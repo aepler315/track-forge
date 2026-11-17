@@ -3,8 +3,8 @@ package dev.trackforge.player.core.common
 /**
  * Resolves a linear-ready ReplayGain application (§8.8).
  *
- * Modes: off / track / album / smart (album when album gain exists, else track).
- * R128 tags are used as a fallback when classic RG is absent and [r128Enabled].
+ * Modes: off / track / album / smart (album gain in an album context, else track; §8.8).
+ * R128 tags are converted to the RG reference and preferred for Opus when [r128Enabled].
  * Peak is returned for clip protection (null/≤0 = unknown).
  */
 object ReplayGain {
@@ -27,6 +27,17 @@ object ReplayGain {
         else -> Mode.Smart
     }
 
+    /**
+     * [r128TrackGainDb]/[r128AlbumGainDb] are R128 tag values in dB relative to −23 LUFS
+     * (Q7.8 / 256, as stored in `songs.r128*Gain`); they are moved to the RG 2.0 reference
+     * here (+5 dB, [ReplayGainTags.r128ToReplayGainDb]) — the only place that conversion happens.
+     *
+     * Precedence (§8.8 R8.8-03): with R128 support on, R128 wins for Opus ([isOpus]);
+     * otherwise REPLAYGAIN_* wins and R128 only fills a missing REPLAYGAIN gain (BN-095).
+     *
+     * Smart (§8.8 R8.8-01): [albumContext] true → album gain (track gain when the album gain is
+     * missing); false → track gain. Null = context unknown: album gain when present (legacy).
+     */
     fun resolve(
         mode: Mode,
         trackGainDb: Float?,
@@ -36,6 +47,8 @@ object ReplayGain {
         r128TrackGainDb: Float? = null,
         r128AlbumGainDb: Float? = null,
         r128Enabled: Boolean = true,
+        isOpus: Boolean = false,
+        albumContext: Boolean? = null,
     ): Result {
         if (mode == Mode.Off) {
             return Result(gainDb = 0f, peak = null, hasData = false)
@@ -44,23 +57,30 @@ object ReplayGain {
         fun pick(track: Boolean): Pair<Float?, Float?> {
             val gClassic = if (track) trackGainDb else albumGainDb
             val pClassic = if (track) trackPeak else albumPeak
+            val gR128 = (if (track) r128TrackGainDb else r128AlbumGainDb)
+                ?.takeIf { r128Enabled }
+                ?.let(ReplayGainTags::r128ToReplayGainDb)
+            // R128 carries no peak; the REPLAYGAIN peak (when present) still bounds the gain.
+            if (isOpus && gR128 != null) return gR128 to pClassic
             if (gClassic != null) return gClassic to pClassic
-            if (r128Enabled) {
-                val gR = if (track) r128TrackGainDb else r128AlbumGainDb
-                if (gR != null) return gR to pClassic
-            }
+            if (gR128 != null) return gR128 to pClassic
             return null to null
         }
 
+        val hasAlbumGain = albumGainDb != null || (r128Enabled && r128AlbumGainDb != null)
         val useTrack = when (mode) {
             Mode.Track -> true
             Mode.Album -> false
-            Mode.Smart -> albumGainDb == null && (r128AlbumGainDb == null || !r128Enabled)
+            Mode.Smart -> when (albumContext) {
+                true -> false
+                false -> true
+                null -> !hasAlbumGain
+            }
             Mode.Off -> true
         }
 
         val (gain, peak) = pick(useTrack)
-        // Smart with no album: already track. Album mode with missing album: fall back to track.
+        // Album (or Smart in an album context) with no album gain: fall back to track.
         val (g2, p2) = if (gain == null && !useTrack) pick(track = true) else gain to peak
 
         return if (g2 == null) {

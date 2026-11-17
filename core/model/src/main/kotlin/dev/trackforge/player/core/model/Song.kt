@@ -78,4 +78,14 @@ data class Song(
     val relPath: String? = null,
     /** 0 = not a cue child; else the cue TRACK number within the source at [relPath]. */
     val cueTrackNo: Int = 0,
+    /**
+     * §5 [R5-19]: dropped by a scanner rule (ignore glob, `.nomedia`, minimum duration). Hidden
+     * everywhere like a missing song, but absent from Library Health; user data kept; cleared
+     * when the rule stops matching. An excluded row is never also [missing].
+     */
+    val excluded: Boolean = false,
+    /** §5 [R5-31]: scans change [rating] only while this is [RatingSource.TAG]. */
+    val ratingSource: RatingSource = RatingSource.TAG,
+    /** Epoch ms of the last in-app rating edit; null = never edited in-app. */
+    val ratingUpdatedAt: Long? = null,
 )

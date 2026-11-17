@@ -20,6 +20,10 @@ interface StemDao {
     @Upsert
     suspend fun upsertAll(stems: List<Stem>): List<Long>
 
+    /** §5 R5-10: records the quick-diff identity of an unchanged stem without a tag read (pre-v11 rows). */
+    @Query("UPDATE stems SET fileSize = :fileSize, fileMtime = :fileMtime WHERE id = :id")
+    suspend fun setFileStat(id: Long, fileSize: Long, fileMtime: Long)
+
     @Query("DELETE FROM stems WHERE stemSetId = :stemSetId")
     suspend fun deleteByStemSet(stemSetId: Long)
 }

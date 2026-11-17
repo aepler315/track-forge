@@ -2,6 +2,7 @@ package dev.trackforge.player.core.data.scan
 
 import dev.trackforge.player.core.common.ArtResolver
 import dev.trackforge.player.core.common.ArtSource
+import dev.trackforge.player.core.common.CueSheet
 import dev.trackforge.player.core.common.CueSheetParser
 import dev.trackforge.player.core.common.FolderImage
 import dev.trackforge.player.core.common.StemPackDetector
@@ -26,10 +27,17 @@ import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootAvailability
 import dev.trackforge.player.core.model.RootType
 import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.model.SongTagValue
+import dev.trackforge.player.core.model.RatingSource
+import dev.trackforge.player.core.model.FolderRule
+import dev.trackforge.player.core.model.TagMaskJson
+import dev.trackforge.player.core.database.dao.SongTagValueDao
+import dev.trackforge.player.core.database.dao.FolderRuleDao
 import dev.trackforge.player.core.model.Stem
 import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.StemSet
 import dev.trackforge.player.core.model.TagMaskField
+import dev.trackforge.player.core.model.TagValueField
 import dev.trackforge.player.core.model.Variant
 import dev.trackforge.player.core.model.VariantStatus
 import dev.trackforge.player.core.model.VariantType
@@ -63,6 +71,10 @@ private fun parentOf(relPath: String): String = relPath.substringBeforeLast('/',
 internal fun cueChildNormKey(sourceNormKey: String, trackNo: Int): String =
     sourceNormKey + "#" + trackNo.toString().padStart(2, '0')
 
+/** §19.1 Cue source precedence (sidecar | embedded); the other source fills in when absent. */
+internal const val CUE_SOURCE_PRECEDENCE_KEY = "library.cueSourcePrecedence"
+internal const val CUE_SOURCE_EMBEDDED = "embedded"
+
 /** Snapshot of the §19.1 scanner-rule settings taken once per [FolderScanner.scanAll] run. */
 private data class ScanSettings(
     val instrumentalSuffixes: List<String>,
@@ -75,6 +87,7 @@ private data class ScanSettings(
     val preferCueSplit: Boolean,
     val hideCueSource: Boolean,
     val variantMapping: String,
+    val cueSourcePrecedence: String = "sidecar",
 ) {
     val filter = ScanFilter(
         respectNoMedia = respectNoMedia,
@@ -97,6 +110,8 @@ data class ScanReport(
     val tagReads: Int,
     val markedMissing: Int,
     val moved: Int,
+    /** §5 [R5-19]: rows newly marked rule-excluded (hidden, not missing). */
+    val markedExcluded: Int = 0,
 )
 
 /**
@@ -173,6 +188,7 @@ private class ScanSession(
 ) {
     var tagReads = 0
     var markedMissing = 0
+    var markedExcluded = 0
     var moved = 0
     val skippedRoots = LinkedHashMap<Long, RootAvailability?>()
 }
@@ -200,6 +216,10 @@ class FolderScanner @Inject constructor(
     private val waveformPregenerator: WaveformPregenerator = WaveformPregenerator { },
     private val rootAccess: RootAccess = RootAccess.AlwaysAvailable,
     private val transactions: ScanTransactionRunner = ScanTransactionRunner.Direct,
+    /** §4 `song_tag_values`, kept in step with every song write (null in fake-DAO tests). */
+    private val songTagValueDao: SongTagValueDao? = null,
+    /** §4 `folder_rules`: seeds regenerated folder rows so rules survive regeneration (null in tests). */
+    private val folderRuleDao: FolderRuleDao? = null,
 ) {
 
     /**
@@ -256,7 +276,7 @@ class FolderScanner @Inject constructor(
 
         val playable = enumeratedMain
             .flatMap { songDao.getByRootForScan(it.id) }
-            .filter { !it.missing && !it.isCueSource }
+            .filter { !it.missing && !it.excluded && !it.isCueSource }
         waveformPregenerator.pregenerate(playable)
 
         return ScanReport(
@@ -265,6 +285,7 @@ class FolderScanner @Inject constructor(
             tagReads = session.tagReads,
             markedMissing = session.markedMissing,
             moved = session.moved,
+            markedExcluded = session.markedExcluded,
         )
     }
 
@@ -279,6 +300,7 @@ class FolderScanner @Inject constructor(
         preferCueSplit = settingsRepository.preferCueSplit.first(),
         hideCueSource = settingsRepository.hideCueSource.first(),
         variantMapping = settingsRepository.observeValue(SettingsKeys.VARIANT_MAPPING).first(),
+        cueSourcePrecedence = settingsRepository.observeValue(CUE_SOURCE_PRECEDENCE_KEY).first(),
     )
 
     /**
@@ -314,6 +336,18 @@ class FolderScanner @Inject constructor(
         return walk
     }
 
+    /**
+     * Per-MAIN-root scan state shared by the persist and cue passes: what this scan read from
+     * each source file (embedded cue, list values), keyed by portable relPath.
+     */
+    private class MainRootState {
+        /** relPaths whose tags were read in this scan (the QUICK fast path skips the rest). */
+        val tagsRead = HashSet<String>()
+        val embeddedCues = HashMap<String, EmbeddedCue>()
+        /** `song_tag_values` written for each source this scan (cue children inherit them). */
+        val tagValues = HashMap<String, List<SongTagValue>>()
+    }
+
     private class PendingFile(
         val node: TreeNode,
         val relPath: String,
@@ -329,7 +363,8 @@ class FolderScanner @Inject constructor(
     ): Boolean {
         val settings = session.settings
         val existingRows = songDao.getByRootForScan(root.id)
-        val walk = enumerate(root, settings.filter, session, hadContent = existingRows.any { !it.missing }) ?: return false
+        val walk = enumerate(root, settings.filter, session, hadContent = existingRows.any { !it.missing && !it.excluded })
+            ?: return false
 
         val byIdentity = HashMap<Pair<String, Int>, Song>()
         val byDocUri = HashMap<String, Song>()
@@ -339,7 +374,8 @@ class FolderScanner @Inject constructor(
         }
         val existingById = existingRows.associateBy { it.id }
 
-        val folders = FolderCache(root.id, folderDao.getByRoot(root.id))
+        val rules = folderRuleDao?.let { dao -> root.rootKey?.let { dao.getByRootKey(it) } }
+        val folders = FolderCache(root, folderDao.getByRoot(root.id), rules)
 
         // Stem-pack dirs under a MAIN tree (Artist/Album/Song/drums.flac) must never become songs.
         val stemPackDirs = detectStemPackDirs(walk.files, session.knownStemNames)
@@ -370,7 +406,8 @@ class FolderScanner @Inject constructor(
         // with a freshly inserted identity (BN-044).
         val tagCache = HashMap<String, ExtractedTags?>()
         val claimed = pending.mapNotNullTo(HashSet()) { it.existing?.id }
-        val vanished = existingRows.filter { it.cueTrackNo == 0 && !it.missing && it.id !in claimed }
+        // Rule-excluded rows are not move candidates: their files are usually still there (R5-19).
+        val vanished = existingRows.filter { it.cueTrackNo == 0 && !it.missing && !it.excluded && it.id !in claimed }
         if (vanished.isNotEmpty()) {
             val sizes = vanished.mapTo(HashSet()) { it.fileSize }
             val fresh = pending.filter { it.existing == null && it.node.size in sizes }
@@ -425,6 +462,9 @@ class FolderScanner @Inject constructor(
         // Persist, one transaction per folder (§5 R5-12 incremental commits).
         val seenIds = HashSet<Long>()
         val present = HashMap<String, Song>() // relPath → row (cueTrackNo 0) as written this scan
+        // R5-19: portable relPaths dropped by the minimum-duration rule in this scan.
+        val durationExcluded = HashSet<String>()
+        val state = MainRootState()
         var done = 0
         progress(0, pending.size)
         for ((folderRelPath, files) in pending.groupBy { parentOf(it.node.relPath) }) {
@@ -437,7 +477,10 @@ class FolderScanner @Inject constructor(
             transactions.run {
                 val folder = folders.getOrCreate(folderRelPath)
                 for (file in files) {
-                    persistMainFile(root, file, folder, folders, tagsFor[file.node.docUri], imagesByFolder, byIdentity, session, seenIds, present)
+                    persistMainFile(
+                        root, file, folder, folders, tagsFor[file.node.docUri], imagesByFolder, byIdentity, session,
+                        seenIds, present, durationExcluded, state,
+                    )
                 }
             }
             done += files.size
@@ -445,15 +488,29 @@ class FolderScanner @Inject constructor(
         }
 
         if (settings.preferCueSplit) {
-            resolveCueSheets(root, walk, audioFiles, byIdentity, byDocUri, present, seenIds, session)
+            resolveCueSheets(root, walk, audioFiles, byIdentity, byDocUri, present, seenIds, session, state)
         } else {
             // R5-35: cue-split off — cue sheets are ignored and every source is one song again.
             for (song in present.values.filter { it.isCueSource }) songDao.setCueSource(song.id, false)
         }
 
         // Reconciliation (§5 R5-17): this root enumerated successfully, so anything it holds that
-        // this scan did not see is missing. Rows are kept, never deleted (R5-20).
-        val toMark = existingRows.filter { !it.missing && it.id !in seenIds }.map { it.id }
+        // this scan did not see is missing — unless a scanner rule dropped it, which makes it
+        // excluded instead (R5-19: hidden, absent from Health, user data kept). Rows are kept,
+        // never deleted (R5-20). Rows already missing (BN-067) are reclassified too (BN-087).
+        val unseen = existingRows.filter { it.id !in seenIds }
+        val (ruled, gone) = unseen.partition { row ->
+            val relPath = row.relPath
+            relPath != null && row.rootId == root.id && (relPath in durationExcluded || walk.isRuleExcluded(relPath))
+        }
+        val toExclude = ruled.filter { !it.excluded }.map { it.id }
+        if (toExclude.isNotEmpty()) {
+            Timber.i("Marking %d songs rule-excluded under root %d", toExclude.size, root.id)
+            toExclude.chunked(SQL_CHUNK).forEach { songDao.markExcluded(it) }
+            session.markedExcluded += toExclude.size
+        }
+        ruled.forEach { session.index.setMissing(it.id, true) }
+        val toMark = gone.filter { !it.missing }.map { it.id }
         if (toMark.isNotEmpty()) {
             Timber.i("Marking %d songs missing under root %d", toMark.size, root.id)
             toMark.chunked(SQL_CHUNK).forEach { songDao.markMissing(it) }
@@ -477,6 +534,8 @@ class FolderScanner @Inject constructor(
         session: ScanSession,
         seenIds: MutableSet<Long>,
         present: MutableMap<String, Song>,
+        durationExcluded: MutableSet<String>,
+        state: MainRootState,
     ) {
         val settings = session.settings
         val node = file.node
@@ -485,11 +544,14 @@ class FolderScanner @Inject constructor(
         if (file.unchanged && existing != null) {
             // Quick-scan fast path: no tag read, no row rebuild. Still "seen" for reconciliation,
             // and the docUri cache / missing flag are refreshed (a re-picked tree changes URIs).
-            if (!settings.filter.passesMinimumDuration(existing.durationMs)) return
+            if (!settings.filter.passesMinimumDuration(existing.durationMs)) {
+                durationExcluded += file.relPath
+                return
+            }
             var row = existing
-            if (existing.docUri != node.docUri || existing.missing) {
+            if (existing.docUri != node.docUri || existing.missing || existing.excluded) {
                 songDao.refreshPresent(existing.id, node.docUri)
-                row = existing.copy(docUri = node.docUri, missing = false)
+                row = existing.copy(docUri = node.docUri, missing = false, excluded = false)
                 session.index.setMissing(existing.id, false)
             }
             seenIds += row.id
@@ -497,7 +559,12 @@ class FolderScanner @Inject constructor(
             return
         }
 
-        if (tags != null && !settings.filter.passesMinimumDuration(tags.durationMs)) return
+        if (tags != null && !settings.filter.passesMinimumDuration(tags.durationMs)) {
+            durationExcluded += file.relPath
+            return
+        }
+        state.tagsRead += file.relPath
+        tags?.embeddedCue?.let { state.embeddedCues[file.relPath] = it }
 
         val folderRelPath = parentOf(node.relPath)
         val fileName = node.relPath.substringAfterLast('/')
@@ -519,6 +586,7 @@ class FolderScanner @Inject constructor(
                         docUri = node.docUri,
                         codec = tags?.codec,
                         sampleRate = tags?.sampleRate,
+                        bitDepth = tags?.bitDepth,
                         durationMs = tags?.durationMs,
                         status = VariantStatus.OK,
                         rootId = root.id,
@@ -574,12 +642,22 @@ class FolderScanner @Inject constructor(
             durationMs = tags?.durationMs ?: 0,
             codec = tags?.codec,
             sampleRate = tags?.sampleRate,
+            bitDepth = tags?.bitDepth,
             bitrate = tags?.bitrate,
             channels = tags?.channels,
+            rgTrackGain = tags?.replayGain?.trackGainDb,
+            rgTrackPeak = tags?.replayGain?.trackPeak,
+            rgAlbumGain = tags?.replayGain?.albumGainDb,
+            rgAlbumPeak = tags?.replayGain?.albumPeak,
+            // R128 stays on its -23 LUFS reference here; ReplayGain.resolve adds the +5 dB.
+            r128TrackGain = tags?.replayGain?.r128TrackGainDb,
+            r128AlbumGain = tags?.replayGain?.r128AlbumGainDb,
             // Keep the hidden-source flag through the rebuild so a cue source never flickers
             // into browse between this write and the cue pass (cue-embedded-and-robustness).
             isCueSource = settings.preferCueSplit && settings.hideCueSource && existing?.isCueSource == true,
-            rating = existing?.rating ?: 0,
+            rating = scannedRating(existing, tags),
+            ratingSource = existing?.ratingSource ?: RatingSource.TAG,
+            ratingUpdatedAt = existing?.ratingUpdatedAt,
             favorite = existing?.favorite ?: false,
             addedAt = existing?.addedAt ?: System.currentTimeMillis(),
             artSource = artSource,
@@ -590,7 +668,9 @@ class FolderScanner @Inject constructor(
             relPath = relPath,
             cueTrackNo = 0,
         )
-        val songId = writeSong(song, existing)
+        val values = listValues(song, tags, mask)
+        val songId = writeSong(song, existing, values)
+        state.tagValues[relPath] = values
         val written = song.copy(id = songId)
         session.index.put(SongKeyRow(songId, normKey, root.id, missing = false))
         byIdentity[relPath to 0] = written
@@ -629,7 +709,41 @@ class FolderScanner @Inject constructor(
      * (rootId, relPath, cueTrackNo) already exists is silently dropped. Callers pass the row
      * found by identity; a defensive re-lookup covers a row that appeared since the prefetch.
      */
-    private suspend fun writeSong(song: Song, existing: Song?): Long {
+    private suspend fun writeSong(song: Song, existing: Song?, values: List<SongTagValue>? = null): Long {
+        val id = upsertSong(song, existing)
+        // §4 song_tag_values follow the scalar display columns in the same transaction (R5-28).
+        songTagValueDao?.replaceForSong(id, values ?: SongTagValue.fromScalars(song.copy(id = id)))
+        return id
+    }
+
+    /**
+     * §15 R15-25 / §5 R5-31: a scan changes the rating only while it is TAG-sourced, and only
+     * when the reader produced a usable value (null = no information / ignored value).
+     */
+    private fun scannedRating(existing: Song?, tags: ExtractedTags?): Int {
+        if (existing?.ratingSource == RatingSource.USER) return existing.rating
+        return tags?.rating ?: existing?.rating ?: 0
+    }
+
+    /**
+     * §5 R5-28 ordered list values for `song_tag_values`. A tag-masked field (§5 tag mask)
+     * follows its derived scalar: a single value, or nothing when the field is blanked.
+     */
+    private fun listValues(song: Song, tags: ExtractedTags?, mask: Set<TagMaskField>): List<SongTagValue> {
+        fun field(masked: Boolean, scalar: String?, list: List<String>?): List<String> =
+            if (masked || tags == null) listOfNotNull(scalar?.takeIf { it.isNotBlank() }) else list.orEmpty()
+        val lists = listOf(
+            TagValueField.ARTIST to field(TagMaskField.ARTIST in mask, song.artist, tags?.artists),
+            TagValueField.ALBUM_ARTIST to field(TagMaskField.ALBUM_ARTIST in mask, song.albumArtist, tags?.albumArtists),
+            TagValueField.GENRE to field(TagMaskField.GENRE in mask, song.genre, tags?.genres),
+            TagValueField.COMPOSER to field(TagMaskField.COMPOSER in mask, song.composer, tags?.composers),
+        )
+        return lists.flatMap { (field, values) ->
+            values.filter { it.isNotBlank() }.mapIndexed { ordinal, value -> SongTagValue(song.id, field, ordinal, value) }
+        }
+    }
+
+    private suspend fun upsertSong(song: Song, existing: Song?): Long {
         if (existing != null) {
             songDao.upsert(song.copy(id = existing.id))
             return existing.id
@@ -652,9 +766,12 @@ class FolderScanner @Inject constructor(
     }
 
     /**
-     * §5 cue support: sidecar `.cue` next to a main audio file becomes one [Song] row per TRACK
-     * with cueStartMs/cueEndMs. Source row is flagged [Song.isCueSource] when hide is on.
-     * A multi-FILE sheet or an unresolvable FILE goes to Health as a broken cue (R5-38).
+     * §5 cue support (R5-34..R5-38). Sidecar `.cue` files and embedded cues (FLAC CUESHEET
+     * block, then a CUESHEET tag) both become one child [Song] per TRACK with cueStartMs/
+     * cueEndMs; when a source has both, the §19.1 Cue source precedence decides (default
+     * sidecar) and the other source is used only when the preferred one is absent. The source
+     * row is flagged [Song.isCueSource] when hide is on. A multi-FILE sidecar or an
+     * unresolvable FILE goes to Health as a broken cue (R5-38).
      */
     private suspend fun resolveCueSheets(
         root: Root,
@@ -665,10 +782,15 @@ class FolderScanner @Inject constructor(
         present: MutableMap<String, Song>,
         seenIds: MutableSet<Long>,
         session: ScanSession,
+        state: MainRootState,
     ) {
         val settings = session.settings
         val audioByDir = audioFiles.groupBy { parentOf(it.relPath) }
+        val audioByRelPath = audioFiles.associateBy { portableRelPath(it.relPath) }
         val hiddenSources = HashSet<Long>()
+
+        // 1. Sidecar sheets, resolved to their source file (first sheet per source wins).
+        val sidecars = LinkedHashMap<String, CueSheet>()
         val cueFiles = walk.files.filter { it.relPath.lowercase().endsWith(".cue") }
         for (cueNode in cueFiles) {
             val bytes = fileTreeSource.readBytes(cueNode.docUri) ?: continue
@@ -695,80 +817,159 @@ class FolderScanner @Inject constructor(
                         .equals(cueName.substringBeforeLast('.'), ignoreCase = true)
                 }
             val sourceRelPath = sourceNode?.let { portableRelPath(it.relPath) }
-            val sourceSong = sourceRelPath?.let { present[it] }
-            if (sourceNode == null || sourceSong == null) {
+            if (sourceRelPath == null || present[sourceRelPath] == null) {
                 session.health.flag(HealthIssueType.BROKEN_CUE, cueNode.docUri, cueNode.relPath, root.id)
                 continue
             }
             session.health.clear(HealthIssueType.BROKEN_CUE, cueNode.docUri)
+            sidecars.putIfAbsent(sourceRelPath, sheet)
+        }
 
-            val sourceDuration = sourceSong.durationMs
-            val tracksWithEnds = sheet.tracks.map { track ->
-                track.copy(endMs = track.endMs ?: sourceDuration.takeIf { it > 0 })
+        // 2. Choose per source: preferred kind first, the other when the preferred is absent.
+        val preferEmbedded = settings.cueSourcePrecedence == CUE_SOURCE_EMBEDDED
+        val withChildren = byIdentity.keys.filter { it.second > 0 }.mapTo(HashSet()) { it.first }
+        val chosen = LinkedHashMap<String, CueSheet>()
+        for ((relPath, song) in present.entries.toList()) {
+            val sidecar = sidecars[relPath]
+            if (sidecar != null && !preferEmbedded) {
+                chosen[relPath] = sidecar
+                continue
             }
-            transactions.run {
-                for (track in tracksWithEnds) {
-                    val childDocUri = "${sourceSong.docUri}#cue=${track.number}"
-                    val existing = byIdentity[sourceRelPath!! to track.number] ?: byDocUri[childDocUri]?.takeIf { it.cueTrackNo == track.number }
-                    val endMs = track.endMs
-                    val durationMs = if (endMs != null && endMs > track.startMs) endMs - track.startMs else 0L
-                    val normKey = cueChildNormKey(sourceSong.normKey, track.number)
-                    val child = Song(
-                        id = existing?.id ?: 0,
-                        folderId = sourceSong.folderId,
-                        normKey = normKey,
-                        fileName = sourceSong.fileName,
-                        docUri = childDocUri,
-                        title = track.title ?: "Track ${track.number}",
-                        artist = track.performer ?: sourceSong.artist,
-                        albumArtist = sourceSong.albumArtist,
-                        album = sheet.title ?: sourceSong.album,
-                        trackNo = track.number,
-                        trackTotal = tracksWithEnds.size,
-                        discNo = sourceSong.discNo,
-                        year = sourceSong.year,
-                        genre = sourceSong.genre,
-                        composer = sourceSong.composer,
-                        comment = sourceSong.comment,
-                        durationMs = durationMs,
-                        codec = sourceSong.codec,
-                        sampleRate = sourceSong.sampleRate,
-                        bitDepth = sourceSong.bitDepth,
-                        bitrate = sourceSong.bitrate,
-                        channels = sourceSong.channels,
-                        isCueChild = true,
-                        isCueSource = false,
-                        cueSourceSongId = sourceSong.id,
-                        cueStartMs = track.startMs,
-                        cueEndMs = track.endMs,
-                        artSource = sourceSong.artSource,
-                        rating = existing?.rating ?: 0,
-                        favorite = existing?.favorite ?: false,
-                        addedAt = existing?.addedAt ?: System.currentTimeMillis(),
-                        fileMtime = sourceNode.mtime,
-                        fileSize = sourceNode.size,
-                        missing = false,
-                        rootId = root.id,
-                        relPath = sourceRelPath,
-                        cueTrackNo = track.number,
-                    )
-                    val id = writeSong(child, existing)
-                    byIdentity[sourceRelPath to track.number] = child.copy(id = id)
-                    session.index.put(SongKeyRow(id, normKey, root.id, missing = false))
-                    seenIds += id
-                }
+            val embedded = embeddedSheet(relPath, song, withChildren, state, session)
+            (embedded ?: sidecar)?.let { chosen[relPath] = it }
+        }
 
-                // Hide the continuous source file when the setting is on (default).
-                if (sourceSong.isCueSource != settings.hideCueSource) {
-                    songDao.setCueSource(sourceSong.id, settings.hideCueSource)
-                    present[sourceRelPath!!] = sourceSong.copy(isCueSource = settings.hideCueSource)
-                }
-            }
+        // 3. One child row per TRACK, the same generator for both kinds.
+        for ((sourceRelPath, sheet) in chosen) {
+            val sourceNode = audioByRelPath[sourceRelPath] ?: continue
+            val sourceSong = present[sourceRelPath] ?: continue
+            writeCueChildren(
+                root, sourceNode, sourceRelPath, sourceSong, sheet, byIdentity, byDocUri, present, seenIds, session, state,
+            )
             if (settings.hideCueSource) hiddenSources += sourceSong.id
         }
         // A source whose sheet vanished (or broke) is a plain song again.
         for (song in present.values) {
             if (song.isCueSource && song.id !in hiddenSources) songDao.setCueSource(song.id, false)
+        }
+    }
+
+    /**
+     * The embedded cue of [relPath] as a [CueSheet]. A file whose tags this scan did not read
+     * (QUICK fast path) is re-read only when it already has cue children — otherwise those rows
+     * would go missing at reconciliation — so unchanged non-cue files cost nothing.
+     */
+    private suspend fun embeddedSheet(
+        relPath: String,
+        song: Song,
+        withChildren: Set<String>,
+        state: MainRootState,
+        session: ScanSession,
+    ): CueSheet? {
+        val cue = if (relPath in state.tagsRead) {
+            state.embeddedCues[relPath]
+        } else {
+            if (relPath !in withChildren) return null
+            extractTags(song.docUri, session)?.embeddedCue
+        }
+        return EmbeddedCueSheets.toCueSheet(cue)
+    }
+
+    private suspend fun writeCueChildren(
+        root: Root,
+        sourceNode: TreeNode,
+        sourceRelPath: String,
+        sourceSong: Song,
+        sheet: CueSheet,
+        byIdentity: HashMap<Pair<String, Int>, Song>,
+        byDocUri: Map<String, Song>,
+        present: MutableMap<String, Song>,
+        seenIds: MutableSet<Long>,
+        session: ScanSession,
+        state: MainRootState,
+    ) {
+        val settings = session.settings
+        val sourceDuration = sourceSong.durationMs
+        val tracksWithEnds = sheet.tracks.map { track ->
+            track.copy(endMs = track.endMs ?: sourceDuration.takeIf { it > 0 })
+        }
+        // Children inherit the source's list values (R5-37: TRACK, then cue-global, then file tags).
+        val sourceValues = state.tagValues[sourceRelPath]
+            ?: songTagValueDao?.getForSong(sourceSong.id)
+            ?: SongTagValue.fromScalars(sourceSong)
+        transactions.run {
+            for (track in tracksWithEnds) {
+                val childDocUri = "${sourceSong.docUri}#cue=${track.number}"
+                val existing = byIdentity[sourceRelPath to track.number] ?: byDocUri[childDocUri]?.takeIf { it.cueTrackNo == track.number }
+                val endMs = track.endMs
+                val durationMs = if (endMs != null && endMs > track.startMs) endMs - track.startMs else 0L
+                val normKey = cueChildNormKey(sourceSong.normKey, track.number)
+                val child = Song(
+                    id = existing?.id ?: 0,
+                    folderId = sourceSong.folderId,
+                    normKey = normKey,
+                    fileName = sourceSong.fileName,
+                    docUri = childDocUri,
+                    title = track.title ?: "Track ${track.number}",
+                    artist = track.performer ?: sourceSong.artist,
+                    albumArtist = sourceSong.albumArtist,
+                    album = sheet.title ?: sourceSong.album,
+                    trackNo = track.number,
+                    trackTotal = tracksWithEnds.size,
+                    discNo = sourceSong.discNo,
+                    year = sourceSong.year,
+                    genre = sourceSong.genre,
+                    composer = sourceSong.composer,
+                    comment = sourceSong.comment,
+                    durationMs = durationMs,
+                    codec = sourceSong.codec,
+                    sampleRate = sourceSong.sampleRate,
+                    bitDepth = sourceSong.bitDepth,
+                    bitrate = sourceSong.bitrate,
+                    channels = sourceSong.channels,
+                    // The image's gains describe the whole album image (BN-097).
+                    rgTrackGain = sourceSong.rgTrackGain,
+                    rgTrackPeak = sourceSong.rgTrackPeak,
+                    rgAlbumGain = sourceSong.rgAlbumGain ?: sourceSong.rgTrackGain,
+                    rgAlbumPeak = sourceSong.rgAlbumPeak ?: sourceSong.rgTrackPeak,
+                    r128TrackGain = sourceSong.r128TrackGain,
+                    r128AlbumGain = sourceSong.r128AlbumGain ?: sourceSong.r128TrackGain,
+                    isCueChild = true,
+                    isCueSource = false,
+                    cueSourceSongId = sourceSong.id,
+                    cueStartMs = track.startMs,
+                    cueEndMs = track.endMs,
+                    artSource = sourceSong.artSource,
+                    rating = existing?.rating ?: 0,
+                    ratingSource = existing?.ratingSource ?: RatingSource.TAG,
+                    ratingUpdatedAt = existing?.ratingUpdatedAt,
+                    favorite = existing?.favorite ?: false,
+                    addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+                    fileMtime = sourceNode.mtime,
+                    fileSize = sourceNode.size,
+                    missing = false,
+                    rootId = root.id,
+                    relPath = sourceRelPath,
+                    cueTrackNo = track.number,
+                )
+                val performer = track.performer
+                val childValues = if (performer == null) {
+                    sourceValues
+                } else {
+                    sourceValues.filter { it.field != TagValueField.ARTIST } +
+                        SongTagValue(0, TagValueField.ARTIST, 0, performer)
+                }
+                val id = writeSong(child, existing, childValues.map { it.copy(songId = 0) })
+                byIdentity[sourceRelPath to track.number] = child.copy(id = id)
+                session.index.put(SongKeyRow(id, normKey, root.id, missing = false))
+                seenIds += id
+            }
+
+            // Hide the continuous source file when the setting is on (default).
+            if (sourceSong.isCueSource != settings.hideCueSource) {
+                songDao.setCueSource(sourceSong.id, settings.hideCueSource)
+                present[sourceRelPath] = sourceSong.copy(isCueSource = settings.hideCueSource)
+            }
         }
     }
 
@@ -853,8 +1054,12 @@ class FolderScanner @Inject constructor(
                 )
                 val existing = byRelPath[relPath] ?: byDocUri[node.docUri]
                 val mainId = resolveMainSongId(normKey, root, existing?.songId, session)
+                // §5 R5-10 quick diff (BN-069): same docUri, a known duration, and — once recorded
+                // — the same (size, mtime). A pre-v11 row without a stat keeps the old rule and has
+                // its stat recorded below without a tag read.
                 val skip = mainId != null && session.mode == ScanMode.QUICK && existing != null &&
-                    existing.songId == mainId && existing.docUri == node.docUri && existing.durationMs != null
+                    existing.songId == mainId && existing.docUri == node.docUri && existing.durationMs != null &&
+                    existing.statUnchanged(node)
                 val tags = if (mainId == null || skip) null else extractTags(node.docUri, session)
                 InstrumentalFile(node, relPath, mainId, existing, skip, tags)
             }
@@ -868,7 +1073,13 @@ class FolderScanner @Inject constructor(
                     }
                     // Matched (possibly after its main appeared on a later scan): clear any orphan flag.
                     session.health.clear(HealthIssueType.ORPHAN_INSTRUMENTAL, node.docUri)
-                    if (file.skip) continue
+                    if (file.skip) {
+                        val old = file.existing
+                        if (old != null && (old.fileSize == null || old.fileMtime == null)) {
+                            variantDao.setFileStat(old.songId, old.type, node.size, node.mtime)
+                        }
+                        continue
+                    }
                     val duration = file.tags?.durationMs
                     if (duration != null && !settings.filter.passesMinimumDuration(duration)) continue
                     variantDao.upsert(
@@ -878,10 +1089,13 @@ class FolderScanner @Inject constructor(
                             docUri = node.docUri,
                             codec = file.tags?.codec,
                             sampleRate = file.tags?.sampleRate,
+                            bitDepth = file.tags?.bitDepth,
                             durationMs = duration,
                             status = VariantStatus.OK,
                             rootId = root.id,
                             relPath = file.relPath,
+                            fileSize = node.size,
+                            fileMtime = node.mtime,
                         ),
                     )
                 }
@@ -958,12 +1172,15 @@ class FolderScanner @Inject constructor(
 
             val existingSet = setsBySong[mainId]
             val existingStems = existingSet?.let { stemsBySet[it.id] }.orEmpty()
-            val winnerPaths = winners.mapTo(HashSet()) { portableRelPath(it.first.relPath) }
+            val winnerNodes = winners.associate { portableRelPath(it.first.relPath) to it.first }
             val unchanged = session.mode == ScanMode.QUICK &&
                 existingSet != null &&
                 existingSet.dirDocUri == dirNode.docUri &&
                 existingStems.size == winners.size &&
-                existingStems.all { it.relPath in winnerPaths && it.durationMs != null }
+                existingStems.all { stem ->
+                    val node = stem.relPath?.let(winnerNodes::get)
+                    node != null && stem.durationMs != null && stem.statUnchanged(node)
+                }
             val durations = if (unchanged) {
                 emptyMap()
             } else {
@@ -976,7 +1193,15 @@ class FolderScanner @Inject constructor(
                     session.health.flag(HealthIssueType.UNMATCHED_STEM_FILE, file.docUri, file.relPath, root.id, mainId)
                 }
                 for ((file, _, _) in winners) session.health.clear(HealthIssueType.UNMATCHED_STEM_FILE, file.docUri)
-                if (unchanged) return@run
+                if (unchanged) {
+                    // Pre-v11 stems get their quick-diff stat recorded without a tag read (BN-069).
+                    for (stem in existingStems) {
+                        if (stem.fileSize != null && stem.fileMtime != null) continue
+                        val node = stem.relPath?.let(winnerNodes::get) ?: continue
+                        stemDao.setFileStat(stem.id, node.size, node.mtime)
+                    }
+                    return@run
+                }
 
                 val stemSetId = stemSetDao.upsert(
                     StemSet(
@@ -996,6 +1221,8 @@ class FolderScanner @Inject constructor(
                         durationMs = durations[file.docUri],
                         fileOrder = index,
                         relPath = portableRelPath(file.relPath),
+                        fileSize = file.size,
+                        fileMtime = file.mtime,
                     )
                 }
                 stemDao.deleteByStemSet(stemSetId)
@@ -1005,6 +1232,19 @@ class FolderScanner @Inject constructor(
         }
         rootDao.markEnumerated(root.id, System.currentTimeMillis())
         return true
+    }
+
+    /** §5 R5-10: unchanged by (size, mtime); a row with no recorded stat (pre-v11) passes. */
+    private fun Variant.statUnchanged(node: TreeNode): Boolean {
+        val size = fileSize ?: return true
+        val mtime = fileMtime ?: return true
+        return ScanDiff.isUnchanged(size, mtime, node.size, node.mtime)
+    }
+
+    private fun Stem.statUnchanged(node: TreeNode): Boolean {
+        val size = fileSize ?: return true
+        val mtime = fileMtime ?: return true
+        return ScanDiff.isUnchanged(size, mtime, node.size, node.mtime)
     }
 
     private fun resolveCanonicalStemName(name: String, registry: List<StemRegistryEntry>): String? =
@@ -1025,9 +1265,13 @@ class FolderScanner @Inject constructor(
     }
 
     /** One root's folder rows, keyed by relPath and id; created on demand (no per-file lookups). */
-    private inner class FolderCache(private val rootId: Long, rows: List<Folder>) {
+    private inner class FolderCache(root: Root, rows: List<Folder>, rules: List<FolderRule>? = null) {
+        private val rootId = root.id
         private val byRelPath = rows.associateByTo(HashMap()) { it.relPath }
         private val byId = rows.associateByTo(HashMap()) { it.id }
+
+        /** §4 folder_rules by relPath: a regenerated folder row starts with its stored rule (BN-090). */
+        private val rulesByRelPath = rules.orEmpty().associateBy { it.relPath }
 
         fun all(): List<Folder> = byId.values.toList()
 
@@ -1035,7 +1279,16 @@ class FolderScanner @Inject constructor(
             byRelPath[relPath]?.let { return it }
             val parentRelPath = parentOf(relPath)
             val parent = if (relPath.isNotEmpty() && parentRelPath != relPath) getOrCreate(parentRelPath) else null
-            val folder = Folder(rootId = rootId, relPath = relPath, parentId = parent?.id)
+            val rule = rulesByRelPath[relPath]
+            val folder = Folder(
+                rootId = rootId,
+                relPath = relPath,
+                parentId = parent?.id,
+                flags = rule?.flags ?: 0,
+                flagsRecursive = rule?.flagsRecursive ?: 0,
+                disabledTagFields = TagMaskJson.decode(rule?.tagMask),
+                compilationMode = rule?.compilationMode ?: CompilationMode.AUTO,
+            )
             val inserted = folderDao.upsert(folder)
             val id = if (inserted > 0) inserted else folderDao.findByRelPath(rootId, relPath)?.id ?: inserted
             val created = folder.copy(id = id)

@@ -72,3 +72,8 @@ add_test(NAME dual_front_end COMMAND xfade_tests)
 # §21.4 M1 format-matrix gapless acceptance on generated fixtures (host formats).
 tf_engine_test(format_matrix_tests format_matrix_tests.cpp)
 add_test(NAME format_matrix COMMAND format_matrix_tests)
+# §5/§15 scan-time tag reader, TagLib-independent half: POPM rating mapping (R15-25) and the
+# FLAC CUESHEET block parser behind embedded cue children (R5-34).
+add_executable(tag_logic_tests tag_logic_tests.cpp ../../main/cpp/tags/tag_logic.cpp)
+target_include_directories(tag_logic_tests PRIVATE ../../main/cpp/tags)
+add_test(NAME tag_logic COMMAND tag_logic_tests)

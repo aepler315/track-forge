@@ -12,6 +12,7 @@ import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
+import java.util.TimeZone
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -55,6 +56,9 @@ class DefaultStatsRepository @Inject constructor(
                 contextType = request.contextType,
                 contextId = request.contextId,
                 sessionId = request.sessionId,
+                endReason = request.endReason,
+                // §14 [R14-11]: the event date is the local date at startedAt under this offset.
+                tzOffsetMin = TimeZone.getDefault().getOffset(request.startedAt) / 60_000,
             ),
         )
     }
