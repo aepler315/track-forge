@@ -56,15 +56,48 @@ DspParams Plain() {
     return p;
 }
 
+/**
+ * One callback's worth through the offline harness. Nothing on the test thread
+ * publishes between renders and no asynchronous housekeeping takes the gate
+ * (BN-180), so every render must enter it: a 0 return would be a silent buffer
+ * inserted into the sequence (a dropout), never something to retry or skip.
+ */
 std::vector<float> RenderChunk() {
     std::vector<float> out(static_cast<size_t>(kChunk) * 2, 0.f);
-    Engine::Instance().RenderOffline(out.data(), kChunk);
+    const int rendered = Engine::Instance().RenderOffline(out.data(), kChunk);
+    if (rendered != kChunk) std::fprintf(stderr, "render skipped: a publication held the gate\n");
+    CHECK(rendered == kChunk);
     return out;
 }
 
 bool AllZero(const std::vector<float>& v) {
     for (float x : v) if (x != 0.f) return false;
     return true;
+}
+
+/**
+ * Appends [count] callbacks that advanced the transport to [heard]. A callback
+ * whose lane(s) had not refilled yet (host decode lagging the offline render, or
+ * the incoming lane at a join) holds the clock and reports buffering (R8.3-05);
+ * it must be all silence and is left out, since the contract is that held
+ * silence is inserted, never substituted for audio. So the checks below do not
+ * assume any lane is ready by a deadline (BN-180). Bounded at ~2 s.
+ */
+void AppendAdvancing(std::vector<float>& heard, int count) {
+    auto& e = Engine::Instance();
+    int held = 0;
+    for (int done = 0, tries = 0; done < count && tries < 2000; ++tries) {
+        const auto out = RenderChunk();
+        if (e.IsBuffering()) {
+            CHECK(AllZero(out));
+            ++held;
+            Wait(1);
+            continue;
+        }
+        heard.insert(heard.end(), out.begin(), out.end());
+        ++done;
+    }
+    if (held > 0) std::printf("  (%d held callbacks left out while a lane refilled)\n", held);
 }
 
 /**
@@ -88,10 +121,7 @@ void PrimaryJoinHoldsClock() {
 
     std::vector<float> heard;
     const int fullBuffers = aFrames / kChunk;  // 48 buffers of A only
-    for (int i = 0; i < fullBuffers; ++i) {
-        const auto out = RenderChunk();
-        heard.insert(heard.end(), out.begin(), out.end());
-    }
+    AppendAdvancing(heard, fullBuffers);
     const int64_t posBefore = e.PositionMs();
     const int64_t joinBefore = callbackJoinUnderruns.load();
     bool heldSilent = true, frozen = true;
@@ -110,14 +140,21 @@ void PrimaryJoinHoldsClock() {
     CHECK(!e.TransitionComplete());
     CHECK(e.PreparedUri() == "jh_a");
 
-    e.StallNextLaneForTest(false);
-    for (int i = 0; i < 16; ++i) {
-        const auto out = RenderChunk();
-        heard.insert(heard.end(), out.begin(), out.end());
-    }
+    e.StallNextLaneForTest(false);  // takes mutex_ only, never the gate
+    // BN-180: the maintenance thread retires A (~1 ms poll) without publishing on
+    // the realtime gate; a publication there would make a callback just after the
+    // join output silence. The snapshot is taken before the join renders, so the
+    // retirement always falls inside the window however long the renders take
+    // (nothing else publishes: renders and the test-thread waits never do).
+    const int64_t publicationsAfterJoin = gatePublications.load();
+    AppendAdvancing(heard, 16);
     CHECK(e.TransitionComplete());
     CHECK(e.PreparedUri() == "jh_b");
     CHECK(!e.IsBuffering());
+    Wait(100);
+    std::printf("join hold: %lld gate publications while A retired\n",
+                static_cast<long long>(gatePublications.load() - publicationsAfterJoin));
+    CHECK(gatePublications.load() == publicationsAfterJoin);
     const int total = static_cast<int>(heard.size() / 2);
     int bad = 0, firstBad = -1;
     for (int i = 0; i < total; ++i) {
@@ -165,10 +202,7 @@ void StemJoinIsFrameExact() {
     e.StallNextLaneForTest(true);
 
     std::vector<float> heard;
-    for (int i = 0; i < 12345 / kChunk; ++i) {
-        const auto out = RenderChunk();
-        heard.insert(heard.end(), out.begin(), out.end());
-    }
+    AppendAdvancing(heard, 12345 / kChunk);
     const int64_t posBefore = e.PositionMs();
     const int64_t joinBefore = callbackJoinUnderruns.load();
     bool heldSilent = true, frozen = true;
@@ -181,10 +215,7 @@ void StemJoinIsFrameExact() {
     CHECK(callbackJoinUnderruns.load() - joinBefore == 3);
     CHECK(!e.TransitionComplete());
     e.StallNextLaneForTest(false);
-    for (int i = 0; i < 16; ++i) {
-        const auto out = RenderChunk();
-        heard.insert(heard.end(), out.begin(), out.end());
-    }
+    AppendAdvancing(heard, 16);
     CHECK(e.TransitionComplete());
     CHECK(e.PreparedUri() == "stems:next");
     const int total = static_cast<int>(heard.size() / 2);
@@ -221,10 +252,7 @@ void PrimaryToStemsJoin() {
     Wait(150);
     e.BeginStemTransition(0);
     std::vector<float> heard;
-    for (int i = 0; i < 9999 / kChunk + 16; ++i) {
-        const auto out = RenderChunk();
-        heard.insert(heard.end(), out.begin(), out.end());
-    }
+    AppendAdvancing(heard, 9999 / kChunk + 16);
     CHECK(e.TransitionComplete());
     CHECK(e.PreparedUri() == "stems:next");
     const int total = static_cast<int>(heard.size() / 2);

@@ -82,10 +82,11 @@ DspParams Unity() {
  * Renders until [done] or [maxFrames]; chunks rendered while a lane was still
  * refilling (host decode can lag an offline render) are discarded, since the
  * engine holds the clock and emits silence then (R8.3-05). A render that returns
- * 0 found a control publication holding the gate (the maintenance thread retiring
- * the previous lane right after a join, for one): it wrote silence without
- * advancing anything, so it is retried too. On slower hosts (the 4-vCPU CI
- * runners) that overlap is common and used to read as a 256-frame gap (BN-160).
+ * 0 found a control publication holding the gate and output silence. BN-160
+ * retried that (the maintenance thread retiring the previous lane right after a
+ * join held the gate); retirement no longer publishes (BN-180) and nothing on
+ * this thread publishes between renders, so a 0 is now a failure: the
+ * production callback would play that silent buffer at the join.
  */
 template <typename Done, typename OnChunk>
 std::vector<float> RenderUntil(int maxFrames, Done done, OnChunk onChunk) {
@@ -93,11 +94,16 @@ std::vector<float> RenderUntil(int maxFrames, Done done, OnChunk onChunk) {
     std::vector<float> out;
     std::vector<float> chunk(512);
     int guard = 0;
-    int stalled = 0;  // consecutive renders that advanced nothing (gate held or clock held)
+    int stalled = 0;  // consecutive renders held at the clock (R8.3-05)
     while (static_cast<int>(out.size() / 2) < maxFrames && guard++ < 20000) {
         const int rendered = e.RenderOffline(chunk.data(), 256);
-        if (rendered == 0 || e.IsBuffering()) {
-            // Retries are bounded: a gate or an R8.3-05 clock hold that never frees is a real
+        if (rendered == 0) {
+            std::fprintf(stderr, "FAIL: render skipped by a gate publication (%s)\n", g_case.c_str());
+            ++failures;
+            break;
+        }
+        if (e.IsBuffering()) {
+            // Retries are bounded: an R8.3-05 clock hold that never frees is a real
             // stall and must fail the case, not be skipped until the outer guard runs out.
             if (++stalled > kMaxStalledRenders) {
                 std::fprintf(stderr, "FAIL: render stalled for %d consecutive retries (%s, rendered=%d buffering=%d)\n",

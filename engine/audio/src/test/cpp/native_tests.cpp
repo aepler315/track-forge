@@ -23,6 +23,16 @@ void operator delete[](void* p) noexcept { ::operator delete(p); }
 int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); ++failures; } } while (0)
 void render(int n = 256) { float out[8192]{}; inCallback = true; oboe::callback.load()->onAudioReady(nullptr, out, n); inCallback = false; }
+// [count] callbacks that advanced the transport, 1 ms apart. A callback whose lane(s)
+// had not refilled yet holds the clock and reports buffering (R8.3-05); it is not
+// counted, so position checks do not depend on host decode speed (BN-180).
+// Bounded (~2 s) so a lane that never becomes ready still fails the position checks.
+void renderAdvancing(int count) {
+ for(int done=0,tries=0;done<count && tries<2000;++tries) {
+  render(); if(!trackforge::Engine::Instance().IsBuffering()) ++done;
+  std::this_thread::sleep_for(std::chrono::milliseconds(1));
+ }
+}
 int fixture(const char* name, bool valid) {
  FILE* f = std::fopen(name, "wb");
  if (valid) {
@@ -93,16 +103,16 @@ int main() {
    CHECK(e.PrepareFd(fdA,"stress",1000,0));e.Play();std::this_thread::sleep_for(std::chrono::milliseconds(20));
    DspParams config;config.stretch.tempoRatio=tempo;config.limiterOn=false;config.ditherOn=false;DspConfigure(config);
    CHECK(e.PrepareNextFd(fdB,"incoming",1000,0));e.BeginTransition(10);
-   for(int i=0;i<30;++i) {render();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+   renderAdvancing(30);
    CHECK(e.PositionMs() >= static_cast<int>(tempo*160)-15); CHECK(e.PositionMs() <= static_cast<int>(tempo*160)+5);
    CHECK(e.PreparedUri()=="incoming");CHECK(e.TransitionComplete());e.ClearTransitionComplete();
    CHECK(!e.PrepareNextFd(fixture("badnext.bin",false),"badnext",1000,0));CHECK(e.PreparedUri()=="incoming");
    const int fds[]={fdA,fdB};const char* uris[]={"stem1","stem2"};const int64_t durations[]={1000,1000};
    CHECK(e.PrepareIncomingStems(fds,uris,durations,2,100,"stems"));e.BeginVariantSwap(10);
-   for(int i=0;i<30;++i) {render();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+   renderAdvancing(30);
    CHECK(e.PreparedUri()=="stems");CHECK(e.StemCount()==2);CHECK(!e.TransitionComplete());
    e.SetLoop(100,200);
-   for(int i=0;i<90;++i) {render();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+   renderAdvancing(90);
    CHECK(e.LoopWrapCount()>0);e.ClearLoop();e.Release();
  }
  CHECK(e.PrepareFd(fdA,"concurrent",1000,0));e.Play();

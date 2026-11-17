@@ -40,11 +40,15 @@ jobs:
       - name: Check out
         uses: actions/checkout@v5
 
-      - name: Set up JDK ${{ matrix.java }}
+      # The Gradle daemon runs on JDK 21 (gradle/gradle-daemon-jvm.properties, any vendor); the
+      # matrix JDK is listed last so it stays JAVA_HOME for the build itself (BN-180).
+      - name: Set up JDK 21 (daemon) and JDK ${{ matrix.java }}
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: ${{ matrix.java }}
+          java-version: |
+            21
+            ${{ matrix.java }}
 
       # v3 installed the removed "tools" package by default and failed on cmdline-tools 16
       # (run 44085306962); v4 defaults to platform-tools only.
@@ -109,8 +113,12 @@ jobs:
         if: always()
         run: ccache --show-stats || true
 
+      # Reports are diagnostics, not a gate: upload them only when the build failed, and never
+      # let the upload itself fail the job (run 44103676660 hit the account's artifact storage
+      # quota after a green build, BN-180).
       - name: Upload test and lint reports
-        if: always()
+        if: failure()
+        continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
           name: reports-jdk${{ matrix.java }}

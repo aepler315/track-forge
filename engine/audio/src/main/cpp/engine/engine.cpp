@@ -1142,16 +1142,23 @@ private:
                 DspBus::Instance().ServiceSpareFronts();
             }
             if (retirement_pending_.load(std::memory_order_acquire)) {
+                // BN-180: the retirement slot is a single-slot SPSC handoff, so it
+                // never takes the realtime gate. The promoter (callback, or a control
+                // thread holding the gate) fills retired_* only while the flag is
+                // clear and then raises it (release); this thread empties the slot
+                // only while the flag is raised and then clears it (release).
+                // Taking the gate here made a callback that arrived ~1 ms after every
+                // gapless promotion output a silent buffer: a dropout right after the
+                // join (R8.3-05), seen as gapless_join failures on Linux CI.
                 std::unique_ptr<DecodeLane> retired;
                 std::unique_ptr<DecodeLane> retiredStems[kMaxStemLanes];
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
-                    RealtimeGate::Write publication(gate_);
                     retired = std::move(retired_primary_);
                     for (int i=0; i<kMaxStemLanes; ++i) retiredStems[i] = std::move(retired_stems_[i]);
                     retirement_pending_.store(false, std::memory_order_release);
                 }
-                // Destruction, decoder joins and FD close occur after publication.
+                // Destruction, decoder joins and FD close occur after the handoff.
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }

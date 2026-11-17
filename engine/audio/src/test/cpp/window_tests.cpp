@@ -48,7 +48,9 @@ std::vector<float> Render(int frames) {
     std::vector<float> out(static_cast<size_t>(frames) * 2, 0.f);
     for (int off = 0; off < frames; off += kChunk) {
         const int n = std::min(kChunk, frames - off);
-        Engine::Instance().RenderOffline(out.data() + static_cast<size_t>(off) * 2, n);
+        // Every render must enter the gate: nothing publishes between renders and
+        // retirement never takes it (BN-180), so 0 would be a silent buffer.
+        CHECK(Engine::Instance().RenderOffline(out.data() + static_cast<size_t>(off) * 2, n) == n);
     }
     return out;
 }

@@ -2,7 +2,9 @@
 
 `.github/workflows/ci.yml` runs on every push, pull request and manual dispatch. It needs no
 secrets: it builds debug only, signs nothing and uploads only test and lint reports as workflow
-artifacts (kept for 14 days). History and deviations: BN-084, BN-160, BN-161 in
+artifacts (kept for 14 days), and only from a failed Gradle job; a failed upload never fails the
+job. The Gradle daemon runs on JDK 21 of any vendor, so each Gradle job installs Temurin 21
+next to its matrix JDK. History and deviations: BN-084, BN-160, BN-161, BN-180 in
 `docs/build-notes.md`.
 
 ## Jobs
