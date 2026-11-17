@@ -92,6 +92,64 @@ class PlaybackControllerTest {
         )
     }
 
+    // --- R11-20 count-in only from the Practice transport (BN-211, G4 first-track lateness) ---
+
+    private fun countInRig(bpm: Float): Triple<TestScope, SimulatedAudioEngine, PlaybackController> {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val practice = FakePracticeRepository().apply { state.value = PracticeState(songId = 0, bpm = bpm) }
+        val settings = FakeSettingsRepository().apply { put(SettingsKeys.COUNT_IN_BARS, "1") }
+        val controller = controller(queue, engine, scope, settings = settings, practice = practice)
+        queue.seedSongs(sampleSong(id = 1, durationMs = 10_000))
+        controller.playSong(1)
+        scope.runCurrent()
+        return Triple(scope, engine, controller)
+    }
+
+    @Test
+    fun `library play never counts in so the first track ends on time`() = runTest {
+        // Before BN-211 every play from the start ran a one-bar count-in with the position frozen,
+        // so the first track of a new context ended ~2 s late (G4 emulator finding).
+        val (scope, engine, _) = countInRig(bpm = 120f)
+
+        assertThat(engine.lastCountInBeats).isEqualTo(0)
+        scope.advanceTimeBy(1_000)
+        scope.runCurrent()
+        assertThat(engine.state.value.positionMs).isAtLeast(900L)
+    }
+
+    @Test
+    fun `practice transport play from the start counts in and a plain resume does not`() = runTest {
+        val (scope, engine, controller) = countInRig(bpm = 120f)
+        controller.pause()
+        controller.seekTo(0)
+        scope.runCurrent()
+
+        controller.togglePlayPause(fromPracticeTransport = true)
+        scope.runCurrent()
+        assertThat(engine.lastCountInBeats).isEqualTo(4)
+
+        controller.pause()
+        controller.seekTo(0)
+        scope.runCurrent()
+        controller.play()
+        scope.runCurrent()
+        assertThat(engine.lastCountInBeats).isEqualTo(0)
+    }
+
+    @Test
+    fun `practice transport play without a known BPM does not count in`() = runTest {
+        val (scope, engine, controller) = countInRig(bpm = 0f)
+        controller.pause()
+        controller.seekTo(0)
+        scope.runCurrent()
+
+        controller.play(fromPracticeTransport = true)
+        scope.runCurrent()
+        assertThat(engine.lastCountInBeats).isEqualTo(0)
+    }
+
     @Test
     fun `playSong prepares engine and starts playback`() = runTest {
         val dispatcher = StandardTestDispatcher()

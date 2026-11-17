@@ -70,6 +70,9 @@ class SimulatedAudioEngine @Inject constructor(
     var dspAtLastCrossfade: DspConfig? = null
         private set
     private var pendingCountInBeats: Int = 0
+    /** Count-in beats of the last [setPracticeOverlay], for tests (R11-20, BN-211). */
+    var lastCountInBeats: Int = 0
+        private set
     private var loopStartMs: Long = 0L
     private var loopEndMs: Long = 0L
     private var loopOn: Boolean = false
@@ -197,6 +200,7 @@ class SimulatedAudioEngine @Inject constructor(
         lastMetronomeOn = metronomeOn
         lastBpm = if (bpm > 1f) bpm else 120f
         pendingCountInBeats = countInBeats.coerceAtLeast(0)
+        lastCountInBeats = pendingCountInBeats
     }
 
     override fun configureDsp(config: DspConfig) {
