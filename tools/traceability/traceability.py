@@ -108,6 +108,7 @@ MANUAL = {
     "R21.2-01": ("partial", "Emulator dumpsys power after 35 s paused (D1); REF-P re-run required"),
     "R21.4-02": ("covered", "This table + tools/traceability/traceability.py check + TraceabilityCheckTest"),
     "R21.4-03": ("partial", "See docs/verification/2026-11-17-m1-emulator.md: M1 is not green"),
+    "R21.6-02": ("partial", "I3 (BN-320): .github/workflows/nightly-emulator.yml runs connectedDebugAndroidTest nightly on EMU-26 / API 30 / EMU-35 / API 37 / EMU-X / EMU-16K hosted x86_64 emulators. Not yet run on GitHub (it must be merged to main first). Open (BN-321): no fuzzers exist; EMU-X has no posture/resize tests; the API 26 FTS test is M2; KVM on private 2-vCPU runners, API 37 naming and the ps16k image on hosted runners are unverified"),
     "R12-01": ("partial", "Ranges enforced (BN-083); dsp_correctness exercises 16 bands, every type, ±18 dB, Q 0.1–10, preamp −6/+3"),
     "R12-02": ("covered", "dsp_bus TestEqCentreClampAt045; dsp_correctness clamped-band case at 44.1 kHz"),
     "R12-03": ("covered", "TDF-II, float64 coefficients and state, smoothed. Matched design (BN-230): impulse-invariant poles, numerator magnitude-matched to the analog prototype at DC, f0 and 0.45 fs (peak/shelf/LP), HP/notch matched; dsp_correctness stability, continuity and envelope sweeps; EqResponse port pinned by the shared eq_vectors.tsv"),

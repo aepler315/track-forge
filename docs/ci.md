@@ -16,10 +16,62 @@ next to its matrix JDK. History and deviations: BN-084, BN-160, BN-161, BN-180 i
 | `Native host tests (plain)` | CMake + Ninja + ctest on `engine/audio/src/test/cpp` | Offline render harness (R21.3-01), DSP null and limiter transparency (R21.3-02/03), DSP bus correctness, M1 format-matrix gapless with full DSP on host formats (R21.3-05), dual front end, decode lanes, reverb plate, DSD conditioner, tag logic |
 | `Native host tests (address)` | Same, built with `-DTF_SANITIZER=address` | The same suites under AddressSanitizer |
 
-Not in CI (BN-084 exit criteria): instrumented and managed-device runs (the browse → play →
-variant switch → practice smoke, API 26 FTS creation, 16 KB page-size boot), the compressed-format
-half of the format matrix (FFmpeg is not linked into the host build), and every §21.5 performance
-gate (REF-P only). Those stay manual or on the emulator lane.
+Not in per-commit CI (BN-084 exit criteria): instrumented runs (they run nightly, see below), the
+compressed-format half of the format matrix (FFmpeg is not linked into the host build), and every
+§21.5 performance gate (REF-P only). The nightly includes the browse → play → variant switch →
+practice smoke (`LibraryPlaybackFlowTest`). Still in no workflow at all: fuzzers (none exist yet),
+EMU-X posture and resize tests, and the API 26 FTS creation test (M2) (BN-321).
+
+## Nightly emulator matrix
+
+`.github/workflows/nightly-emulator.yml` is the §21.6 [R21.6-02] nightly tier (BN-320, gaps in
+BN-321). It runs `./gradlew connectedDebugAndroidTest` (app, core:database and engine:audio, the
+modules with instrumented sources) on one hosted x86_64 emulator per §21.5 tier, through
+`reactivecircus/android-emulator-runner@v2.38.0`. It needs no secrets and signs nothing.
+
+| Tier (check name `Instrumented tests (<tier>, API <n>)`) | Image | Profile, RAM |
+|---|---|---|
+| EMU-26 (minSdk floor) | `system-images;android-26;google_apis;x86_64` | `pixel_5`, 2 GB |
+| API-30 | `android-30;google_apis;x86_64` | `pixel_5`, 2 GB |
+| EMU-35 | `android-35;google_apis;x86_64` | `pixel_5`, 2 GB |
+| API-37 | `android-37.0;google_apis;x86_64` | `pixel_5`, 2 GB |
+| EMU-X (expanded width) | `android-35;google_apis;x86_64` | `pixel_tablet`, 3 GB |
+| EMU-16K (16 KB pages) | `android-35;google_apis_ps16k;x86_64` (the image H4 used, BN-284) | `pixel_5`, 3 GB |
+
+**Triggers and ref.** `schedule` at 07:30 UTC, and `workflow_dispatch` with two optional inputs:
+`ref` (what to test) and `tiers` (comma-separated, default `all`). GitHub runs `schedule`, and lists
+a workflow for manual dispatch, only from the copy on the default branch (`main`), so **the nightly
+does nothing until this file is merged to `main`** (owner action). The tested ref is `inputs.ref`,
+else the repository variable `NIGHTLY_REF` (Settings → Secrets and variables → Actions →
+Variables; for example `build/m1`), else the branch the run started on. A first job resolves the
+ref to one SHA that every tier tests. On a scheduled run it skips the matrix when that ref has no
+commit from the last 24 hours.
+
+**Emulator.** A udev rule opens `/dev/kvm` to the runner user, and `disable-linux-hw-accel: false`
+makes a runner without KVM fail at boot instead of running unaccelerated. The debug and test APKs
+are built before the emulator starts. The in-emulator Gradle run uses a 2 GB heap because
+private-repo runners have 2 vCPU and 7 GB, and two tiers boot a 3 GB guest.
+
+**Uploads.** None on success. When a tier fails it uploads
+`**/build/reports/androidTests/connected/` and `**/build/outputs/androidTest-results/connected/`
+(7 days) with `continue-on-error`, the BN-180 convention. The account's artifact quota is
+exhausted, so expect that upload to fail. The job log still has Gradle's failure summary.
+
+**Caches.** Same NDK/CMake key as `ci.yml`. Per-tier AVD cache (`~/.android/avd/*`, a booted
+snapshot, key `avd-v1-<tier>-<api>-<target>-x86_64-<profile>-<ram>`). The system image itself is
+downloaded on each run. Only the EMU-35 tier writes the Gradle cache and the `ccache-nightly-` key;
+the other tiers read them. A run on `main` can read only `main`'s caches, not CI's branch caches,
+so the ccache restore falls back to CI's `ccache-android-…-jdk17-` prefix only on manual runs on a
+branch where CI ran. Six AVD snapshots (likely 1–3 GB each) can push CI's caches out of the
+repository's 10 GB LRU budget. If that happens, drop the AVD cache steps or the tiers you need least.
+
+**Cost.** A full night is about six jobs of 40–70 min each. On a private repository that counts
+against the account's included Actions minutes. The 24-hour skip and the `tiers` input are the
+controls. Disable the workflow in the Actions tab to stop it entirely.
+
+**Not yet verified (BN-321).** No hosted run has happened. KVM on 2-vCPU private runners, the
+action's handling of `api-level: 37.0`, and the ps16k image booting on a hosted runner are untested.
+The suite has only ever run on API 35 (tf35, tf35k16), never on API 26, 30, 37 or a tablet.
 
 ## Recommended required checks (owner action)
 
@@ -65,8 +117,10 @@ it fails instead. `-PnativeHostSanitizer=address` builds the ASan variant (GCC o
 
 On Windows, run ctest from PowerShell or through Gradle. It hangs under Git Bash.
 
-## Linting the workflow
+## Linting the workflows
 
-`actionlint` 1.7.7, with shellcheck 0.10.0, reports no findings on `ci.yml`. To re-run it, use
-the release binary from github.com/rhysd/actionlint:
-`actionlint -shellcheck <path-to-shellcheck> .github/workflows/ci.yml`.
+`actionlint` 1.7.7, with shellcheck 0.10.0, reports no findings on `ci.yml` or
+`nightly-emulator.yml` (rechecked 2026-11-17, BN-320). To re-run it, use the release binaries
+from github.com/rhysd/actionlint and github.com/koalaman/shellcheck, or
+`go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7`:
+`actionlint -shellcheck <path-to-shellcheck> .github/workflows/ci.yml .github/workflows/nightly-emulator.yml`.

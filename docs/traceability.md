@@ -10,7 +10,7 @@ How the rows are derived:
 - **Code / Tests**: source files that cite the ID (R0.1-01 asks code and tests to cite IDs). Up to three are shown.
 - **Status**: *covered* = a test file cites the ID; *partial* = only production code cites it; *missing* = nothing does. That is **citation-derived** and says nothing about what a test asserts. Rows with a note other than "citation-derived" were **hand-checked** (the §21.4 [R21.4-03] gate rows and the rows G3 touched); their verdict overrides the derived one.
 
-Totals for M1 + all rows: covered 79, partial 100, missing 198. Many citation-derived "covered" rows have not been read against their tests, and "missing" often means only that the code does not cite the ID. Treat the table as the starting map that R21.4-02 asks for, not as a gate verdict. The M1 gate verdicts are in `docs/verification/2026-11-17-m1-emulator.md`.
+Totals for M1 + all rows: covered 79, partial 101, missing 197. Many citation-derived "covered" rows have not been read against their tests, and "missing" often means only that the code does not cite the ID. Treat the table as the starting map that R21.4-02 asks for, not as a gate verdict. The M1 gate verdicts are in `docs/verification/2026-11-17-m1-emulator.md`.
 
 ## M1 MUST requirements
 
@@ -382,7 +382,7 @@ Totals for M1 + all rows: covered 79, partial 100, missing 198. Many citation-de
 | R21.5-03 | MUST | M1 | MUST: every result records device ID, build variant, commit, engine rate, burst, performance mode and fixtu… | — | — | R21.4-03 | **missing** | citation-derived |
 | R21.5-04 | MUST | M1 | MUST: UI tests use runners that work on Android 17 without Espresso (engineering choice, recorded in build… | — | — | R21.4-03 | **missing** | citation-derived |
 | R21.6-01 | MUST | M1 | MUST: per commit: JVM unit tests, host offline-harness engine tests, lint, license + native packaging gates… | — | — | R21.4-03 | **missing** | citation-derived |
-| R21.6-02 | MUST | M1 | MUST: nightly: emulator matrix EMU-26 / API 30 / EMU-35 / API 37 / EMU-X / EMU-16K running smoke, privacy,… | — | — | R21.4-03 | **missing** | citation-derived |
+| R21.6-02 | MUST | M1 | MUST: nightly: emulator matrix EMU-26 / API 30 / EMU-35 / API 37 / EMU-X / EMU-16K running smoke, privacy,… | `.github/workflows/nightly-emulator.yml` | — | R21.4-03 | **partial** | I3 (BN-320): .github/workflows/nightly-emulator.yml runs connectedDebugAndroidTest nightly on EMU-26 / API 30 / EMU-35 / API 37 / EMU-X / EMU-16K hosted x86_64 emulators. Not yet run on GitHub (it must be merged to main first). Open (BN-321): no fuzzers exist; EMU-X has no posture/resize tests; the API 26 FTS test is M2; KVM on private 2-vCPU runners, API 37 naming and the ps16k image on hosted runners are unverified |
 | R21.6-03 | MUST | M1 | MUST: per milestone: REF-P performance gates, soaks and manual checklists per §21.5. | — | — | R21.4-03 | **missing** | citation-derived |
 | R21.6-04 | MUST | M1 | MUST: until hosted CI exists, the same tiers run from checked-in local scripts; "green" = all tiers pass on… | — | — | R21.4-03 | **missing** | citation-derived |
 | R22-01 | MUST | M1 | MUST: DEFERRED seams exist by M1: the `IAudioSink` output boundary (Oboe as first implementation) exposing… | — | — | R21.4-03 | **missing** | citation-derived |
