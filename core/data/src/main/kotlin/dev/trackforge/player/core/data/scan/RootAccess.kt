@@ -5,11 +5,14 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.storage.StorageManager
+import android.provider.DocumentsContract
 import androidx.room.withTransaction
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.trackforge.player.core.database.AppDatabase
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootAvailability
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,6 +27,13 @@ interface RootAccess {
 
     /** Releases the persisted grant on [treeUri] (root removal); no-op when not held. */
     fun release(treeUri: String) = Unit
+
+    /**
+     * Cheap proof that [root]'s tree is readable right now: a query of the tree's root document
+     * returned a row. Used only to move a non-OK root back to OK without a full enumeration
+     * (availability recovery, BN-120). The default is false, so fakes never claim a false OK.
+     */
+    suspend fun probe(root: Root): Boolean = false
 
     companion object {
         /** Every root is reachable — tests and fakes whose tree source models failures itself. */
@@ -46,6 +56,20 @@ class SafRootAccess @Inject constructor(
             permission.isReadPermission && permission.uri == tree
         }
         return if (granted) RootAvailability.OK else RootAvailability.PERMISSION_LOST
+    }
+
+    override suspend fun probe(root: Root): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val tree = Uri.parse(root.treeUri)
+            val document = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            context.contentResolver.query(
+                document,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null,
+                null,
+                null,
+            )?.use { it.moveToFirst() } ?: false
+        }.onFailure { Timber.d(it, "Root probe failed for %s", root.treeUri) }.getOrDefault(false)
     }
 
     override fun release(treeUri: String) {

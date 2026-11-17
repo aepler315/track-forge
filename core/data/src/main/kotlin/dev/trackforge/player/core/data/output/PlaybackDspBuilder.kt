@@ -31,10 +31,15 @@ class PlaybackDspBuilder @Inject constructor(
     private val eqPresets: EqPresetStore,
     private val reverbPresets: ReverbPresetStore,
 ) {
+    /**
+     * [albumContext] is the §8.8 R8.8-01 Smart ReplayGain context of [song] (album playback
+     * context, or adjacent queue rows on the same album key); null = unknown (legacy rule).
+     */
     suspend fun build(
         song: Song?,
         profile: OutputProfile?,
         practice: PracticeState? = null,
+        albumContext: Boolean? = null,
     ): DspConfig {
         val mode = ReplayGain.parseMode(settings.observeValue("audio.replayGainMode").first())
         val rg = if (song != null) {
@@ -49,6 +54,7 @@ class PlaybackDspBuilder @Inject constructor(
                 r128Enabled = settings.observeValue("audio.r128Support").first()
                     .toBooleanStrictOrNull() ?: true,
                 isOpus = song.codec.equals("opus", ignoreCase = true),
+                albumContext = albumContext,
             )
         } else {
             ReplayGain.Result(0f, null, false)
@@ -112,6 +118,12 @@ class PlaybackDspBuilder @Inject constructor(
             reverbDecaySec = revSource?.decaySec?.coerceIn(0.1f, 10f) ?: 1.5f,
             reverbPreDelayMs = revSource?.preDelayMs?.coerceIn(0f, 200f) ?: 20f,
             reverbDamping = revSource?.damping?.coerceIn(0f, 1f) ?: 0.5f,
+            // §12 R12-07 physical units: preset size and HF cutoff (legacy 0–1 damping is
+            // migrated on read, so the engine's own legacy path is no longer used).
+            reverbSize = revSource?.size?.coerceIn(ReverbPreset.MIN_SIZE, ReverbPreset.MAX_SIZE)
+                ?: ReverbPreset.DEFAULT_SIZE,
+            reverbDampingHz = revSource?.effectiveDampingHz
+                ?.coerceIn(ReverbPreset.MIN_DAMPING_HZ, ReverbPreset.MAX_DAMPING_HZ) ?: 0f,
             reverbDiffusion = revSource?.diffusion?.coerceIn(0f, 0.95f) ?: 0.7f,
             reverbWet = revSource?.wet?.coerceIn(0f, 1f) ?: 0.25f,
             reverbDry = revSource?.dry?.coerceIn(0f, 1f) ?: 1f,

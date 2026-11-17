@@ -53,9 +53,45 @@ class SongAvailabilityTest {
         assertThat(SongAvailability.unplayableReason(song(1, 1, missing = true), emptySet()))
             .isEqualTo(SongAvailability.Reason.MISSING)
         assertThat(SongAvailability.unplayableReason(song(2, 1, excluded = true), emptySet()))
-            .isEqualTo(SongAvailability.Reason.MISSING)
+            .isEqualTo(SongAvailability.Reason.EXCLUDED)
         assertThat(SongAvailability.unplayableReason(song(3, 2), setOf(2L)))
             .isEqualTo(SongAvailability.Reason.ROOT_UNAVAILABLE)
         assertThat(SongAvailability.unplayableReason(song(4, 1), setOf(2L))).isNull()
+    }
+
+    @Test
+    fun `a rule-excluded row reads EXCLUDED even when it is also flagged missing`() {
+        assertThat(SongAvailability.unplayableReason(song(1, 1, missing = true, excluded = true), emptySet()))
+            .isEqualTo(SongAvailability.Reason.EXCLUDED)
+    }
+
+    @Test
+    fun `blocked roots split unreachable from removed roots`() {
+        val blocked = SongAvailability.blockedRoots(
+            listOf(
+                root(1, RootAvailability.OK),
+                root(2, RootAvailability.UNMOUNTED),
+                root(3, RootAvailability.OK, enabled = false, removed = true),
+                root(4, RootAvailability.UNMOUNTED, enabled = false), // disabled: grant kept, playable
+            ),
+        )
+        assertThat(blocked.unavailable).containsExactly(2L)
+        assertThat(blocked.removed).containsExactly(3L)
+        assertThat(blocked.all).containsExactly(2L, 3L)
+        assertThat(SongAvailability.unplayableReason(song(1, 3), blocked)).isEqualTo(SongAvailability.Reason.ROOT_REMOVED)
+        assertThat(SongAvailability.unplayableReason(song(2, 2), blocked)).isEqualTo(SongAvailability.Reason.ROOT_UNAVAILABLE)
+        assertThat(SongAvailability.unplayableReason(song(3, 4), blocked)).isNull()
+        // Rows with an unresolved identity fall back to their folder's root.
+        val folders = SongAvailability.folderRoots(listOf(Folder(id = 9, rootId = 3, relPath = "X")))
+        assertThat(SongAvailability.unplayableReason(song(4, null, folderId = 9), blocked, folders))
+            .isEqualTo(SongAvailability.Reason.ROOT_REMOVED)
+    }
+
+    @Test
+    fun `every reason has its own toast clause and engine error`() {
+        val clauses = SongAvailability.Reason.entries.map { SongAvailability.noticeClause(it) }
+        assertThat(clauses).containsNoDuplicates()
+        assertThat(SongAvailability.noticeClause(SongAvailability.Reason.EXCLUDED)).isEqualTo("a scanner rule excludes it")
+        assertThat(SongAvailability.Reason.entries.map { SongAvailability.engineErrorText(it) }).containsNoDuplicates()
     }
 }

@@ -104,6 +104,8 @@ class ReverbEditorViewModel @Inject constructor(
                     decaySec = p.decaySec.coerceIn(0.1f, 10f),
                     preDelayMs = p.preDelayMs.coerceIn(0f, 200f),
                     damping = p.damping.coerceIn(0f, 1f),
+                    size = p.size.coerceIn(ReverbPreset.MIN_SIZE, ReverbPreset.MAX_SIZE),
+                    dampingHz = p.effectiveDampingHz.coerceIn(ReverbPreset.MIN_DAMPING_HZ, ReverbPreset.MAX_DAMPING_HZ),
                     diffusion = p.diffusion.coerceIn(0f, 0.95f),
                     wet = p.wet.coerceIn(0f, 1f),
                     dry = p.dry.coerceIn(0f, 1f),
@@ -229,11 +231,17 @@ fun ReverbEditorScreen(
                         { String.format("%.0f ms", it) },
                     ) { v -> viewModel.update { it.copy(preDelayMs = v) } }
                     FloatParam(
-                        "Damping",
-                        draft.damping,
-                        0f..1f,
+                        "Size",
+                        draft.size,
+                        ReverbPreset.MIN_SIZE..ReverbPreset.MAX_SIZE,
                         { String.format("%.2f", it) },
-                    ) { v -> viewModel.update { it.copy(damping = v) } }
+                    ) { v -> viewModel.update { it.copy(size = v) } }
+                    FloatParam(
+                        "Damping",
+                        draft.effectiveDampingHz,
+                        ReverbPreset.MIN_DAMPING_HZ..ReverbPreset.MAX_DAMPING_HZ,
+                        { String.format("%.1f kHz", it / 1000f) },
+                    ) { v -> viewModel.update { it.copy(dampingHz = v) } }
                     FloatParam(
                         "Diffusion",
                         draft.diffusion,

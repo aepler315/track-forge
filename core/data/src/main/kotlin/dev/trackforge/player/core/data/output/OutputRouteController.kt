@@ -1,5 +1,6 @@
 package dev.trackforge.player.core.data.output
 
+import dev.trackforge.player.core.data.eq.ReverbPresetStore
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.playback.AudioEngine
 import dev.trackforge.player.core.data.playback.PlaybackController
@@ -34,6 +35,7 @@ class OutputRouteController @Inject constructor(
     private val dspSettingsObserver: DspSettingsObserver,
     private val settings: SettingsRepository,
     @ApplicationScope private val scope: CoroutineScope,
+    private val reverbPresets: ReverbPresetStore,
 ) {
     private var started = false
     private val applyLock = Mutex()
@@ -49,6 +51,11 @@ class OutputRouteController @Inject constructor(
                 profiles.migrateLegacyStorage()
             } catch (t: Throwable) {
                 Timber.e(t, "Output profile migration failed")
+            }
+            try {
+                reverbPresets.migrateLegacyStorage()
+            } catch (t: Throwable) {
+                Timber.e(t, "Reverb preset migration failed")
             }
             onRouteChanged(monitor.deviceKey.value)
             // StateFlow already distinct; drop the initial emission we just handled.
