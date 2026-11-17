@@ -140,15 +140,17 @@ void PrimaryJoinHoldsClock() {
     CHECK(!e.TransitionComplete());
     CHECK(e.PreparedUri() == "jh_a");
 
-    e.StallNextLaneForTest(false);
+    e.StallNextLaneForTest(false);  // takes mutex_ only, never the gate
+    // BN-180: the maintenance thread retires A (~1 ms poll) without publishing on
+    // the realtime gate; a publication there would make a callback just after the
+    // join output silence. The snapshot is taken before the join renders, so the
+    // retirement always falls inside the window however long the renders take
+    // (nothing else publishes: renders and the test-thread waits never do).
+    const int64_t publicationsAfterJoin = gatePublications.load();
     AppendAdvancing(heard, 16);
     CHECK(e.TransitionComplete());
     CHECK(e.PreparedUri() == "jh_b");
     CHECK(!e.IsBuffering());
-    // BN-180: the maintenance thread retires A (~1 ms poll) without publishing on
-    // the realtime gate; a publication there would make a callback just after the
-    // join output silence. Nothing else publishes while the test thread waits.
-    const int64_t publicationsAfterJoin = gatePublications.load();
     Wait(100);
     std::printf("join hold: %lld gate publications while A retired\n",
                 static_cast<long long>(gatePublications.load() - publicationsAfterJoin));
