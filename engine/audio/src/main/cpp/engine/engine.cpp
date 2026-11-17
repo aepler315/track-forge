@@ -917,7 +917,10 @@ private:
         while (maintenance_run_.load(std::memory_order_acquire)) {
             if (rebuild_requested_.exchange(false, std::memory_order_acq_rel)) {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (stream_) {
+                // Only rebuild the stream that actually failed: a prepare/rebuild may
+                // already have replaced it, and reopening that fresh stream would glitch.
+                oboe::AudioStream* failed = failed_stream_.exchange(nullptr, std::memory_order_acq_rel);
+                if (stream_ && (failed == nullptr || failed == stream_.get())) {
                     RebuildStreamLocked(0, false, position_ms_.load(std::memory_order_acquire));
                 }
             }
@@ -1525,9 +1528,12 @@ public:
      * (§8.3b StreamDisconnected, §8.6 route change); Kotlin re-resolves the profile
      * after observing the route-lost flag.
      */
-    void onErrorAfterClose(oboe::AudioStream* /*stream*/, oboe::Result error) override {
-        if (error != oboe::Result::ErrorDisconnected) return;
-        route_lost_.store(true, std::memory_order_release);
+    void onErrorAfterClose(oboe::AudioStream* stream, oboe::Result error) override {
+        // Oboe has already closed [stream]; any fatal error would otherwise leave the
+        // engine "playing" into a dead stream, so every one is rebuilt. Only a
+        // disconnect means the route changed.
+        if (error == oboe::Result::ErrorDisconnected) route_lost_.store(true, std::memory_order_release);
+        failed_stream_.store(stream, std::memory_order_release);
         rebuild_requested_.store(true, std::memory_order_release);
     }
 
@@ -1602,6 +1608,7 @@ private:
     std::vector<float> convert_scratch_ = std::vector<float>(kRenderChunk * kChannelCount, 0.f);
     std::atomic<int32_t> info_rate_{0}, info_bits_{0}, info_burst_{0}, info_buffer_{0}, info_capacity_{0}, info_perf_{0};
     std::atomic<bool> route_lost_{false}, rebuild_requested_{false};
+    std::atomic<oboe::AudioStream*> failed_stream_{nullptr};  // compared only, never dereferenced
     int32_t channel_count_ = kChannelCount;
     std::vector<float> scratch_a_;
     std::vector<float> scratch_b_;

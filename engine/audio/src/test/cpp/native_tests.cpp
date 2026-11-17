@@ -195,6 +195,16 @@ int main() {
    oboe::errorCallback.load()->onErrorAfterClose(nullptr, oboe::Result::ErrorDisconnected);
    for(int i=0;i<500 && oboe::opens==opensBefore;++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
    CHECK(oboe::opens>opensBefore); CHECK(e.TakeRouteLost()); CHECK(!e.TakeRouteLost()); CHECK(e.IsPlaying());
+   // A late error for a stream that was already replaced must not reopen the live one.
+   { oboe::AudioStream stale; const int before=oboe::opens;
+     oboe::errorCallback.load()->onErrorAfterClose(&stale, oboe::Result::ErrorDisconnected);
+     std::this_thread::sleep_for(std::chrono::milliseconds(30));
+     CHECK(oboe::opens==before); CHECK(e.TakeRouteLost()); CHECK(e.IsPlaying()); }
+   // Any other fatal error closes the stream too: rebuild it, but it is not a route change.
+   { const int before=oboe::opens;
+     oboe::errorCallback.load()->onErrorAfterClose(nullptr, oboe::Result::ErrorInternal);
+     for(int i=0;i<500 && oboe::opens==before;++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+     CHECK(oboe::opens>before); CHECK(!e.TakeRouteLost()); CHECK(e.IsPlaying()); }
    e.Release(); ::close(fd); e.ConfigureOutput(OutputConfig{});
  }
  CHECK(callbackBlockingWork==0);CHECK(callbackAllocations==0);CHECK(callbackFrees==0);

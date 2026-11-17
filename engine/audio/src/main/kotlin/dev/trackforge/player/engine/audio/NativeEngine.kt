@@ -400,7 +400,7 @@ data class OutputConfig(
 ) {
     companion object {
         /**
-         * Map the §19.4 settings values (`audio.performanceMode`, `audio.bitDepth`,
+         * Map the §19.4 settings values (`audio.aaudioPerfMode`, `audio.bitDepth`,
          * `audio.bufferSize`, `audio.resamplerQuality`) onto an engine config.
          * [bufferSize] accepts "auto" or a frame count.
          */
