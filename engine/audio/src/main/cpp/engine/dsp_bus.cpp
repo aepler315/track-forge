@@ -270,6 +270,7 @@ void DspBus::ApplyPending() {
         ClearLimiter();
         reverb_.Flush();
     }
+    if (const uint32_t seed = pendingDitherSeed_.exchange(0u, std::memory_order_acq_rel)) dither_.Seed(seed);
     // A stream reopen can change the delivered format without a new DSP snapshot;
     // dither (and so unity) depends on it.
     const int bits = deliveredBits_.load(std::memory_order_acquire);
@@ -608,7 +609,11 @@ bool DspBus::CalculateUnity() const {
     if (params_.metroOn || count_in_beats_left_ > 0) return false;
     // Limiter and dither: treat as non-unity when enabled so null tests can disable them.
     if (params_.limiterOn) return false;
-    if (params_.ditherOn && deliveredBits_.load(std::memory_order_relaxed) > 0) return false;
+    // Dither runs only for 16/24-bit integer delivery (R8.6-07); float and int32 stay unity.
+    {
+        const int bits = deliveredBits_.load(std::memory_order_relaxed);
+        if (params_.ditherOn && (bits == 16 || bits == 24)) return false;
+    }
     return true;
 }
 
@@ -798,6 +803,9 @@ void DspBus::ProcessPostStretch(float* io, int frames, int channels) {
             for (int c = 0; c < channels; ++c) frame[c] *= g;
         }
     }
+    // Lowest ceiling this buffer saw (the ramp is linear, so an endpoint): dither
+    // never lifts a sample above it (R21.3-04 sample peak ≤ ceiling after dither).
+    const float ceilingStart = ceiling_.cur;
     if (ceiling_.Settled()) {
         const float c = ceiling_.cur;
         for (size_t i = 0; i < total; ++i) io[i] = Clamp(io[i], -c, c);
@@ -811,7 +819,7 @@ void DspBus::ProcessPostStretch(float* io, int frames, int channels) {
 
     const int bits = deliveredBits_.load(std::memory_order_relaxed);
     if (params_.ditherOn && (bits == 16 || bits == 24)) {
-        ProcessDither(io, frames, channels, bits);
+        ProcessDither(io, frames, channels, bits, std::min(ceilingStart, ceiling_.cur));
     }
 }
 
@@ -934,28 +942,13 @@ void DspBus::ProcessLimiter(float* io, int frames, int channels) {
     }
 }
 
-void DspBus::ProcessDither(float* io, int frames, int channels, int bits) {
-    // TPDF: two uniform randoms in [-0.5, 0.5] → triangular pdf over [-1, 1] LSB, then quantize.
-    const float scale = bits == 24 ? 8388608.f : 32768.f;
-    const float lsb = 1.f / scale;
+void DspBus::ProcessDither(float* io, int frames, int channels, int bits, float ceiling) {
+    // TPDF: two uniforms → triangular PDF over (−1, 1) LSB, round to nearest, in double
+    // (BN-200). Clamped to the ceiling's grid so dither cannot exceed it (R21.3-04).
+    double scale = 0.0, lo = 0.0, hi = 0.0;
+    TpdfDither::Limits(bits, ceiling, &scale, &lo, &hi);
     const size_t n = static_cast<size_t>(frames) * static_cast<size_t>(channels);
-    for (size_t i = 0; i < n; ++i) {
-        uint32_t x = rng_;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        rng_ = x;
-        const float u1 = static_cast<float>(x & 0xFFFFu) / 65536.f - 0.5f;
-        x = rng_;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        rng_ = x;
-        const float u2 = static_cast<float>(x & 0xFFFFu) / 65536.f - 0.5f;
-        float s = io[i] + (u1 + u2) * lsb;
-        s = std::floor(s * scale + 0.5f) * lsb;
-        io[i] = Clamp(s, -1.f, 1.f - lsb);
-    }
+    for (size_t i = 0; i < n; ++i) io[i] = dither_.Quantize(io[i], scale, lo, hi);
 }
 
 // --- Free functions ----------------------------------------------------------

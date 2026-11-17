@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dsp_biquad.h"
+#include "dsp_dither.h"
 #include "dsp_ramp.h"
 #include "dsp_reverb.h"
 #include "dsp_stretch.h"
@@ -160,6 +161,14 @@ public:
      */
     void SetDeliveredIntegerBits(int bits) { deliveredBits_.store(bits, std::memory_order_release); }
 
+    /**
+     * Host thread: reseed the TPDF dither (R21.3-01 seedable dither for the offline
+     * harness). Taken at the next buffer boundary; 0 selects the default seed.
+     */
+    void SeedDither(uint32_t seed) {
+        pendingDitherSeed_.store(seed != 0u ? seed : TpdfDither::kDefaultSeed, std::memory_order_release);
+    }
+
     /** Host thread: practice overlay (isolation + metronome + count-in). */
     void SetPracticeOverlay(int channelIso, bool metroOn, float bpm, int num, int den,
                             int64_t offsetMs, float gain, int countInBeats);
@@ -297,7 +306,7 @@ private:
     void ProcessPostStretch(float* io, int frames, int channels);
     void MixMetronome(float* io, int frames, int channels, int64_t sourceStartMs, bool countIn);
     void ProcessLimiter(float* io, int frames, int channels);
-    void ProcessDither(float* io, int frames, int channels, int bits);
+    void ProcessDither(float* io, int frames, int channels, int bits, float ceiling);
     static float DbToLin(float db);
 
     DspParams params_{};
@@ -353,8 +362,9 @@ private:
     int limNonUnity_ = 0;
     float limRelGain_ = 1.f;
 
-    // TPDF PRNG
-    uint32_t rng_ = 0xA341316Cu;
+    // TPDF dither (callback-owned); reseeded from pendingDitherSeed_ at a buffer boundary.
+    TpdfDither dither_;
+    std::atomic<uint32_t> pendingDitherSeed_{0};
 
     int64_t source_time_ms_ = 0;
     int64_t count_in_playhead_ms_ = 0;
