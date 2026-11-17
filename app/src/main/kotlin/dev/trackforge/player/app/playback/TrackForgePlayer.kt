@@ -41,6 +41,13 @@ import kotlinx.coroutines.launch
  * rows, one window per queue row with its own duration (a cue child is its own row, so its window
  * spans the cue region). [R9.1-04]: `seekTo(index, pos)` maps the index back to the queue row it
  * was published as and runs [PlaybackController.seekToQueueItem] (BN-260).
+ *
+ * Seeks made in-process (the Now Playing seek bar, jump-back, a restart) are published as a
+ * [Player.DISCONTINUITY_REASON_SEEK] discontinuity whenever [PlaybackSession.seekCount] moves
+ * (BN-300). Without it, Media3 only infers a discontinuity from a jump of 1 s or more against its
+ * last state, so a drag (many small steps) never reached the session while paused.
+ *
+ * §9.2 [R9.2-05]: items built by [PlaybackResumption] keep the restored queue (BN-301).
  */
 @UnstableApi
 class TrackForgePlayer(
@@ -62,6 +69,10 @@ class TrackForgePlayer(
     /** The playlist last returned by [getState]; seek indices refer to it (main thread only). */
     private var published: Published? = null
     private var publishedKey: TimelineKey? = null
+
+    /** [PlaybackSession.seekCount] and current row of the last published state (BN-300). */
+    private var publishedSeekCount: Long? = null
+    private var publishedSeekRow: Long? = null
 
     /** Seeks whose futures complete once the session shows their result ([R9.1-08]). */
     private val pendingSeeks = ArrayList<PendingSeek>()
@@ -148,12 +159,23 @@ class TrackForgePlayer(
             // R9.1-07: shuffleModeEnabled = shuffle ≠ off (Kotlin owns the play order).
             .setShuffleModeEnabled(session.playbackState.shuffleMode != ShuffleMode.OFF)
 
+        val currentRow = session.currentEntry?.queueItem?.id
         if (timeline != null) {
             builder
                 .setPlaylist(timeline.items)
                 .setCurrentMediaItemIndex(timeline.currentIndex)
                 .setContentPositionMs(session.positionMs)
+            // BN-300: one SEEK discontinuity per new seek on the same row, at the position the
+            // seek landed on. A row change is an item transition and is left to Media3.
+            val lastSeekCount = publishedSeekCount
+            if (lastSeekCount != null && session.seekCount != lastSeekCount &&
+                currentRow != null && currentRow == publishedSeekRow && !held
+            ) {
+                builder.setPositionDiscontinuity(Player.DISCONTINUITY_REASON_SEEK, session.positionMs)
+            }
         }
+        publishedSeekCount = session.seekCount
+        publishedSeekRow = currentRow
 
         return builder.build()
     }
@@ -170,6 +192,12 @@ class TrackForgePlayer(
         startIndex: Int,
         startPositionMs: Long,
     ): ListenableFuture<*> {
+        // §9.2 [R9.2-05] / BN-301: Media3 applies an onPlaybackResumption result here, then plays.
+        // Those items are the persisted queue, which the controller restores at launch by itself.
+        // A play that arrives before the restore has landed sets playWhenReady, and the restore
+        // then prepares and starts the row. Replacing the queue with these items would lose its
+        // identity and the saved position, so they change nothing.
+        if (PlaybackResumption.isResumption(mediaItems)) return Futures.immediateVoidFuture()
         val ids = mediaItems.drop(startIndex.coerceAtLeast(0)).map { it.mediaId }
         if (ids.isNotEmpty()) onPlayMediaIds(ids)
         return Futures.immediateVoidFuture()

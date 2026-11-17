@@ -1,6 +1,7 @@
 package dev.trackforge.player.core.data.playback
 
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.QueueEntry
@@ -492,6 +493,43 @@ class PlaybackControllerTest {
                 contextId = any(),
             )
         }
+    }
+
+    /**
+     * BN-300 producer side: every seekTo (paused or playing) bumps [PlaybackSession.seekCount],
+     * and the session that carries a new count already carries the landed position, so the
+     * session adapter publishes its SEEK discontinuity at the right place.
+     */
+    @Test
+    fun `seekTo bumps seekCount together with the landed position`() = runTest {
+        val dispatcher = StandardTestDispatcher()
+        val scope = TestScope(dispatcher)
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val controller = controller(queue, engine, scope)
+
+        val song = sampleSong(id = 1, durationMs = 30_000)
+        queue.seedSongs(song)
+        controller.playSong(song.id)
+        scope.runCurrent()
+        controller.pause()
+        scope.runCurrent()
+        val before = controller.session.value.seekCount
+        val seen = mutableListOf<PlaybackSession>()
+        val job = scope.launch { controller.session.collect { seen += it } }
+        scope.runCurrent()
+
+        for ((i, target) in listOf(3_200L, 3_400L, 3_600L).withIndex()) {
+            controller.seekTo(target)
+            scope.runCurrent()
+            assertThat(controller.session.value.seekCount).isEqualTo(before + i + 1)
+            assertThat(controller.session.value.positionMs).isEqualTo(target)
+        }
+        // No emission ever pairs a new count with a stale position.
+        seen.zipWithNext().filter { (a, b) -> a.seekCount != b.seekCount }.forEach { (_, b) ->
+            assertThat(b.positionMs).isIn(listOf(3_200L, 3_400L, 3_600L))
+        }
+        job.cancel()
     }
 
     @Test
@@ -1773,6 +1811,41 @@ class PlaybackControllerTest {
         controller(queue, engine, scope)
         scope.runCurrent()
         assertThat(engine.state.value.positionMs).isEqualTo(42_000L)
+    }
+
+    /**
+     * §9.2 [R9.2-05] / BN-301: a resumption PLAY (SystemUI card, Bluetooth PLAY on a cold start)
+     * reaches `play()` before the launch restore has run, with no current row yet. The restore
+     * alone (no UI) must then prepare the persisted row and start it. With Resume on launch off
+     * the restore holds the row unprepared, so the play itself must find it (BN-303).
+     */
+    @Test
+    fun `a play before the launch restore starts the persisted row`() = runTest {
+        for (resume in listOf(true, false)) {
+            val settings = FakeSettingsRepository().apply { put(SettingsKeys.RESUME_ON_LAUNCH, resume.toString()) }
+            val scope = TestScope(StandardTestDispatcher())
+            val queue = FakeQueueRepository()
+            val engine = SimulatedAudioEngine(scope)
+            val song = track(1, durationMs = 60_000)
+            queue.seedSongs(song)
+            queue.addToQueue(1)
+            val itemId = queue.observeQueue().first().first().id
+            queue.setCurrentItem(itemId, 42_000L)
+            val controller = controller(queue, engine, scope, settings = settings)
+            assertThat(controller.session.value.currentEntry).isNull()
+
+            controller.play()
+            scope.runCurrent()
+            assertWithMessage("resume=$resume").that(engine.state.value.preparedUri).isEqualTo("content://t1")
+            assertWithMessage("resume=$resume").that(engine.state.value.isPlaying).isTrue()
+            if (resume) {
+                assertThat(engine.state.value.positionMs).isEqualTo(42_000L)
+            } else {
+                assertThat(engine.state.value.positionMs).isLessThan(1_000L)
+            }
+            controller.stop()
+            scope.runCurrent()
+        }
     }
 
     @Test

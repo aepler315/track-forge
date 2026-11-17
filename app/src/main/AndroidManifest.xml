@@ -109,6 +109,19 @@
             </intent-filter>
         </service>
 
+        <!-- §9.2 [R9.2-05] (BN-301): Media3's media button receiver. It is what lets Media3 offer
+             playback resumption: with no MEDIA_BUTTON receiver in the package, MediaSession refuses
+             SystemUI's "recent" root (SystemUI logged onConnectFailed), and a Bluetooth PLAY after
+             process death has nothing to start the service. Media3 expects exactly one receiver
+             for MEDIA_BUTTON in the package. -->
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
         <!-- WorkManager's foreground host for ScanWorker (§5 R5-14, FGS type dataSync). -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

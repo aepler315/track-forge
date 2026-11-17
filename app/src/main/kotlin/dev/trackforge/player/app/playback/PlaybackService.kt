@@ -26,6 +26,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import dev.trackforge.player.app.MainActivity
 import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.PlaylistRepository
+import dev.trackforge.player.core.data.QueueRepository
 import dev.trackforge.player.core.data.auto.AutoBrowse
 import dev.trackforge.player.core.data.auto.AutoNode
 import dev.trackforge.player.core.data.auto.AutoSnapshot
@@ -69,6 +70,8 @@ class PlaybackService : MediaLibraryService() {
     @Inject lateinit var libraryRepository: LibraryRepository
 
     @Inject lateinit var playlistRepository: PlaylistRepository
+
+    @Inject lateinit var queueRepository: QueueRepository
 
     @Inject lateinit var searchRepository: SearchRepository
 
@@ -207,6 +210,38 @@ class PlaybackService : MediaLibraryService() {
                 // accept a controller-supplied URI or disclose private storage locations.
                 ids.map { id -> MediaItem.Builder().setMediaId(AutoBrowse.SONG_PREFIX + id).build() }
             }
+        }
+
+        /**
+         * §9.2 [R9.2-05] (BN-301): the persisted queue and position for the SystemUI resumption
+         * card and a Bluetooth PLAY after process death (Media3 asks only when the player has no
+         * current item). Read from storage, not from the session flow, which is still empty on a
+         * cold start. Read-only: SystemUI asks at boot just to draw its card, so nothing starts
+         * here; playback starts only when the user presses play (autoplay stays off, §17).
+         */
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            applicationScope.launch(Dispatchers.IO) {
+                try {
+                    val answer = PlaybackResumption.build(
+                        queue = queueRepository.observeQueueWithSongs().first(),
+                        state = queueRepository.observePlaybackState().first(),
+                        folders = libraryRepository.observeAllFolders().first(),
+                        persistentQueue = settings.observeValue(SettingsKeys.PERSISTENT_QUEUE).first() != "false",
+                        resumeOnLaunch = settings.observeValue(SettingsKeys.RESUME_ON_LAUNCH).first() != "false",
+                        lockScreenArt = settings.observeValue(SettingsKeys.LOCK_SCREEN_ART).first() != "false",
+                    )
+                    // Media3's own "nothing to resume" answer is an UnsupportedOperationException.
+                    if (answer == null) result.setException(UnsupportedOperationException("Nothing to resume"))
+                    else result.set(answer)
+                } catch (t: Throwable) {
+                    result.setException(t)
+                }
+            }
+            return result
         }
 
         override fun onConnect(
