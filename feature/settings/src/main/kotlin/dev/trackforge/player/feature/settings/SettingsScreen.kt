@@ -153,6 +153,11 @@ fun SettingsScreen(viewModel: SettingsViewModel = hiltViewModel(), onBack: () ->
             DeviceRulesScreen(onBack = viewModel::closeEditor)
             return
         }
+        // §19.16 (BN-195): the FFmpeg notice row opens the same screen, notice first.
+        LICENSES_KEY, FFMPEG_NOTICE_KEY -> {
+            LicensesScreen(onBack = viewModel::closeEditor)
+            return
+        }
     }
 
     if (openSection != null) {
@@ -594,9 +599,14 @@ private fun SettingControl(
         SettingControlType.INFO -> {
             val context = LocalContext.current
             val text = if (definition.key == APP_VERSION_KEY) appVersion(context) else supporting.orEmpty()
+            val opensNotice = definition.key == FFMPEG_NOTICE_KEY
             ListItem(
                 headlineContent = { Text(definition.title) },
                 supportingContent = { Text(text) },
+                trailingContent = {
+                    if (opensNotice) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                },
+                modifier = if (opensNotice) Modifier.clickable { onOpenEditor(definition.key) } else Modifier,
             )
         }
     }
@@ -739,6 +749,8 @@ private val CONFIRM_ACTIONS = mapOf(
 private const val HIGHLIGHT_MS = 1_500L
 
 private const val APP_VERSION_KEY = "about.appVersion"
+private const val LICENSES_KEY = "about.licenses"
+private const val FFMPEG_NOTICE_KEY = "about.ffmpegNotice"
 
 private fun appVersion(context: android.content.Context): String = runCatching {
     val info = context.packageManager.getPackageInfo(context.packageName, 0)
@@ -766,4 +778,5 @@ private val WIRED_EDITORS = setOf(
     "ui.widgetOptions",
     "privacy.privateFoldersInfo",
     "devices.perDeviceRules",
+    LICENSES_KEY,
 )

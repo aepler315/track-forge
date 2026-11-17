@@ -79,6 +79,7 @@ add_library(trackforge_engine SHARED
     engine/decode_lane.cpp
     engine/lane_resampler.cpp
     jni/jni_bridge.cpp
+    jni/build_info_jni.cpp
 )
 
 # dsp_biquad.h is header-only; listed via includes from dsp_bus.
