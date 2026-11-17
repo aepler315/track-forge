@@ -13,7 +13,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -36,12 +35,23 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.trackforge.player.core.data.eq.ReverbEditSession
+import dev.trackforge.player.core.data.eq.ReverbEditSessionFactory
+import dev.trackforge.player.core.data.eq.ReverbEditTarget
 import dev.trackforge.player.core.data.eq.ReverbPresetStore
+import dev.trackforge.player.core.data.output.AudioRouteMonitor
+import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.model.ReverbPreset
+import dev.trackforge.player.core.settings.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -49,71 +59,90 @@ import javax.inject.Inject
 import kotlin.math.roundToInt
 
 data class ReverbEditorUiState(
+    val loading: Boolean = true,
     val library: List<ReverbPreset> = emptyList(),
     val draft: ReverbPreset = ReverbPreset(id = "working", name = "Working"),
     val dirty: Boolean = false,
+    /** Where edits go (§12 R12-22). */
+    val targetLabel: String = "",
     val message: String? = null,
 )
 
+/**
+ * Reverb editor (§19.5) with live preview and Revert (BN-164, closes BN-039 for reverb).
+ *
+ * On open a [ReverbEditSession] resolves the R12-22 target for the active route: the profile's bound
+ * user preset, a Custom fork of a bound built-in, or the global working params. [ReverbEditorController]
+ * writes every change there (throttled), so edits play as you make them; Save moves the Revert point.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class ReverbEditorViewModel @Inject constructor(
     private val store: ReverbPresetStore,
+    private val sessions: ReverbEditSessionFactory,
+    private val routeMonitor: AudioRouteMonitor,
+    settings: SettingsRepository,
+    @ApplicationScope private val appScope: CoroutineScope,
 ) : ViewModel() {
 
-    private val draft = MutableStateFlow<ReverbPreset?>(null)
-    private val dirty = MutableStateFlow(false)
+    private val controller = MutableStateFlow<ReverbEditorController?>(null)
     private val message = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<ReverbEditorUiState> = combine(
         store.observeLibrary(),
-        store.observeWorking(),
-        draft,
-        dirty,
+        controller.flatMapLatest { c ->
+            if (c == null) flowOf(null) else combine(c.model, c.target) { m, t -> m to t }
+        },
+        settings.observeValue("reverb.enabled").map { it.toBooleanStrictOrNull() ?: false },
         message,
-    ) { library, working, d, isDirty, msg ->
-        ReverbEditorUiState(
-            library = library,
-            draft = d ?: working,
-            dirty = isDirty,
-            message = msg,
-        )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReverbEditorUiState())
+    ) { library, state, globalOn, msg ->
+        if (state == null) {
+            ReverbEditorUiState(loading = true, library = library, message = msg)
+        } else {
+            ReverbEditorUiState(
+                loading = false,
+                library = library,
+                draft = state.first.current,
+                dirty = state.first.dirty,
+                targetLabel = describe(state.second, globalOn),
+                message = msg,
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, ReverbEditorUiState())
+
+    init {
+        viewModelScope.launch {
+            val session = sessions.open(routeMonitor.deviceKey.value)
+            controller.value = ReverbEditorController(viewModelScope, session, flushScope = appScope)
+        }
+    }
+
+    /** Lands an edit the preview throttle was still holding when the editor closed. */
+    override fun onCleared() {
+        controller.value?.close()
+    }
 
     fun update(transform: (ReverbPreset) -> ReverbPreset) {
-        val current = draft.value ?: uiState.value.draft
-        draft.value = transform(current)
-        dirty.value = true
+        controller.value?.mutate { it.edit(transform) }
     }
 
+    /** Loads a library preset's sound into the edit target (heard at once; Revert undoes it). */
     fun loadPreset(id: String) {
         viewModelScope.launch {
-            if (store.loadIntoWorking(id)) {
-                draft.value = null
-                dirty.value = false
-                message.value = "Loaded preset"
-            }
+            val preset = store.getById(id) ?: return@launch
+            controller.value?.mutate { it.loadSound(preset) }
+            message.value = "Loaded “${preset.name}”"
         }
     }
 
-    fun saveWorking() {
-        viewModelScope.launch {
-            val p = draft.value ?: uiState.value.draft
-            store.saveWorking(
-                p.copy(
-                    id = "working",
-                    decaySec = p.decaySec.coerceIn(0.1f, 10f),
-                    preDelayMs = p.preDelayMs.coerceIn(0f, 200f),
-                    damping = p.damping.coerceIn(0f, 1f),
-                    diffusion = p.diffusion.coerceIn(0f, 0.95f),
-                    wet = p.wet.coerceIn(0f, 1f),
-                    dry = p.dry.coerceIn(0f, 1f),
-                    wetLowCutHz = p.wetLowCutHz.coerceIn(20f, 1000f),
-                ),
-            )
-            dirty.value = false
-            draft.value = null
-            message.value = "Saved working params"
-        }
+    fun save() {
+        controller.value?.save()
+        message.value = "Saved"
+    }
+
+    fun revert() {
+        controller.value?.revert()
+        message.value = null
     }
 
     fun saveAs(name: String) {
@@ -123,14 +152,8 @@ class ReverbEditorViewModel @Inject constructor(
             return
         }
         viewModelScope.launch {
-            val p = draft.value ?: uiState.value.draft
-            store.upsert(
-                p.copy(
-                    id = UUID.randomUUID().toString(),
-                    name = trimmed,
-                    builtIn = false,
-                ),
-            )
+            val p = ReverbEditSession.clamp(uiState.value.draft)
+            store.upsert(p.copy(id = UUID.randomUUID().toString(), name = trimmed, builtIn = false))
             message.value = "Saved “$trimmed”"
         }
     }
@@ -143,6 +166,23 @@ class ReverbEditorViewModel @Inject constructor(
 
     fun clearMessage() {
         message.value = null
+    }
+
+    companion object {
+        fun describe(t: ReverbEditTarget?, globalOn: Boolean = true): String = when (t) {
+            null, ReverbEditTarget.Global ->
+                if (globalOn) {
+                    "Editing the global reverb (used by outputs that follow global)"
+                } else {
+                    "Editing the global reverb. Reverb is off in settings, so these changes are not " +
+                        "heard on this output until you turn it on"
+                }
+            is ReverbEditTarget.BoundPreset ->
+                "Editing preset “${t.presetName}”, bound to ${t.profile.displayName}"
+            is ReverbEditTarget.BoundBuiltIn ->
+                "${t.profile.displayName} uses built-in “${t.builtInName}”. " +
+                    "Your first change creates a Custom preset for this output"
+        }
     }
 }
 
@@ -167,18 +207,11 @@ fun ReverbEditorScreen(
                     }
                 },
                 actions = {
-                    TextButton(onClick = { showSaveAs = true }) { Text("Save as") }
-                    TextButton(onClick = viewModel::saveWorking) {
-                        Text(if (uiState.dirty) "Apply*" else "Apply")
-                    }
+                    TextButton(onClick = { showSaveAs = true }, enabled = !uiState.loading) { Text("Save as") }
+                    TextButton(onClick = viewModel::revert, enabled = uiState.dirty) { Text("Revert") }
+                    TextButton(onClick = viewModel::save, enabled = uiState.dirty) { Text("Save") }
                 },
             )
-        },
-        floatingActionButton = {
-            // Quick apply of working params (same as Apply).
-            FloatingActionButton(onClick = viewModel::saveWorking) {
-                Text("OK", modifier = Modifier.padding(horizontal = 12.dp))
-            }
         },
     ) { padding ->
         LazyColumn(
@@ -187,8 +220,12 @@ fun ReverbEditorScreen(
         ) {
             item {
                 Text(
-                    text = "Plate reverb (post-EQ). Enable “Reverb” toggle in this section, " +
-                        "or bind a preset on an output profile.",
+                    text = if (uiState.loading) {
+                        "Loading…"
+                    } else {
+                        "Plate reverb (post-EQ). " + uiState.targetLabel +
+                            ". Changes apply as you edit; Revert returns to how it was when you opened the editor."
+                    },
                     modifier = Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -206,7 +243,7 @@ fun ReverbEditorScreen(
             }
             item {
                 Text(
-                    "Working parameters",
+                    "Parameters",
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.titleSmall,
                 )
