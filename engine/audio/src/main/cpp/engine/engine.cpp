@@ -21,6 +21,9 @@
 #if defined(__ANDROID__)
 #include <android/api-level.h>
 #endif
+#if defined(__x86_64__) || defined(__i386__)
+#include <xmmintrin.h>
+#endif
 
 namespace trackforge {
 namespace {
@@ -34,6 +37,49 @@ int DeviceApiLevel() {
     return android_get_device_api_level();
 #else
     return 34;
+#endif
+}
+
+/**
+ * Equal-power song crossfade of two front-end outputs at the output rate:
+ * a = a·cos(t·π/2) + b·sin(t·π/2), t = (pos + i) / total.
+ */
+void MixEqualPower(float* a, const float* b, int frames, int channels, int64_t pos, int64_t total) {
+    for (int i = 0; i < frames; ++i) {
+        float t = 1.f;
+        if (total > 0) {
+            t = static_cast<float>(pos + i) / static_cast<float>(total);
+            if (t < 0.f) t = 0.f;
+            if (t > 1.f) t = 1.f;
+        }
+        const float gOut = std::cos(t * (kPi * 0.5f));
+        const float gIn = std::sin(t * (kPi * 0.5f));
+        float* fa = a + static_cast<size_t>(i) * static_cast<size_t>(channels);
+        const float* fb = b + static_cast<size_t>(i) * static_cast<size_t>(channels);
+        for (int c = 0; c < channels; ++c) fa[c] = fa[c] * gOut + fb[c] * gIn;
+    }
+}
+
+/**
+ * R8.3-06: flush denormals to zero on the audio thread (FPCR.FZ on AArch64,
+ * FPSCR.FZ on ARMv7, FTZ|DAZ on x86), so a decaying reverb tail or filter state
+ * never drops into slow subnormal arithmetic. Set on every callback (a few
+ * cycles, no syscalls): a once-per-thread guard would need a thread_local, which
+ * below API 29 is emulated TLS and allocates on first access in the callback.
+ */
+void EnableFlushToZero() {
+#if defined(__aarch64__)
+    uint64_t fpcr;
+    asm volatile("mrs %0, fpcr" : "=r"(fpcr));
+    fpcr |= (1ull << 24);
+    asm volatile("msr fpcr, %0" : : "r"(fpcr));
+#elif defined(__arm__) && defined(__ARM_FP)
+    uint32_t fpscr;
+    asm volatile("vmrs %0, fpscr" : "=r"(fpscr));
+    fpscr |= (1u << 24);
+    asm volatile("vmsr fpscr, %0" : : "r"(fpscr));
+#elif defined(__x86_64__) || defined(__i386__)
+    _mm_setcsr(_mm_getcsr() | 0x8040u);  // FTZ (bit 15) | DAZ (bit 6)
 #endif
 }
 
@@ -238,6 +284,7 @@ public:
             AbortTransitionUnlocked();
             ClearLoopUnlocked();
             DropPendingLoopUnlocked();
+            DspBus::Instance().PromoteNext(/*crossfade=*/false, 0);  // gate held: callback idle
             DspBus::Instance().RequestDiscontinuity();
             transition_complete_.store(true, std::memory_order_release);
         }
@@ -245,27 +292,40 @@ public:
     }
 
     /** §8.2 / §8.7 sample-accurate window end for the current graph (≤0 clears). */
+    /**
+     * The lane applies its end while decoding, and its worker starts at prepare, so
+     * by the time the host sets the window it may already hold PCM past the end
+     * (a cue track would then overlap the next one). A lane that has not sounded
+     * yet re-decodes from its start under the new end; nothing is audible.
+     */
+    static void ApplyWindowEnd(DecodeLane* lane, int64_t end_ms, bool unconsumed) {
+        if (!lane) return;
+        lane->SetEndMs(end_ms);
+        if (unconsumed && end_ms > 0) lane->Redecode();
+    }
+
     void SetWindowEndMs(int64_t end_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (primary_) primary_->SetEndMs(end_ms);
-        for (int i = 0; i < kMaxStemLanes; ++i) {
-            if (stem_lanes_[i]) stem_lanes_[i]->SetEndMs(end_ms);
-        }
+        const bool unconsumed = !playing_.load(std::memory_order_acquire);
+        ApplyWindowEnd(primary_.get(), end_ms, unconsumed);
+        for (int i = 0; i < kMaxStemLanes; ++i) ApplyWindowEnd(stem_lanes_[i].get(), end_ms, unconsumed);
     }
 
     /** Window end for the prepared next lane(s), so a gapless join lands on that sample. */
     void SetNextWindowEndMs(int64_t end_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (next_) next_->SetEndMs(end_ms);
-        for (int i = 0; i < kMaxStemLanes; ++i) {
-            if (incoming_stem_lanes_[i]) incoming_stem_lanes_[i]->SetEndMs(end_ms);
-        }
+        // The next lane is silent until a crossfade/variant swap or the join starts it.
+        const bool unconsumed = !xfade_active_.load(std::memory_order_acquire) &&
+                                !variant_swap_active_.load(std::memory_order_acquire);
+        ApplyWindowEnd(next_.get(), end_ms, unconsumed);
+        for (int i = 0; i < kMaxStemLanes; ++i) ApplyWindowEnd(incoming_stem_lanes_[i].get(), end_ms, unconsumed);
     }
 
     void CancelNext() {
         std::lock_guard<std::mutex> lock(mutex_);
         RealtimeGate::Write publication(gate_);
         AbortTransitionUnlocked();
+        DspBus::Instance().CancelNext();
         if (next_) {
             next_->Stop();
             next_->Release();
@@ -406,6 +466,7 @@ public:
         transition_complete_.store(false, std::memory_order_release);
         ClearLoopUnlocked();
         DropPendingLoopUnlocked();
+        DspBus::Instance().RequestStop();  // §8.10 Stop: stretch, limiter, reverb and EQ cleared
     }
 
     int64_t PositionMs() const { return position_ms_.load(std::memory_order_acquire); }
@@ -639,6 +700,7 @@ public:
         void* audioData,
         int32_t numFrames) override {
         RealtimeScope realtime;
+        EnableFlushToZero();
         RealtimeGate::Read read(gate_);
         if (!read) {
             std::memset(audioData, 0, static_cast<size_t>(numFrames) * kChannelCount * stream_bytes_per_sample_);
@@ -671,6 +733,29 @@ public:
         return oboe::DataCallbackResult::Continue;
     }
 
+    /**
+     * §21.3 offline render harness (R21.3-01): the callback path (gate, loop
+     * mailbox, pending promotion, chunked Render) with float output, driven by the
+     * caller instead of Oboe. Same samples the IAudioSink input would carry.
+     */
+    int RenderOffline(float* out, int32_t numFrames) {
+        if (out == nullptr || numFrames <= 0) return 0;
+        RealtimeScope realtime;
+        EnableFlushToZero();
+        RealtimeGate::Read read(gate_);
+        if (!read) {
+            std::memset(out, 0, static_cast<size_t>(numFrames) * kChannelCount * sizeof(float));
+            return 0;
+        }
+        LoopCommand loop;
+        if (loop_mailbox_.Consume(loop)) ApplyLoopCommandRealtime(loop);
+        if (const int command = promotion_.load(std::memory_order_acquire)) PromoteRealtime(command);
+        for (int offset = 0; offset < numFrames; offset += kRenderChunk) {
+            Render(out + static_cast<size_t>(offset) * kChannelCount, std::min(kRenderChunk, numFrames - offset));
+        }
+        return numFrames;
+    }
+
     oboe::DataCallbackResult Render(float* out, int32_t numFrames) {
         const int channels = channel_count_;
         const size_t samples = static_cast<size_t>(numFrames) * static_cast<size_t>(channels);
@@ -688,6 +773,8 @@ public:
         const bool has_n = has_next_.load(std::memory_order_acquire);
         const int stems = stem_count_.load(std::memory_order_acquire);
         const int incoming = incoming_stem_count_.load(std::memory_order_acquire);
+        // A queue transition into incoming stems crossfades through front B (§8.1).
+        const bool stemXfade = vswap && stem_transition_.load(std::memory_order_acquire);
 
         if (!playing) {
             std::memset(out, 0, samples * sizeof(float));
@@ -712,8 +799,10 @@ public:
             // the next control cancellation/preparation, never on this callback.
             std::memset(out, 0, samples * sizeof(float)); return oboe::DataCallbackResult::Continue;
         }
+        // Song crossfades pull the incoming song at its own tempo (front B, R8.1-01).
+        const int srcNext = (xfade || stemXfade) ? DspBus::Instance().SourceFramesForNext(numFrames) : srcFrames;
         bool ready = stems > 0 ? LanesReady(stem_lanes_, stems, srcFrames) : (!primary_ || primary_->Ready(srcFrames));
-        if (vswap || xfade) ready = ready && (incoming > 0 ? LanesReady(incoming_stem_lanes_, incoming, srcFrames) : (next_ && next_->Ready(srcFrames)));
+        if (vswap || xfade) ready = ready && (incoming > 0 ? LanesReady(incoming_stem_lanes_, incoming, srcNext) : (next_ && next_->Ready(srcNext)));
         buffering_.store(!ready, std::memory_order_release);
         if (!ready) callbackUnderruns.fetch_add(1, std::memory_order_relaxed);
         if (!ready) { std::memset(out, 0, samples * sizeof(float)); return oboe::DataCallbackResult::Continue; }
@@ -732,16 +821,24 @@ public:
             }
             if (incoming > 0) {
                 MixLaneArray(incoming_stem_lanes_, incoming_stem_gains_, incoming_ramps_, incoming_gain_snap_, incoming,
-                             scratch_c_.data(), srcFrames, channels);
+                             scratch_c_.data(), srcNext, channels);
             } else if (has_n && next_) {
-                next_->PullInterleaved(scratch_c_.data(), srcFrames, channels);
+                next_->PullInterleaved(scratch_c_.data(), srcNext, channels);
             } else {
-                std::memset(scratch_c_.data(), 0, mixSamples * sizeof(float));
+                // Front B may read srcNext (> srcFrames when B is faster) frames of it.
+                std::memset(scratch_c_.data(), 0,
+                            static_cast<size_t>(std::max(srcFrames, srcNext)) * static_cast<size_t>(channels) * sizeof(float));
             }
 
             int64_t pos = xfade_pos_frames_.load(std::memory_order_relaxed);
             const int64_t total = xfade_total_frames_.load(std::memory_order_relaxed);
-            for (int i = 0; i < srcFrames; ++i) {
+            if (stemXfade) {
+                auto& bus = DspBus::Instance();
+                bus.ProcessFront(0, scratch_a_.data(), srcFrames, out, numFrames, channels);
+                bus.ProcessFront(1, scratch_c_.data(), srcNext, scratch_b_.data(), numFrames, channels);
+                MixEqualPower(out, scratch_b_.data(), numFrames, channels, pos, total);
+                bus.ProcessShared(out, numFrames, channels);
+            } else for (int i = 0; i < srcFrames; ++i) {
                 float t = 1.f;
                 if (total > 0) {
                     t = (static_cast<float>(pos) + static_cast<float>(i) * numFrames / srcFrames) / static_cast<float>(total);
@@ -758,14 +855,14 @@ public:
             }
             pos += numFrames;
             xfade_pos_frames_.store(pos, std::memory_order_relaxed);
-            DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
+            if (!stemXfade) DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
             if (stems > 0) {
                 position_ms_.store(StemPositionMsUnlocked(), std::memory_order_release);
             } else if (has_p && primary_) {
                 position_ms_.store(primary_->PositionMs(), std::memory_order_release);
             }
             if (pos >= total) {
-                PromoteRealtime(2);
+                PromoteRealtime(stemXfade ? 3 : 2);
             }
         } else if (stems > 0) {
             MixStemLanes(scratch_a_.data(), srcFrames, channels);
@@ -776,36 +873,29 @@ public:
                 position_ms_.store(pos, std::memory_order_release);
                 const int64_t duration = duration_ms_.load(std::memory_order_acquire);
                 if (duration > 0 && pos >= duration) {
-                    position_ms_.store(duration, std::memory_order_release);
-                    playing_.store(false, std::memory_order_release);
-                    ended_.store(true, std::memory_order_release);
+                    if (stem_gapless_armed_.load(std::memory_order_acquire) && incoming > 0) {
+                        PromoteRealtime(3);
+                    } else {
+                        position_ms_.store(duration, std::memory_order_release);
+                        playing_.store(false, std::memory_order_release);
+                        ended_.store(true, std::memory_order_release);
+                    }
                 }
             }
         } else if (xfade && has_p && has_n && primary_ && next_) {
-            // Consume source-time frames at the active tempo on both lanes.
+            // Each song runs through its own front end at its own tempo (R8.1-01);
+            // the outputs are summed equal-power into the one shared chain.
+            auto& bus = DspBus::Instance();
             primary_->PullInterleaved(scratch_a_.data(), srcFrames, channels);
-            next_->PullInterleaved(scratch_b_.data(), srcFrames, channels);
-
+            next_->PullInterleaved(scratch_b_.data(), srcNext, channels);
+            bus.ProcessFront(0, scratch_a_.data(), srcFrames, out, numFrames, channels);
+            bus.ProcessFront(1, scratch_b_.data(), srcNext, scratch_c_.data(), numFrames, channels);
             int64_t pos = xfade_pos_frames_.load(std::memory_order_relaxed);
             const int64_t total = xfade_total_frames_.load(std::memory_order_relaxed);
-            for (int i = 0; i < srcFrames; ++i) {
-                float t = 1.f;
-                if (total > 0) {
-                    t = (static_cast<float>(pos) + static_cast<float>(i) * numFrames / srcFrames) / static_cast<float>(total);
-                    if (t < 0.f) t = 0.f;
-                    if (t > 1.f) t = 1.f;
-                }
-                const float g_out = std::cos(t * (kPi * 0.5f));
-                const float g_in = std::sin(t * (kPi * 0.5f));
-                for (int c = 0; c < channels; ++c) {
-                    const size_t idx = static_cast<size_t>(i) * channels + static_cast<size_t>(c);
-                    scratch_a_[idx] = scratch_a_[idx] * g_out + scratch_b_[idx] * g_in;
-                }
-
-            }
+            MixEqualPower(out, scratch_c_.data(), numFrames, channels, pos, total);
             pos += numFrames;
             xfade_pos_frames_.store(pos, std::memory_order_relaxed);
-            DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
+            bus.ProcessShared(out, numFrames, channels);
             position_ms_.store(primary_->PositionMs(), std::memory_order_release);
 
             if (pos >= total) {
@@ -815,7 +905,7 @@ public:
             const auto pulled = primary_->PullInterleaved(scratch_a_.data(), srcFrames, channels);
             if (gapless_armed_.load(std::memory_order_acquire) && next_ && primary_->Drained() &&
                 next_->Ready(srcFrames - static_cast<int>(pulled)) && !retirement_pending_.load(std::memory_order_acquire)) {
-                PromoteRealtime(1);
+                PromoteRealtime(1, static_cast<int>(pulled));
                 if (pulled < static_cast<size_t>(srcFrames)) primary_->PullInterleaved(scratch_a_.data() + pulled * channels, srcFrames - static_cast<int>(pulled), channels);
                 position_ms_.store(primary_->PositionMs(), std::memory_order_release);
                 DspProcessBus(scratch_a_.data(), srcFrames, out, numFrames, channels);
@@ -835,8 +925,16 @@ public:
             const bool drained = primary_->Drained();
 
             if (past_end || drained) {
-                if (gapless_armed_.load(std::memory_order_acquire) &&
-                    has_next_.load(std::memory_order_acquire)) {
+                const bool gaplessNext = gapless_armed_.load(std::memory_order_acquire) &&
+                                         has_next_.load(std::memory_order_acquire);
+                const bool gaplessStems = stem_gapless_armed_.load(std::memory_order_acquire) && incoming > 0;
+                if ((gaplessNext || gaplessStems) && !drained) {
+                    // The ms duration truncates (and tag durations can be short): a
+                    // gapless join waits for the lane's last decoded sample, never
+                    // cutting the tail (§8.2 R8.2-02, ≤1 sample).
+                } else if (gaplessStems) {
+                    PromoteRealtime(3);
+                } else if (gaplessNext) {
                     PromoteRealtime(1);
                 } else {
                     if (duration > 0) position_ms_.store(duration, std::memory_order_release);
@@ -873,7 +971,13 @@ private:
         for (int i = 0; i < count; ++i) if (lanes[i] && lanes[i]->DecodeFailed()) return true;
         return false;
     }
-    void PromoteRealtime(int command) {
+    /**
+     * Commands: 1 next song (gapless or crossfade), 2 variant/stem swap (same song,
+     * queue stays put), 3 queue transition into an incoming stem set (raises
+     * transition_complete). [split_frame] is the source frame of this buffer where
+     * a gapless boundary falls (R8.3-02).
+     */
+    void PromoteRealtime(int command, int split_frame = 0) {
         if (retirement_pending_.load(std::memory_order_acquire)) {
             promotion_.store(command, std::memory_order_release);
             return; // one retirement slot; retry next buffer, never discard transport
@@ -881,8 +985,16 @@ private:
         if ((next_ && next_->DecodeFailed()) || LanesFailed(incoming_stem_lanes_, IncomingStemCountUnlocked())) {
             failure_.store(4, std::memory_order_release); AbortTransitionUnlocked(); has_next_.store(false, std::memory_order_release); return;
         }
-        const bool incomingStems = command == 2 && IncomingStemCountUnlocked() > 0;
+        const bool incomingStems = (command == 2 || command == 3) && IncomingStemCountUnlocked() > 0;
+        if (command == 3 && !incomingStems) return;
         if (!incomingStems && !next_) return;
+        if (command != 2) {
+            // §8.1 dual front end: a crossfade hands over to front B; a gapless join
+            // steps the current front to the next song's trim/RG at the boundary.
+            const bool crossfaded = xfade_active_.load(std::memory_order_acquire) ||
+                                    (command == 3 && variant_swap_active_.load(std::memory_order_acquire));
+            DspBus::Instance().PromoteNext(crossfaded, split_frame);
+        }
         retired_primary_ = std::move(primary_);
         for (int i=0; i<kMaxStemLanes; ++i) retired_stems_[i] = std::move(stem_lanes_[i]);
         stem_count_.store(0, std::memory_order_release);
@@ -909,7 +1021,7 @@ private:
         has_next_.store(false, std::memory_order_release);
         ended_.store(false, std::memory_order_release);
         AbortTransitionUnlocked();
-        if (command == 1) transition_complete_.store(true, std::memory_order_release);
+        if (command == 1 || command == 3) transition_complete_.store(true, std::memory_order_release);
         retirement_pending_.store(true, std::memory_order_release);
     }
 
@@ -951,6 +1063,8 @@ private:
         xfade_active_.store(false, std::memory_order_release);
         variant_swap_active_.store(false, std::memory_order_release);
         gapless_armed_.store(false, std::memory_order_release);
+        stem_transition_.store(false, std::memory_order_release);
+        stem_gapless_armed_.store(false, std::memory_order_release);
         xfade_pos_frames_.store(0, std::memory_order_release);
         xfade_total_frames_.store(0, std::memory_order_release);
     }
@@ -1220,6 +1334,43 @@ private:
         return true;
     }
 
+    /**
+     * §9 queue transition into the pre-opened incoming stem set (Stems mode).
+     * [crossfade_ms] > 0: equal-power crossfade now, each song through its own
+     * front end; 0: gapless at the end of the current graph (immediately when it
+     * has already ended). Raises TransitionComplete, unlike BeginVariantSwap.
+     */
+    void BeginStemTransition(int64_t crossfade_ms) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        RealtimeGate::Write publication(gate_);
+        if (IncomingStemCountUnlocked() <= 0) return;
+        if (crossfade_ms <= 0) {
+            stem_gapless_armed_.store(true, std::memory_order_release);
+            const int64_t duration = duration_ms_.load(std::memory_order_relaxed);
+            const bool atEnd = ended_.load(std::memory_order_relaxed) ||
+                               (StemCountUnlocked() == 0 && !primary_) ||
+                               (duration > 0 && position_ms_.load(std::memory_order_relaxed) >= duration - 20);
+            if (atEnd) {
+                PromoteRealtime(3);
+                if (playing_.load(std::memory_order_relaxed)) StartStemsUnlocked();
+            }
+            return;
+        }
+        if (!EnsureStreamLocked()) return;
+        const int rate = sample_rate_ > 0 ? sample_rate_ : 48000;
+        int64_t frames = (crossfade_ms * rate) / 1000;
+        if (frames < 1) frames = 1;
+        xfade_total_frames_.store(frames, std::memory_order_release);
+        xfade_pos_frames_.store(0, std::memory_order_release);
+        StartIncomingStemsUnlocked();
+        stem_transition_.store(true, std::memory_order_release);
+        variant_swap_active_.store(true, std::memory_order_release);
+        ended_.store(false, std::memory_order_release);
+        if (playing_.load(std::memory_order_acquire) && stream_) {
+            stream_->requestStart();
+        }
+    }
+
     void BeginVariantSwap(int64_t crossfade_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
         RealtimeGate::Write publication(gate_);
@@ -1335,6 +1486,7 @@ private:
         position_ms_.store(primary_->PositionMs(), std::memory_order_release);
         ended_.store(false, std::memory_order_release);
         AbortTransitionUnlocked();
+        DspBus::Instance().PromoteNext(/*crossfade=*/false, 0);  // gate held: callback idle
         transition_complete_.store(true, std::memory_order_release);
     }
 
@@ -1591,6 +1743,10 @@ private:
     std::atomic<bool> gapless_armed_{false};
     std::atomic<bool> xfade_active_{false};
     std::atomic<bool> variant_swap_active_{false};
+    // Queue transition into incoming stems: crossfading (with variant_swap_active_)
+    // or armed for the end of the current graph.
+    std::atomic<bool> stem_transition_{false};
+    std::atomic<bool> stem_gapless_armed_{false};
     std::atomic<int64_t> xfade_total_frames_{0};
     std::atomic<int64_t> xfade_pos_frames_{0};
     std::atomic<bool> transition_complete_{false};
@@ -1671,6 +1827,7 @@ void Engine::ConfigureOutput(const OutputConfig& config) { impl().ConfigureOutpu
 void Engine::GetOutputInfo(int32_t* out) const { impl_->GetOutputInfo(out); }
 bool Engine::TakeRouteLost() { return impl().TakeRouteLost(); }
 
+int Engine::RenderOffline(float* out, int frames) { return impl().RenderOffline(out, frames); }
 void Engine::Play() { impl().Play(); }
 void Engine::Pause() { impl().Pause(); }
 void Engine::Seek(int64_t position_ms) { impl().Seek(position_ms); }
@@ -1730,6 +1887,10 @@ bool Engine::PrepareIncomingStems(
     int64_t start_position_ms,
     const char* logical_uri) {
     return impl().PrepareIncomingStems(fds, uris, durations_ms, count, start_position_ms, logical_uri);
+}
+
+void Engine::BeginStemTransition(int64_t crossfade_ms) {
+    impl().BeginStemTransition(crossfade_ms);
 }
 
 void Engine::BeginVariantSwap(int64_t crossfade_ms) {

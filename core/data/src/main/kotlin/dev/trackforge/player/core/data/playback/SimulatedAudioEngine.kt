@@ -63,6 +63,12 @@ class SimulatedAudioEngine @Inject constructor(
         private set
     var lastDsp: DspConfig? = null
         private set
+    /** Last [configureNextDsp] (§8.1 next-song front end), for tests. */
+    var lastNextDsp: DspConfig? = null
+        private set
+    /** [lastDsp] as it stood when the last crossfade began (the current graph must still be A's). */
+    var dspAtLastCrossfade: DspConfig? = null
+        private set
     private var pendingCountInBeats: Int = 0
     private var loopStartMs: Long = 0L
     private var loopEndMs: Long = 0L
@@ -109,6 +115,7 @@ class SimulatedAudioEngine @Inject constructor(
     override fun beginTransition(crossfadeMs: Long) {
         if (pendingNextUri == null) return
         armedCrossfadeMs = crossfadeMs.coerceAtLeast(0L)
+        if (armedCrossfadeMs > 0L) dspAtLastCrossfade = lastDsp
         // For crossfade > 0, promote immediately after "fade" (simulated as instant promote).
         // For 0, mirror native BeginTransition(0): arm only, promote when the primary drains —
         // or right now when it already has (armed after EOS).
@@ -194,6 +201,10 @@ class SimulatedAudioEngine @Inject constructor(
 
     override fun configureDsp(config: DspConfig) {
         lastDsp = config
+    }
+
+    override fun configureNextDsp(config: DspConfig) {
+        lastNextDsp = config
     }
 
     override fun pause() {

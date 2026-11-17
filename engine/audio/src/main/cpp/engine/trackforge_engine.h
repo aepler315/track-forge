@@ -25,6 +25,7 @@ void DspSetPracticeOverlay(int channelIso, bool metroOn, float bpm, int num, int
                            int64_t offsetMs, float gain, int countInBeats);
 void DspSetSourceTimeMs(int64_t sourceMs);
 bool DspCountInActive();
+void DspConfigureNext(const DspParams& params);
 
 /**
  * Singleton native transport. Threading model (§8.3):
@@ -77,6 +78,14 @@ public:
 
     /** Drop a pre-opened next lane (e.g. queue edited). */
     void CancelNext();
+
+    /**
+     * §21.3 offline render harness: render [frames] interleaved stereo float frames
+     * through the exact callback path (lanes → DSP bus → sink input) without Oboe.
+     * Host tests only; never call while a live stream is pulling the callback.
+     * Returns frames rendered (0 when a control publication held the gate).
+     */
+    int RenderOffline(float* out, int frames);
 
     void Play();
     void Pause();
@@ -158,6 +167,13 @@ public:
      * [crossfade_ms] 0 = instant promote.
      */
     void BeginVariantSwap(int64_t crossfade_ms);
+
+    /**
+     * §9 queue transition (next song) into the pre-opened incoming stem set.
+     * [crossfade_ms] > 0 crossfades now through the dual front end; 0 joins at the
+     * end of the current graph. Raises TransitionComplete.
+     */
+    void BeginStemTransition(int64_t crossfade_ms);
 
     /** Per-lane linear gains (0 = mute). Missing entries stay at 1; extras ignored. */
     void SetStemGains(const float* linear_gains, int count);

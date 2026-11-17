@@ -42,3 +42,33 @@ add_test(NAME output_policy COMMAND output_tests)
 add_executable(dsd_tests dsd_tests.cpp)
 target_include_directories(dsd_tests PRIVATE ${ENGINE})
 add_test(NAME dsd_conditioner COMMAND dsd_tests)
+
+# §12 Dattorro plate: RT60 matrix, normalization, toggle tail, smoothing (R21.3-12).
+add_executable(reverb_tests reverb_tests.cpp)
+target_include_directories(reverb_tests PRIVATE ${ENGINE})
+add_test(NAME reverb_plate COMMAND reverb_tests)
+
+# Offline render harness (R21.3-01): engine + lanes + bus driven by
+# Engine::RenderOffline, no Oboe callback thread. One executable per suite so the
+# engine singleton starts clean.
+function(tf_engine_test name)
+  add_executable(${name} ${ARGN} ${ENGINE}/engine.cpp ${ENGINE}/decode_lane.cpp ${ENGINE}/lane_resampler.cpp ${ENGINE}/dsp_bus.cpp)
+  target_include_directories(${name} PRIVATE stubs ${ENGINE})
+  target_compile_definitions(${name} PRIVATE TF_HAVE_STRETCH=1)
+  target_include_directories(${name} PRIVATE ../../main/cpp/third_party/signalsmith-stretch ../../main/cpp/third_party/signalsmith-stretch/include)
+  if(UNIX)
+    target_link_libraries(${name} PRIVATE pthread)
+  endif()
+endfunction()
+
+# §21.3 DSP null tests (R21.3-02) + limiter transparency (R21.3-03).
+tf_engine_test(null_tests null_tests.cpp)
+add_test(NAME dsp_null COMMAND null_tests)
+
+# §8.1 dual front end, R8.3-02 gapless step, §9 stem queue transitions.
+tf_engine_test(xfade_tests xfade_tests.cpp)
+add_test(NAME dual_front_end COMMAND xfade_tests)
+
+# §21.4 M1 format-matrix gapless acceptance on generated fixtures (host formats).
+tf_engine_test(format_matrix_tests format_matrix_tests.cpp)
+add_test(NAME format_matrix COMMAND format_matrix_tests)

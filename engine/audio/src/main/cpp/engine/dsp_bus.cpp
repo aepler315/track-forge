@@ -17,9 +17,10 @@ inline float FastAbs(float x) { return x < 0.f ? -x : x; }
 inline float Clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 bool SameReverb(const ReverbParams& a, const ReverbParams& b) {
-    return a.enabled == b.enabled && a.decaySec == b.decaySec && a.preDelayMs == b.preDelayMs &&
-           a.damping == b.damping && a.diffusion == b.diffusion && a.wet == b.wet &&
-           a.dry == b.dry && a.wetLowCutHz == b.wetLowCutHz;
+    return a.enabled == b.enabled && a.decaySec == b.decaySec && a.size == b.size &&
+           a.preDelayMs == b.preDelayMs && a.damping == b.damping && a.dampingHz == b.dampingHz &&
+           a.diffusion == b.diffusion && a.wet == b.wet && a.dry == b.dry &&
+           a.wetLowCutHz == b.wetLowCutHz;
 }
 
 bool SameStretch(const StretchParams& a, const StretchParams& b) {
@@ -37,12 +38,144 @@ inline float SoftClipClick(float s) {
 
 }  // namespace
 
+// --- SongFrontEnd -------------------------------------------------------------
+
+SongFrontEnd::SongFrontEnd() {
+    work_.resize(4096);
+    preGain_.Snap(1.f);
+    isoL_.Snap(1.f);
+    isoR_.Snap(1.f);
+    stretch_.Configure(params_.stretch, sampleRate_, 2);
+}
+
+void SongFrontEnd::SetSampleRate(int sampleRate) {
+    if (sampleRate <= 0) return;
+    sampleRate_ = sampleRate;
+    stretch_.SetSampleRate(sampleRate);
+}
+
+float SongFrontEnd::ResolveGain(const DspParams& p) {
+    // R8.8-03 clip protection: clamps only the RG + preamp component. Known peak ->
+    // min(gain + preamp, -20*log10(peak)). Unknown peak -> the limiter guards; with
+    // the limiter off, positive RG gain is capped at 0 dB. Trim stays outside.
+    float rgLin = std::pow(10.f, (p.rgGainDb + p.rgPreampDb) / 20.f);
+    if (p.clipProtection) {
+        if (p.rgPeak > 0.f) {
+            rgLin = std::min(rgLin, 1.f / p.rgPeak);
+        } else if (!p.limiterOn) {
+            rgLin = std::min(rgLin, 1.f);
+        }
+    }
+    return std::pow(10.f, p.trimDb / 20.f) * rgLin;
+}
+
+void SongFrontEnd::Apply(const DspParams& p, int rampSamples) {
+    const DspParams previous = params_;
+    params_ = p;
+    const float g = ResolveGain(p);
+    if (rampSamples <= 0) preGain_.Snap(g); else preGain_.SetTarget(g, rampSamples);
+    // Leave the stretcher untouched when tempo/pitch did not change (§8.3).
+    if (!SameStretch(previous.stretch, p.stretch)) stretch_.Configure(p.stretch, sampleRate_, 2);
+}
+
+void SongFrontEnd::ScheduleStep(const DspParams& p, int frame) {
+    const DspParams previous = params_;
+    params_ = p;
+    if (!SameStretch(previous.stretch, p.stretch)) stretch_.Configure(p.stretch, sampleRate_, 2);
+    const float g = ResolveGain(p);
+    if (frame <= 0) {
+        preGain_.Snap(g);
+        stepPending_ = false;
+    } else {
+        stepPending_ = true;
+        stepFrame_ = frame;
+        stepGain_ = g;
+    }
+}
+
+void SongFrontEnd::SetIso(int iso, int rampSamples) {
+    // §11: 1 = left only (mute R), 2 = right only (mute L).
+    const float l = iso == 2 ? 0.f : 1.f;
+    const float r = iso == 1 ? 0.f : 1.f;
+    if (rampSamples <= 0) {
+        isoL_.Snap(l);
+        isoR_.Snap(r);
+    } else {
+        isoL_.SetTarget(l, rampSamples);
+        isoR_.SetTarget(r, rampSamples);
+    }
+}
+
+void SongFrontEnd::Reset() { stretch_.Reset(); }
+
+bool SongFrontEnd::TargetUnity() const {
+    const float g = stepPending_ ? stepGain_ : preGain_.target;
+    return g == 1.f && isoL_.target == 1.f && isoR_.target == 1.f && !stretch_.IsActive();
+}
+
+bool SongFrontEnd::Settled() const {
+    return preGain_.Settled() && isoL_.Settled() && isoR_.Settled() && !stepPending_;
+}
+
+void SongFrontEnd::Process(const float* in, int inFrames, float* out, int outFrames, int channels) {
+    const int srcFrames = inFrames > 0 ? inFrames : outFrames;
+    const size_t srcSamples = static_cast<size_t>(srcFrames) * static_cast<size_t>(channels);
+    if (work_.size() < srcSamples) {
+        std::memset(out, 0, static_cast<size_t>(outFrames) * channels * sizeof(float));
+        return;
+    }
+    if (in != nullptr && srcFrames > 0) {
+        std::memcpy(work_.data(), in, srcSamples * sizeof(float));
+    } else {
+        std::memset(work_.data(), 0, srcSamples * sizeof(float));
+    }
+
+    // trim -> channel isolation -> RG/preamp (one smoothed gain each).
+    const bool gainIdle = preGain_.At(1.f) && !stepPending_;
+    const bool isoIdle = isoL_.At(1.f) && isoR_.At(1.f);
+    if (!gainIdle || !isoIdle) {
+        float* w = work_.data();
+        for (int i = 0; i < srcFrames; ++i) {
+            if (stepPending_ && i == stepFrame_) {
+                preGain_.Snap(stepGain_);  // R8.3-02: per-track step at the boundary sample
+                stepPending_ = false;
+            }
+            const float g = preGain_.Next();
+            float* frame = w + static_cast<size_t>(i) * static_cast<size_t>(channels);
+            if (channels == 1) {
+                frame[0] *= g;
+                isoL_.Next();  // isolation is a stereo stage; keep its ramp moving
+                isoR_.Next();
+                continue;
+            }
+            frame[0] *= g * isoL_.Next();
+            frame[1] *= g * isoR_.Next();
+            for (int c = 2; c < channels; ++c) frame[c] *= g;
+        }
+        if (stepPending_) {  // boundary at or past this buffer's end
+            preGain_.Snap(stepGain_);
+            stepPending_ = false;
+        }
+    }
+
+    if (stretch_.IsActive()) {
+        stretch_.Process(work_.data(), srcFrames, out, outFrames, channels);
+    } else {
+        const int n = std::min(srcFrames, outFrames);
+        std::memcpy(out, work_.data(), static_cast<size_t>(n) * static_cast<size_t>(channels) * sizeof(float));
+        if (outFrames > n) {
+            std::memset(out + n * channels, 0, static_cast<size_t>(outFrames - n) * channels * sizeof(float));
+        }
+    }
+}
+
+// --- DspBus ------------------------------------------------------------------
+
 float DspBus::DbToLin(float db) {
     return std::pow(10.f, db / 20.f);
 }
 
 DspBus::DspBus() {
-    stretchWork_.resize(4096);
     limDelay_.assign(static_cast<size_t>(kMaxLimFrames) * 2u, 0.f);
     limGainRing_.assign(static_cast<size_t>(kMaxLimFrames), 1.f);
     limDqIdx_.assign(static_cast<size_t>(kMaxLimFrames) + 2u, 0);
@@ -59,19 +192,46 @@ DspBus& DspBus::Instance() {
 void DspBus::Configure(const DspParams& params) { pending_.Publish(params); }
 
 void DspBus::ApplyPending() {
-    if (discontinuity_.exchange(false, std::memory_order_acq_rel)) {
-        // §8.10: stretch reset, limiter cleared, reverb flushed; EQ state cleared at the jump.
-        stretch_.Reset();
-        ClearLimiter();
-        reverb_.ClearState();
-        for (auto& band : eq_) band.reset();
+    const unsigned cancelGen = cancelGen_.load(std::memory_order_acquire);
+    if (cancelGen != seenCancelGen_) {
+        seenCancelGen_ = cancelGen;
+        nextConfigured_ = false;
+        if (nextLive_) {
+            // Dropped mid-crossfade: the spare must not carry B's ramp/stretch history.
+            fronts_[1 - active_].Reset();
+            nextLive_ = false;
+        }
     }
+    NextMsg upcoming;
+    if (pendingNext_.Consume(upcoming) && upcoming.gen == cancelGen) ApplyNext(upcoming.params);
     DspParams next;
     if (pending_.Consume(next)) {
         // Actual stream rate and fixed lookahead capacity are owned off callback.
         next.sampleRate = params_.sampleRate;
         next.limiterLookaheadMs = params_.limiterLookaheadMs;
         ApplyConfig(next, /*snap=*/false);
+    }
+    if (stop_.exchange(false, std::memory_order_acq_rel)) {
+        // §8.10 Stop: everything cleared, EQ included, and every smoother lands
+        // on its target so the next start does not ramp from the old song.
+        {
+            const DspParams current = params_;
+            ApplyConfig(current, /*snap=*/true);
+        }
+        fronts_[0].Reset();
+        fronts_[1].Reset();
+        ClearLimiter();
+        reverb_.Stop();
+        for (auto& band : eq_) band.reset();
+    }
+    // After the snapshot, so a jump that lands with reverb-off flushes the tail too.
+    if (discontinuity_.exchange(false, std::memory_order_acq_rel)) {
+        // §8.10 user jump / hard skip: stretch reset, limiter cleared, reverb
+        // flushed with a 30 ms fade; EQ state is kept.
+        fronts_[0].Reset();
+        fronts_[1].Reset();
+        ClearLimiter();
+        reverb_.Flush();
     }
     // A stream reopen can change the delivered format without a new DSP snapshot;
     // dither (and so unity) depends on it.
@@ -92,9 +252,59 @@ int DspBus::RampSamples() const {
 }
 
 void DspBus::SetIsoTargets(int iso, int samples) {
-    // §11: 1 = left only (mute R), 2 = right only (mute L).
-    isoL_.SetTarget(iso == 2 ? 0.f : 1.f, samples);
-    isoR_.SetTarget(iso == 1 ? 0.f : 1.f, samples);
+    fronts_[0].SetIso(iso, samples);
+    fronts_[1].SetIso(iso, samples);
+}
+
+void DspBus::ApplyNext(const DspParams& p) {
+    nextParams_ = p;
+    nextConfigured_ = true;
+    SongFrontEnd& f = fronts_[1 - active_];
+    // A front already sounding in a crossfade ramps; a spare one steps.
+    f.Apply(p, nextLive_ ? RampSamples() : 0);
+    if (!nextLive_) f.SetIso(params_.channelIso, 0);
+}
+
+void DspBus::PublishUnity() {
+    targetUnity_ = CalculateUnity();
+    publishedUnity_.store(targetUnity_, std::memory_order_release);
+}
+
+int DspBus::SourceFramesForNext(int outFrames) {
+    SongFrontEnd& f = fronts_[1 - active_];
+    if (!nextConfigured_) {
+        // No ConfigureNext from the host: the incoming song inherits the current
+        // front-end parameters (pre-dual-bus behaviour).
+        nextParams_ = fronts_[active_].Params();
+        nextConfigured_ = true;
+        f.Apply(nextParams_, 0);
+        f.SetIso(params_.channelIso, 0);
+    }
+    return f.SourceFramesFor(outFrames);
+}
+
+void DspBus::ProcessFront(int slot, const float* in, int inFrames, float* out, int outFrames, int channels) {
+    if (outFrames <= 0 || channels <= 0) return;
+    if (slot != 0) nextLive_ = true;
+    fronts_[slot == 0 ? active_ : 1 - active_].Process(in, inFrames, out, outFrames, channels);
+}
+
+void DspBus::PromoteNext(bool crossfade, int splitFrame) {
+    // A hard skip promotes from a control thread (gate held) and may follow a
+    // ConfigureNext that no callback has consumed yet (paused, or opened on demand):
+    // drain the mailboxes first (a stale current-song snapshot must not land after
+    // the step), exactly as the next buffer boundary would.
+    ApplyPending();
+    if (crossfade) {
+        // Front B carries on as the current song; A is cleared as the spare (R8.1-01).
+        fronts_[active_].Reset();
+        active_ = 1 - active_;
+    } else if (nextConfigured_) {
+        fronts_[active_].ScheduleStep(nextParams_, splitFrame);
+    }
+    nextConfigured_ = false;
+    nextLive_ = false;
+    PublishUnity();
 }
 
 void DspBus::ApplyConfig(const DspParams& incoming, bool snap) {
@@ -116,19 +326,8 @@ void DspBus::ApplyConfig(const DspParams& incoming, bool snap) {
     }
     const int n = snap ? 0 : RampSamples();
 
-    // R8.8-03 clip protection: clamps only the RG + preamp component. Known peak →
-    // min(gain + preamp, −20·log10(peak)). Unknown peak → the limiter guards; with
-    // the limiter off, positive RG gain is capped at 0 dB. Trim stays outside.
-    float rgLin = DbToLin(params_.rgGainDb + params_.rgPreampDb);
-    if (params_.clipProtection) {
-        if (params_.rgPeak > 0.f) {
-            rgLin = std::min(rgLin, 1.f / params_.rgPeak);
-        } else if (!params_.limiterOn) {
-            rgLin = std::min(rgLin, 1.f);
-        }
-    }
-    const float pre = DbToLin(params_.trimDb) * rgLin;
-    if (snap) preGain_.Snap(pre); else preGain_.SetTarget(pre, n);
+    // Current song's front end: trim, clip-protected RG/preamp, tempo/pitch.
+    fronts_[active_].Apply(params_, n);
 
     // R8.1-09: output gain is never above unity.
     const float out = Clamp(params_.masterVolume, 0.f, 1.f);
@@ -151,8 +350,6 @@ void DspBus::ApplyConfig(const DspParams& incoming, bool snap) {
         mono_.Snap(mono);
         ceiling_.Snap(ceil);
         SetIsoTargets(params_.channelIso, 0);
-        isoL_.Snap(isoL_.target);
-        isoR_.Snap(isoR_.target);
     } else {
         balL_.SetTarget(gl, n);
         balR_.SetTarget(gr, n);
@@ -162,17 +359,13 @@ void DspBus::ApplyConfig(const DspParams& incoming, bool snap) {
     }
 
     RetargetEq(snap);
-    // Leave reverb/stretch untouched when their parameters did not change (§8.3).
-    if (snap || !SameStretch(previous.stretch, params_.stretch)) {
-        stretch_.Configure(params_.stretch, params_.sampleRate, 2);
-    }
+    // Leave the reverb untouched when its parameters did not change (§8.3).
     if (snap || !SameReverb(previous.reverb, params_.reverb)) {
         reverb_.Configure(params_.reverb, params_.sampleRate);
     }
     RebuildLimiterDelay();
 
-    targetUnity_ = CalculateUnity();
-    publishedUnity_.store(targetUnity_, std::memory_order_release);
+    PublishUnity();
 }
 
 void DspBus::RetargetEq(bool snap) {
@@ -191,14 +384,15 @@ void DspBus::SetSampleRate(int sampleRate) {
     if (params_.sampleRate == sampleRate) return;
     params_.sampleRate = sampleRate;
     RetargetEq(/*snap=*/true);
-    stretch_.SetSampleRate(sampleRate);
+    fronts_[0].SetSampleRate(sampleRate);
+    fronts_[1].SetSampleRate(sampleRate);
     reverb_.SetSampleRate(sampleRate);
     RebuildLimiterDelay();
 }
 
 int DspBus::SourceFramesFor(int outFrames) {
     ApplyPending();
-    return stretch_.SourceFramesFor(outFrames);
+    return fronts_[active_].SourceFramesFor(outFrames);
 }
 
 void DspBus::SetPracticeOverlay(int channelIso, bool metroOn, float bpm, int num, int den,
@@ -243,10 +437,8 @@ bool DspBus::CountInActive() const {
 bool DspBus::IsUnity() const { return publishedUnity_.load(std::memory_order_acquire); }
 
 bool DspBus::CalculateUnity() const {
-    if (preGain_.target != 1.f) return false;
+    if (!fronts_[active_].TargetUnity()) return false;
     if (outGain_.target != 1.f) return false;
-    if (isoL_.target != 1.f || isoR_.target != 1.f) return false;
-    if (stretch_.IsActive()) return false;
     if (eqPre_.target != 1.f) return false;
     if (params_.eqEnabled) {
         for (int i = 0; i < params_.eqBandCount; ++i) {
@@ -256,7 +448,7 @@ bool DspBus::CalculateUnity() const {
             }
         }
     }
-    if (params_.reverb.enabled && params_.reverb.wet > 1e-6f) return false;
+    if (params_.reverb.enabled) return false;  // an enabled plate is never identity
     if (mono_.target != 0.f) return false;
     if (balL_.target != 1.f || balR_.target != 1.f) return false;
     if (width_.target != 1.f) return false;
@@ -268,9 +460,10 @@ bool DspBus::CalculateUnity() const {
 }
 
 bool DspBus::RampsSettled() const {
-    if (!preGain_.Settled() || !outGain_.Settled() || !isoL_.Settled() || !isoR_.Settled()) return false;
+    if (!fronts_[active_].Settled() || !outGain_.Settled()) return false;
     if (!eqPre_.Settled() || !width_.Settled() || !balL_.Settled() || !balR_.Settled()) return false;
     if (!mono_.Settled() || !ceiling_.Settled()) return false;
+    if (!reverb_.Idle()) return false;  // a disabled reverb's tail is still running
     for (const auto& band : eq_) {
         if (!band.idle()) return false;  // an active band (ramping or not) is never unity
     }
@@ -312,51 +505,7 @@ void DspBus::Process(const float* in, int inFrames, float* out, int outFrames, i
         return;
     }
 
-    const int srcFrames = inFrames > 0 ? inFrames : outFrames;
-    const size_t srcSamples = static_cast<size_t>(srcFrames) * static_cast<size_t>(channels);
-    if (stretchWork_.size() < srcSamples) {
-        std::memset(out, 0, static_cast<size_t>(outFrames) * channels * sizeof(float));
-        return;
-    }
-    if (in != nullptr && srcFrames > 0) {
-        std::memcpy(stretchWork_.data(), in, srcSamples * sizeof(float));
-    } else {
-        std::memset(stretchWork_.data(), 0, srcSamples * sizeof(float));
-    }
-
-    // --- front end: trim → channel isolation → RG/preamp (one smoothed gain each) ---
-    const bool gainIdle = preGain_.At(1.f);
-    const bool isoIdle = isoL_.At(1.f) && isoR_.At(1.f);
-    if (!gainIdle || !isoIdle) {
-        float* w = stretchWork_.data();
-        for (int i = 0; i < srcFrames; ++i) {
-            const float g = preGain_.Next();
-            float* frame = w + static_cast<size_t>(i) * static_cast<size_t>(channels);
-            if (channels == 1) {
-                frame[0] *= g;
-                isoL_.Next();  // isolation is a stereo stage; keep its ramp moving
-                isoR_.Next();
-                continue;
-            }
-            frame[0] *= g * isoL_.Next();
-            frame[1] *= g * isoR_.Next();
-            for (int c = 2; c < channels; ++c) frame[c] *= g;
-        }
-    }
-
-    // stretch → out (or copy when inactive)
-    if (stretch_.IsActive()) {
-        stretch_.Process(stretchWork_.data(), srcFrames, out, outFrames, channels);
-    } else {
-        const int n = std::min(srcFrames, outFrames);
-        const size_t copy = static_cast<size_t>(n) * static_cast<size_t>(channels) * sizeof(float);
-        std::memcpy(out, stretchWork_.data(), copy);
-        if (outFrames > n) {
-            std::memset(out + n * channels, 0,
-                        static_cast<size_t>(outFrames - n) * channels * sizeof(float));
-        }
-    }
-
+    fronts_[active_].Process(in, inFrames, out, outFrames, channels);
     ProcessPostStretch(out, outFrames, channels);
 }
 
@@ -607,6 +756,10 @@ void DspBus::ProcessDither(float* io, int frames, int channels, int bits) {
 }
 
 // --- Free functions ----------------------------------------------------------
+
+void DspConfigureNext(const DspParams& params) {
+    DspBus::Instance().ConfigureNext(params);
+}
 
 void DspProcessUnity(const float* in, float* out, int frames, int channels) {
     if (frames <= 0 || channels <= 0) return;

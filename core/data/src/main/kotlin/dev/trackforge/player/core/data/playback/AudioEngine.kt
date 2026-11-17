@@ -90,6 +90,16 @@ interface AudioEngine {
     /** Push DSP bus parameters (RG / EQ / limiter / dither / spatial). No-op for simulated engines. */
     fun configureDsp(config: DspConfig) {}
 
+    /**
+     * §8.1 dual front end: per-track DSP (trim, ReplayGain, tempo/pitch) of the pre-opened
+     * next song, used by its own front end during a crossfade and stepped in at a gapless
+     * join. The current song's graph is left alone.
+     */
+    fun configureNextDsp(config: DspConfig) {}
+
+    /** §9 queue transition into pre-opened incoming stems ([crossfadeMs] 0 = gapless at the end). */
+    fun beginStemTransition(crossfadeMs: Long) {}
+
     /** Extra output gain for audio-focus ducking (0 = unity, negative dB). */
     fun setDuckGainDb(db: Float) {}
 

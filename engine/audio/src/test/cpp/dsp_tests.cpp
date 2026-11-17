@@ -362,9 +362,152 @@ void TestDitherOnlyForIntegerDelivery() {
     }
 }
 
+/** Runs [in] through [bus] after a mid-stream event at block [atBlock]. */
+template <typename Event>
+std::vector<float> RunWithEvent(DspBus& bus, const std::vector<float>& in, int atBlock, Event event) {
+    std::vector<float> out(in.size(), 0.f);
+    const int frames = static_cast<int>(in.size() / 2);
+    for (int off = 0, block = 0; off < frames; off += kBlock, ++block) {
+        if (block == atBlock) event();
+        const int n = std::min(kBlock, frames - off);
+        bus.SourceFramesFor(n);
+        bus.Process(in.data() + off * 2, n, out.data() + off * 2, n, 2);
+    }
+    return out;
+}
+
+DspParams WithEq() {
+    DspParams p = Plain();
+    p.eqEnabled = true;
+    p.eqBandCount = 1;
+    p.eqBands[0] = EqBandParams{EqBandType::LowShelf, 80.f, 9.f, 0.7f, true};
+    return p;
+}
+
+// §8.10: a user jump keeps EQ state (identical output to no jump); Stop clears it.
+void TestDiscontinuityKeepsEqStopClearsIt() {
+    const auto in = Sine(8192, 0.3f, 60.f);
+    DspBus ref, jump, stop;
+    for (DspBus* b : {&ref, &jump, &stop}) b->Configure(WithEq());
+    const auto a = RunWithEvent(ref, in, 8, [] {});
+    const auto b = RunWithEvent(jump, in, 8, [&] { jump.RequestDiscontinuity(); });
+    const auto c = RunWithEvent(stop, in, 8, [&] { stop.RequestStop(); });
+    CHECK(a == b);
+    int differing = 0;
+    for (size_t i = 0; i < a.size(); ++i) differing += a[i] != c[i];
+    CHECK(differing > 0);
+}
+
+// §8.1 dual front end: each song keeps its own trim/RG; promotion hands over.
+void TestDualFrontEndsKeepPerSongGain() {
+    DspBus bus;
+    DspParams cur = Plain();
+    cur.trimDb = -6.0206f;
+    bus.Configure(cur);
+    DspParams nxt = Plain();
+    nxt.trimDb = 0.f;
+    nxt.stretch.tempoRatio = 0.5f;
+    bus.ConfigureNext(nxt);
+    const int src = bus.SourceFramesFor(kBlock);
+    CHECK(src == kBlock);
+    CHECK(bus.NextConfigured());
+    const int srcB = bus.SourceFramesForNext(kBlock);
+    CHECK(srcB == kBlock / 2);  // front B at its own tempo
+    std::vector<float> in(static_cast<size_t>(kBlock) * 2, 0.5f), a(in.size()), b(in.size());
+    for (int i = 0; i < 5; ++i) bus.ProcessFront(0, in.data(), kBlock, a.data(), kBlock, 2);  // 20 ms ramp
+    bus.ProcessFront(1, in.data(), srcB, b.data(), kBlock, 2);
+    CHECK_NEAR(a[100], 0.25, 1e-6);
+    CHECK_NEAR(bus.FrontGain(1), 1.0, 1e-6);
+    CHECK_NEAR(bus.FrontGain(0), 0.5, 1e-6);
+    bus.PromoteNext(/*crossfade=*/true, 0);
+    CHECK_NEAR(bus.FrontGain(0), 1.0, 1e-6);
+    CHECK(bus.StretchActive());
+    CHECK(!bus.NextConfigured());
+}
+
+// R8.3-02: a gapless promotion steps the gain exactly at the boundary frame.
+void TestGaplessStepAtSplitFrame() {
+    DspBus bus;
+    bus.Configure(Plain());
+    DspParams nxt = Plain();
+    nxt.trimDb = -6.0206f;
+    bus.ConfigureNext(nxt);
+    std::vector<float> in(static_cast<size_t>(kBlock) * 2, 0.5f), out(in.size());
+    bus.SourceFramesFor(kBlock);
+    bus.Process(in.data(), kBlock, out.data(), kBlock, 2);
+    bus.PromoteNext(/*crossfade=*/false, 100);
+    bus.SourceFramesFor(kBlock);
+    bus.Process(in.data(), kBlock, out.data(), kBlock, 2);
+    for (int i = 0; i < kBlock; ++i) {
+        const float want = i < 100 ? 0.5f : 0.25f;
+        CHECK_NEAR(out[static_cast<size_t>(i) * 2], want, 1e-6);
+    }
+}
+
+// Without ConfigureNext front B inherits the current song; CancelNext forgets it.
+void TestNextInheritsAndCancel() {
+    DspBus bus;
+    DspParams cur = Plain();
+    cur.trimDb = -6.0206f;
+    bus.Configure(cur);
+    bus.SourceFramesFor(kBlock);
+    bus.SourceFramesForNext(kBlock);
+    CHECK_NEAR(bus.FrontGain(1), 0.5, 1e-6);
+    DspParams nxt = Plain();
+    bus.ConfigureNext(nxt);
+    bus.SourceFramesFor(kBlock);
+    CHECK(bus.NextConfigured());
+    bus.CancelNext();
+    bus.SourceFramesFor(kBlock);
+    CHECK(!bus.NextConfigured());
+    bus.PromoteNext(false, 0);  // nothing configured: the current gain stays
+    CHECK_NEAR(bus.FrontGain(0), 0.5, 1e-6);
+
+    // Hard skip right after ConfigureNext, with no callback in between (paused):
+    // promotion consumes the pending parameters and steps to them.
+    DspParams skipTo = Plain();
+    skipTo.trimDb = 0.f;
+    bus.ConfigureNext(skipTo);
+    bus.PromoteNext(false, 0);
+    CHECK_NEAR(bus.FrontGain(0), 1.0, 1e-6);
+    CHECK(!bus.NextConfigured());
+    bus.SourceFramesFor(kBlock);  // no stale "next" lands afterwards
+    CHECK(!bus.NextConfigured());
+}
+
+// ConfigureNext then CancelNext before any buffer boundary (paused, or a fast queue
+// edit): the cancel wins; the dropped song's trim must not step in at a later join.
+// Cancel then ConfigureNext keeps the new parameters.
+void TestCancelOvertakesPendingConfigureNext() {
+    DspBus bus;
+    bus.Configure(Plain());
+    bus.SourceFramesFor(kBlock);
+    DspParams dropped = Plain();
+    dropped.trimDb = -6.0206f;
+    bus.ConfigureNext(dropped);
+    bus.CancelNext();
+    bus.SourceFramesFor(kBlock);
+    CHECK(!bus.NextConfigured());
+    bus.PromoteNext(false, 0);
+    CHECK_NEAR(bus.FrontGain(0), 1.0, 1e-6);
+
+    bus.CancelNext();
+    DspParams kept = Plain();
+    kept.trimDb = -6.0206f;
+    bus.ConfigureNext(kept);
+    bus.SourceFramesFor(kBlock);
+    CHECK(bus.NextConfigured());
+    CHECK_NEAR(bus.FrontGain(1), 0.5, 1e-6);
+}
+
 }  // namespace
 
 int main() {
+    TestDiscontinuityKeepsEqStopClearsIt();
+    TestDualFrontEndsKeepPerSongGain();
+    TestGaplessStepAtSplitFrame();
+    TestNextInheritsAndCancel();
+    TestCancelOvertakesPendingConfigureNext();
     TestUnityIsBitExact();
     TestBalanceIsUnityAtCentreAndLinear();
     TestMonoKeepsCorrelatedLevel();

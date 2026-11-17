@@ -166,12 +166,41 @@ object NativeEngine {
             reverbWet = config.reverbWet,
             reverbDry = config.reverbDry,
             reverbWetLowCutHz = config.reverbWetLowCutHz,
+            reverbSize = config.reverbSize,
+            reverbDampingHz = config.reverbDampingHz,
             tempoRatio = config.tempoRatio,
             pitchSemitones = config.pitchSemitones,
             pitchCents = config.pitchCents,
             formantPreserve = config.formantPreserve,
         )
     }
+
+    /**
+     * §8.1 dual front end: the next song's per-track parameters (trim, ReplayGain,
+     * clip protection, tempo/pitch) for its own front end. Call after a successful
+     * [prepareNextFd] / [prepareIncomingStems]; the crossfade then runs each song
+     * at its own gain and tempo, and a gapless join steps them at the boundary.
+     * Shared-chain fields of [config] (EQ, reverb, spatial, limiter, dither) are ignored.
+     */
+    fun configureNextDsp(config: DspConfig) = nativeConfigureNextDsp(
+        trimDb = config.trimDb,
+        rgGainDb = config.rgGainDb,
+        rgPeak = config.rgPeak,
+        rgPreampDb = config.rgPreampDb,
+        clipProtection = config.clipProtection,
+        limiterOn = config.limiterOn,
+        tempoRatio = config.tempoRatio,
+        pitchSemitones = config.pitchSemitones,
+        pitchCents = config.pitchCents,
+        formantPreserve = config.formantPreserve,
+    )
+
+    /**
+     * §9 queue transition into the pre-opened incoming stem set. [crossfadeMs] > 0
+     * crossfades now; 0 joins gaplessly at the end of the current graph. Raises
+     * [transitionComplete], unlike [beginVariantSwap].
+     */
+    fun beginStemTransition(crossfadeMs: Long) = nativeBeginStemTransition(crossfadeMs)
 
     /**
      * Rebuild the Oboe output stream (route change). [sampleRateOverrideHz] 0 = match-source /
@@ -308,11 +337,26 @@ object NativeEngine {
         reverbWet: Float,
         reverbDry: Float,
         reverbWetLowCutHz: Float,
+        reverbSize: Float,
+        reverbDampingHz: Float,
         tempoRatio: Float,
         pitchSemitones: Float,
         pitchCents: Float,
         formantPreserve: Boolean,
     )
+    private external fun nativeConfigureNextDsp(
+        trimDb: Float,
+        rgGainDb: Float,
+        rgPeak: Float,
+        rgPreampDb: Float,
+        clipProtection: Boolean,
+        limiterOn: Boolean,
+        tempoRatio: Float,
+        pitchSemitones: Float,
+        pitchCents: Float,
+        formantPreserve: Boolean,
+    )
+    private external fun nativeBeginStemTransition(crossfadeMs: Long)
     private external fun nativeRebuildStream(
         sampleRateOverrideHz: Int,
         resumePlaying: Boolean,
@@ -492,6 +536,10 @@ data class DspConfig(
     val reverbWet: Float = 0.25f,
     val reverbDry: Float = 1f,
     val reverbWetLowCutHz: Float = 80f,
+    /** Dattorro plate size 0.3–1.5 (§12); scales every diffuser and tank length. */
+    val reverbSize: Float = 1f,
+    /** Tank HF cutoff 1–20 kHz (§12); 0 = derive from the legacy 0–1 [reverbDamping]. */
+    val reverbDampingHz: Float = 0f,
     // Time-stretch / pitch (§8.5)
     /** Playback speed 0.25…2.0 (1.0 = normal). */
     val tempoRatio: Float = 1f,

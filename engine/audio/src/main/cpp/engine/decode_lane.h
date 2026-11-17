@@ -69,6 +69,11 @@ public:
     void SetEndFrame(int64_t source_frame);
     void SetEndMs(int64_t end_ms);
     int64_t EndFrame() const { return end_frame_.load(std::memory_order_acquire); }
+    /**
+     * Drop buffered PCM and decode again from the current (not yet consumed)
+     * source frame, e.g. after the end moved earlier than what was already decoded.
+     */
+    void Redecode() { SeekFrame(CurrentSourceFrame()); }
     void Release();
 
     /** Consumer: pull up to [frames] of interleaved float stereo into [out] (engine rate). */
