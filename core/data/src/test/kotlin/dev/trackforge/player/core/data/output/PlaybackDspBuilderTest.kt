@@ -123,4 +123,59 @@ class PlaybackDspBuilderTest {
         assertThat(config.rgGainDb).isEqualTo(0f)
         assertThat(config.rgPeak).isEqualTo(0f)
     }
+
+    // §12 R12-07 / BN-079: preset size and HF cutoff reach DspConfig in physical units.
+    @Test
+    fun `reverb size and damping hz come from the preset`() = runTest {
+        val settings = MapSettings(mapOf("reverb.enabled" to "true"))
+        val b = builder(settings)
+        ReverbPresetStore(settings).loadIntoWorking("cathedral")
+        val config = b.build(null, profile = null)
+        assertThat(config.reverbEnabled).isTrue()
+        assertThat(config.reverbSize).isEqualTo(1.5f)
+        assertThat(config.reverbDampingHz).isEqualTo(4_500f)
+    }
+
+    @Test
+    fun `a legacy bound preset plays its migrated cutoff at size 1`() = runTest {
+        val settings = MapSettings()
+        val b = builder(settings) // boundRev has no size/dampingHz in its constructor call
+        settings.setValue(
+            ReverbPresetStore.LIBRARY_KEY,
+            """[{"id":"old","name":"Old","decaySec":2.0,"damping":0.0}]""",
+        )
+        val config = b.build(null, OutputProfile("WIRED", "Wired", reverbPresetId = "old"))
+        assertThat(config.reverbSize).isEqualTo(1f)
+        assertThat(config.reverbDampingHz).isEqualTo(20_000f)
+    }
+
+    @Test
+    fun `out of range size and cutoff are clamped`() = runTest {
+        val settings = MapSettings(mapOf("reverb.enabled" to "true"))
+        val b = builder(settings)
+        ReverbPresetStore(settings).saveWorking(ReverbPreset(id = "working", name = "W", size = 9f, dampingHz = 50f))
+        val config = b.build(null, profile = null)
+        assertThat(config.reverbSize).isEqualTo(1.5f)
+        assertThat(config.reverbDampingHz).isEqualTo(1_000f)
+    }
+
+    // §8.8 R8.8-01 Smart mode: album gain in an album context, else track gain.
+    private fun albumSong() = song(gainDb = -3f, peak = 0.5f).copy(rgAlbumGain = -6f, rgAlbumPeak = 0.8f)
+
+    @Test
+    fun `smart replaygain follows the album context`() = runTest {
+        val b = builder(MapSettings(mapOf("audio.replayGainMode" to "smart")))
+        assertThat(b.build(albumSong(), null, albumContext = true).rgGainDb).isEqualTo(-6f)
+        assertThat(b.build(albumSong(), null, albumContext = false).rgGainDb).isEqualTo(-3f)
+        // Unknown context keeps the legacy rule (album gain when present).
+        assertThat(b.build(albumSong(), null).rgGainDb).isEqualTo(-6f)
+    }
+
+    @Test
+    fun `track and album modes ignore the context`() = runTest {
+        val track = builder(MapSettings(mapOf("audio.replayGainMode" to "track")))
+        assertThat(track.build(albumSong(), null, albumContext = true).rgGainDb).isEqualTo(-3f)
+        val album = builder(MapSettings(mapOf("audio.replayGainMode" to "album")))
+        assertThat(album.build(albumSong(), null, albumContext = false).rgGainDb).isEqualTo(-6f)
+    }
 }
