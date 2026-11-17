@@ -102,8 +102,38 @@ class EqResponseTest {
         assertThat(EqResponse.isClamped(band, fs)).isTrue()
         assertThat(EqResponse.isClamped(band, 96_000.0)).isFalse()
         val c = EqResponse.design(band, fs)
-        val ref = EqResponse.design(band.copy(freqHz = (fs * 0.49).toFloat()), fs)
+        val ref = EqResponse.design(band.copy(freqHz = (fs * 0.45).toFloat()), fs)
         assertThat(c.b0).isWithin(1e-6).of(ref.b0)
+    }
+
+    @Test
+    fun `R12-02 clamp limit is 0_45 x the live engine rate`() {
+        assertThat(EqResponse.ENGINE_CLAMP_RATIO).isEqualTo(0.45)
+        // 44.1 kHz: limit 19 845 Hz; 48 kHz: 21 600 Hz; 96 kHz: 43 200 Hz (above the 24 kHz band range).
+        val cases = mapOf(44_100.0 to 19_845.0, 48_000.0 to 21_600.0, 96_000.0 to 43_200.0)
+        for ((rate, limit) in cases) {
+            assertThat(EqResponse.clampLimitHz(rate)).isWithin(1e-9).of(limit)
+            assertThat(EqResponse.isClamped(Band(Type.Peak, (limit - 1).toFloat(), 3f, 1f), rate)).isFalse()
+            assertThat(EqResponse.isClamped(Band(Type.Peak, (limit + 1).toFloat(), 3f, 1f), rate)).isTrue()
+        }
+        // 20 kHz: clamped at 44.1 kHz, applied as stored at 48 and 96 kHz.
+        val band = Band(Type.HighShelf, 20_000f, 3f, 0.7f)
+        assertThat(EqResponse.isClamped(band, 44_100.0)).isTrue()
+        assertThat(EqResponse.isClamped(band, 48_000.0)).isFalse()
+        assertThat(EqResponse.isClamped(band, 96_000.0)).isFalse()
+        // Disabled / bypassed bands and an unknown (0) rate are never flagged.
+        assertThat(EqResponse.isClamped(band.copy(enabled = false), 44_100.0)).isFalse()
+        assertThat(EqResponse.isClamped(band.copy(type = Type.Bypass), 44_100.0)).isFalse()
+        assertThat(EqResponse.isClamped(band, 0.0)).isFalse()
+    }
+
+    @Test
+    fun `design clamps between 0_45 and 0_49 x fs, matching the engine`() {
+        val rate = 48_000.0
+        val at = EqResponse.design(Band(Type.Peak, (rate * 0.45).toFloat(), 6f, 1f), rate)
+        val above = EqResponse.design(Band(Type.Peak, (rate * 0.47).toFloat(), 6f, 1f), rate)
+        assertThat(above.a1).isWithin(1e-9).of(at.a1)
+        assertThat(above.b0).isWithin(1e-9).of(at.b0)
     }
 
     @Test

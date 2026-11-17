@@ -40,6 +40,20 @@ class NativeAudioEngine @Inject constructor(
     private val _state = MutableStateFlow(EnginePlaybackState())
     override val state: StateFlow<EnginePlaybackState> = _state.asStateFlow()
 
+    private val _engineRateHz = MutableStateFlow(AudioEngine.DEFAULT_ENGINE_RATE_HZ)
+    override val engineRateHz: StateFlow<Int> = _engineRateHz.asStateFlow()
+
+    /** Reads the negotiated stream rate (control thread; the audio callback never takes this path). */
+    private fun refreshEngineRate() {
+        val reported = try {
+            NativeEngine.outputInfo().sampleRate
+        } catch (t: Throwable) {
+            Timber.e(t, "outputInfo failed")
+            0
+        }
+        _engineRateHz.update { AudioEngine.nextEngineRate(it, reported) }
+    }
+
     private var pollJob: Job? = null
 
     /**
@@ -127,6 +141,7 @@ class NativeAudioEngine @Inject constructor(
         } catch (t: Throwable) {
             fail(EngineFailureStage.OUTPUT_STREAM, null, t.message ?: t.javaClass.simpleName, t)
         }
+        refreshEngineRate()
     }
 
     override fun outputInfo(): OutputStreamInfo = try {
@@ -440,6 +455,8 @@ class NativeAudioEngine @Inject constructor(
                 loopWrapCount = NativeEngine.loopWrapCount(),
                 error = _state.value.error,
             )
+            // Prepare, transitions, rebuilds (route/rate changes) and the play poll all land here.
+            _engineRateHz.update { AudioEngine.nextEngineRate(it, NativeEngine.outputInfo().sampleRate) }
         } catch (t: Throwable) {
             Timber.e(t, "syncFromNative failed")
         }

@@ -166,6 +166,27 @@ object EqCurve {
     const val POINTS = 256
     const val RANGE_DB = 24.0
 
+    /**
+     * §12 [R12-02] clamp line on the plot at the live engine rate, or null when it falls beyond the
+     * plotted band range (at 96 kHz the limit is 43.2 kHz, so nothing is ever clamped).
+     */
+    fun clampZoneHz(engineRateHz: Int): Double? {
+        if (engineRateHz <= 0) return null
+        val limit = EqResponse.clampLimitHz(engineRateHz.toDouble())
+        return limit.takeIf { it < EqResponse.MAX_HZ }
+    }
+
+    /** True when the engine clamps [band] at [engineRateHz] (R12-02; stored value unchanged). */
+    fun isClamped(band: EqBandSpec, engineRateHz: Int): Boolean =
+        EqResponse.isClamped(toResponseBand(band), engineRateHz.toDouble())
+
+    /** Flag text for a clamped band, naming the live rate and the applied limit. */
+    fun clampMessage(engineRateHz: Int): String {
+        val limit = EqResponse.clampLimitHz(engineRateHz.toDouble()).toFloat()
+        return "Above 0.45 × the ${EqNumeric.formatHz(engineRateHz.toFloat())}Hz engine rate: the engine " +
+            "applies this band at ${EqNumeric.formatHz(limit)}Hz (stored value kept)."
+    }
+
     fun toResponseBand(b: EqBandSpec): EqResponse.Band = EqResponse.Band(
         type = EqResponse.parseType(b.type) ?: EqResponse.Type.Peak,
         freqHz = b.freqHz,
@@ -174,7 +195,7 @@ object EqCurve {
         enabled = b.enabled,
     )
 
-    /** dB values of the total response on [freqs] at the display rate (§12 engine math). */
+    /** dB values of the total response on [freqs] at [sampleRate] (the live engine rate; §12 engine math). */
     fun responseDb(
         preset: EqPreset,
         freqs: DoubleArray,
@@ -182,14 +203,19 @@ object EqCurve {
     ): DoubleArray = EqResponse.totalResponseDb(preset.bands.map(::toResponseBand), preset.preampDb, freqs, sampleRate)
 
     /** Handle position in 0..1 plot fractions: x from frequency, y from gain (or the curve for LP/HP/notch). */
-    fun handleFraction(preset: EqPreset, index: Int, rangeDb: Double = RANGE_DB): Pair<Double, Double> {
+    fun handleFraction(
+        preset: EqPreset,
+        index: Int,
+        rangeDb: Double = RANGE_DB,
+        sampleRate: Double = EqResponse.DISPLAY_SAMPLE_RATE,
+    ): Pair<Double, Double> {
         val b = preset.bands[index]
         val rb = toResponseBand(b)
         val x = EqResponse.freqToFraction(b.freqHz.toDouble())
         val gain = if (EqEditorModel.hasGain(rb.type)) {
             b.gainDb.toDouble()
         } else {
-            EqResponse.bandResponseDb(rb.copy(enabled = true), doubleArrayOf(b.freqHz.toDouble()))[0]
+            EqResponse.bandResponseDb(rb.copy(enabled = true), doubleArrayOf(b.freqHz.toDouble()), sampleRate)[0]
         }
         return x to EqResponse.gainToFraction(gain, rangeDb)
     }

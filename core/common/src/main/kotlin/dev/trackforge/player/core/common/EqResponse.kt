@@ -15,7 +15,7 @@ import kotlin.math.sqrt
  *
  * A line-for-line Kotlin port of `BiquadCoeffs::Design` in
  * `engine/audio/src/main/cpp/engine/dsp_biquad.h` (RBJ cookbook, float64, the same 10 Hz floor,
- * 0.49 × fs ceiling and Q 0.1–10 clamp), so the curve the editor draws is the response the engine
+ * 0.45 × fs centre clamp of [R12-02] and Q 0.1–10 clamp), so the curve the editor draws is the response the engine
  * applies. If the engine design changes (for example the Nyquist-matched peak/shelf of [R12-03]),
  * this port must change with it; the C++ host tests and [EqResponseTest] pin the shared values.
  *
@@ -54,8 +54,14 @@ object EqResponse {
     const val MIN_HZ = 10.0
     const val MAX_HZ = 24_000.0
 
-    /** Engine design ceiling: centres above this are clamped by `Design`. */
-    const val ENGINE_CLAMP_RATIO = 0.49
+    /**
+     * Engine design ceiling (§12 [R12-02], `kEqCentreClampRatio` in `dsp_biquad.h`): centres above
+     * this fraction of the live engine rate are clamped by `Design`.
+     */
+    const val ENGINE_CLAMP_RATIO = 0.45
+
+    /** Highest centre the engine applies unclamped at [sampleRate] (§12 [R12-02]). */
+    fun clampLimitHz(sampleRate: Double): Double = sampleRate * ENGINE_CLAMP_RATIO
 
     /** RBJ design, identical to `BiquadCoeffs::Design`. Returns [IDENTITY] for bypassed bands. */
     fun design(band: Band, sampleRate: Double = DISPLAY_SAMPLE_RATE): Coeffs {
@@ -195,11 +201,11 @@ object EqResponse {
         totalResponseDb(listOf(band), 0f, freqs, sampleRate)
 
     /**
-     * True when the engine clamps this band's centre (it sits above 0.49 × fs). The stored value
-     * is unchanged; the editor flags the band (§12 [R12-02]).
+     * True when the engine clamps this band's centre: it sits above 0.45 × [sampleRate], the live
+     * engine rate. The stored value is unchanged; the editor flags the band (§12 [R12-02]).
      */
     fun isClamped(band: Band, sampleRate: Double = DISPLAY_SAMPLE_RATE): Boolean =
-        band.enabled && band.type != Type.Bypass && band.freqHz > sampleRate * ENGINE_CLAMP_RATIO
+        band.enabled && band.type != Type.Bypass && sampleRate > 0.0 && band.freqHz > clampLimitHz(sampleRate)
 
     // ---- Plot mapping (log frequency on x, linear dB on y) ----------------------------------
 

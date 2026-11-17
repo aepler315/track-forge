@@ -142,4 +142,24 @@ class NativeAudioEngineTest {
         engine.setNextWindowEnd(2_000)
         assertThat(engine.state.value.error).isNull()
     }
+
+    @Test
+    fun `engine rate keeps the last known value when no stream reports one (R12-02 flag input)`() = runTest {
+        val engine = engine()
+        assertThat(engine.engineRateHz.value).isEqualTo(AudioEngine.DEFAULT_ENGINE_RATE_HZ)
+        // No native lib: every rate read fails; the flow must not drop to 0.
+        engine.configureOutput(dev.trackforge.player.engine.audio.OutputConfig())
+        engine.seekTo(0)
+        assertThat(engine.engineRateHz.value).isEqualTo(48_000)
+
+        assertThat(AudioEngine.nextEngineRate(previous = 48_000, reportedHz = 96_000)).isEqualTo(96_000)
+        assertThat(AudioEngine.nextEngineRate(previous = 96_000, reportedHz = 0)).isEqualTo(96_000)
+        assertThat(AudioEngine.nextEngineRate(previous = 44_100, reportedHz = -1)).isEqualTo(44_100)
+    }
+
+    @Test
+    fun `engines without a native stream expose the default rate`() {
+        val sim = SimulatedAudioEngine(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+        assertThat(sim.engineRateHz.value).isEqualTo(AudioEngine.DEFAULT_ENGINE_RATE_HZ)
+    }
 }

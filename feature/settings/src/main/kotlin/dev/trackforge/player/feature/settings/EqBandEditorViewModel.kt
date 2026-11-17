@@ -7,6 +7,7 @@ import dev.trackforge.player.core.data.eq.EqEditSessionFactory
 import dev.trackforge.player.core.data.eq.EqEditTarget
 import dev.trackforge.player.core.data.output.AudioRouteMonitor
 import dev.trackforge.player.core.data.playback.ApplicationScope
+import dev.trackforge.player.core.data.playback.AudioEngine
 import dev.trackforge.player.core.model.EqBandSpec
 import dev.trackforge.player.core.model.EqPreset
 import dev.trackforge.player.core.settings.SettingsRepository
@@ -30,6 +31,8 @@ data class EqBandEditorUiState(
     /** Where edits go (§12 R12-22). */
     val targetLabel: String = "",
     val spectrumOverlay: Boolean = false,
+    /** Live engine rate: the R12-02 clamp flag and the curve use it (§12). */
+    val engineRateHz: Int = AudioEngine.DEFAULT_ENGINE_RATE_HZ,
 ) {
     val draft: EqPreset get() = model.current
     val dirty: Boolean get() = model.dirty
@@ -48,6 +51,7 @@ class EqBandEditorViewModel @Inject constructor(
     private val sessions: EqEditSessionFactory,
     private val routeMonitor: AudioRouteMonitor,
     settings: SettingsRepository,
+    engine: AudioEngine,
     @ApplicationScope private val appScope: CoroutineScope,
 ) : ViewModel() {
 
@@ -59,15 +63,17 @@ class EqBandEditorViewModel @Inject constructor(
         },
         settings.observeValue("eq.spectrumOverlay").map { it.toBooleanStrictOrNull() ?: false },
         settings.observeValue("eq.enabled").map { it.toBooleanStrictOrNull() ?: false },
-    ) { state, overlay, globalEqOn ->
+        engine.engineRateHz,
+    ) { state, overlay, globalEqOn, rateHz ->
         if (state == null) {
-            EqBandEditorUiState(loading = true, spectrumOverlay = overlay)
+            EqBandEditorUiState(loading = true, spectrumOverlay = overlay, engineRateHz = rateHz)
         } else {
             EqBandEditorUiState(
                 loading = false,
                 model = state.first,
                 targetLabel = describe(state.second, globalEqOn),
                 spectrumOverlay = overlay,
+                engineRateHz = rateHz,
             )
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, EqBandEditorUiState())

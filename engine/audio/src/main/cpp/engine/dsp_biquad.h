@@ -24,6 +24,13 @@ struct EqBandParams {
     bool enabled = false;
 };
 
+/**
+ * §12 [R12-02]: band centres are clamped to ≤ 0.45 × the engine rate the stream was configured
+ * at (Design runs on every configure / rate reopen). Mirrored by the Kotlin curve port
+ * (`EqResponse.ENGINE_CLAMP_RATIO`), which also drives the editor's clamp flag (BN-162).
+ */
+constexpr double kEqCentreClampRatio = 0.45;
+
 /** Normalized (a0 = 1) biquad coefficients. Identity = {1, 0, 0, 0, 0}. */
 struct BiquadCoeffs {
     double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
@@ -44,7 +51,7 @@ struct BiquadCoeffs {
         const double fs = sampleRate;
         double f = static_cast<double>(p.freqHz);
         if (f < 10.0) f = 10.0;
-        if (f > fs * 0.49) f = fs * 0.49;
+        if (f > fs * kEqCentreClampRatio) f = fs * kEqCentreClampRatio;
         double Q = static_cast<double>(p.q);
         if (Q < 0.1) Q = 0.1;
         if (Q > 10.0) Q = 10.0;

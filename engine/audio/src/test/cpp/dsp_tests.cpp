@@ -500,9 +500,30 @@ void TestCancelOvertakesPendingConfigureNext() {
     CHECK_NEAR(bus.FrontGain(1), 0.5, 1e-6);
 }
 
+/** §12 [R12-02]: centres above 0.45 × fs design exactly as 0.45 × fs; below it they are untouched. */
+void TestEqCentreClampAt045() {
+    for (double fs : {44100.0, 48000.0, 96000.0}) {
+        EqBandParams p{EqBandType::Peak, 0.f, 6.f, 1.f, true};
+        BiquadCoeffs atLimit, above, below, justBelow;
+        p.freqHz = static_cast<float>(fs * kEqCentreClampRatio);
+        BiquadCoeffs::Design(p, fs, &atLimit);
+        p.freqHz = static_cast<float>(fs * 0.48);
+        BiquadCoeffs::Design(p, fs, &above);
+        CHECK_NEAR(above.b0, atLimit.b0, 1e-6);
+        CHECK_NEAR(above.a1, atLimit.a1, 1e-6);
+        p.freqHz = static_cast<float>(fs * 0.40);
+        BiquadCoeffs::Design(p, fs, &below);
+        p.freqHz = static_cast<float>(fs * 0.44);
+        BiquadCoeffs::Design(p, fs, &justBelow);
+        CHECK(std::fabs(below.a1 - justBelow.a1) > 1e-4);  // the clamp does not reach below 0.45
+    }
+    CHECK_NEAR(kEqCentreClampRatio, 0.45, 1e-12);
+}
+
 }  // namespace
 
 int main() {
+    TestEqCentreClampAt045();
     TestDiscontinuityKeepsEqStopClearsIt();
     TestDualFrontEndsKeepPerSongGain();
     TestGaplessStepAtSplitFrame();

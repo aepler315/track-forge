@@ -233,4 +233,35 @@ class EqEditorModelTest {
             ),
         ).contains("Custom")
     }
+
+    @Test
+    fun `R12-02 flag follows the live engine rate at 0_45 x fs`() {
+        val band = EqBandSpec("HighShelf", 20_500f, 3f, 0.7f)
+        // 44.1 kHz → 19 845 Hz limit, 48 kHz → 21 600 Hz, 96 kHz → 43 200 Hz.
+        assertThat(EqCurve.isClamped(band, 44_100)).isTrue()
+        assertThat(EqCurve.isClamped(band, 48_000)).isFalse()
+        assertThat(EqCurve.isClamped(band, 96_000)).isFalse()
+        assertThat(EqCurve.isClamped(band.copy(freqHz = 22_000f), 48_000)).isTrue()
+        assertThat(EqCurve.isClamped(band.copy(enabled = false), 44_100)).isFalse()
+
+        assertThat(EqCurve.clampZoneHz(44_100)).isWithin(1e-6).of(19_845.0)
+        assertThat(EqCurve.clampZoneHz(48_000)).isWithin(1e-6).of(21_600.0)
+        assertThat(EqCurve.clampZoneHz(96_000)).isNull() // beyond the 24 kHz plot: nothing drawn
+        assertThat(EqCurve.clampZoneHz(0)).isNull()
+
+        assertThat(EqCurve.clampMessage(44_100)).contains("44.1kHz")
+        assertThat(EqCurve.clampMessage(44_100)).contains("0.45")
+        assertThat(EqCurve.clampMessage(48_000)).contains("48kHz")
+        assertThat(EqCurve.clampMessage(48_000)).contains("21.6kHz")
+    }
+
+    @Test
+    fun `curve is computed at the engine rate`() {
+        val preset = base.copy(bands = listOf(EqBandSpec("Peak", 21_000f, 6f, 1f)))
+        val freqs = doubleArrayOf(21_000.0)
+        val at48 = EqCurve.responseDb(preset, freqs, 48_000.0)[0]
+        val at44 = EqCurve.responseDb(preset, freqs, 44_100.0)[0]
+        // At 44.1 kHz the 21 kHz band is clamped to 19.8 kHz, so the plotted value differs.
+        assertThat(at48).isNotWithin(0.01).of(at44)
+    }
 }

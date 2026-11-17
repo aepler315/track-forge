@@ -4,6 +4,7 @@ import dev.trackforge.player.engine.audio.DspConfig
 import dev.trackforge.player.engine.audio.OutputConfig
 import dev.trackforge.player.engine.audio.OutputStreamInfo
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Decode/render backend for a single prepared URI (§8). Media3 never implements this —
@@ -49,6 +50,24 @@ interface AudioEngine {
 
     /** Negotiated output stream parameters for the tech readout (R8.6-10). */
     fun outputInfo(): OutputStreamInfo = OutputStreamInfo()
+
+    /**
+     * Live engine (output stream) rate in Hz: the rate the DSP bus designs its filters at, so the
+     * EQ editor flags R12-02 clamped bands against it (§12). Holds the last known rate while no
+     * stream is open; [DEFAULT_ENGINE_RATE_HZ] until the first one is negotiated.
+     */
+    val engineRateHz: StateFlow<Int> get() = DEFAULT_ENGINE_RATE
+
+    companion object {
+        /** Engine default stream rate (`DspConfig.sampleRate`), used until a stream reports one. */
+        const val DEFAULT_ENGINE_RATE_HZ = 48_000
+
+        private val DEFAULT_ENGINE_RATE: StateFlow<Int> =
+            kotlinx.coroutines.flow.MutableStateFlow(DEFAULT_ENGINE_RATE_HZ).asStateFlow()
+
+        /** Next value of [engineRateHz]: a reported rate ≤ 0 (no stream open) keeps [previous]. */
+        fun nextEngineRate(previous: Int, reportedHz: Int): Int = if (reportedHz > 0) reportedHz else previous
+    }
 
     /**
      * True once after the output route was lost and the engine rebuilt its stream;

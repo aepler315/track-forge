@@ -318,6 +318,7 @@ fun EqBandEditorScreen(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     // Spectrum overlay hook (eq.spectrumOverlay): needs the FFT tap (BN-083).
                     spectrumDb = null,
+                    engineRateHz = uiState.engineRateHz,
                 )
             }
             item {
@@ -336,6 +337,7 @@ fun EqBandEditorScreen(
                     index = index,
                     band = band,
                     selected = index == selected,
+                    engineRateHz = uiState.engineRateHz,
                     onChange = { transform -> viewModel.updateBand(index, transform) },
                     onRemove = {
                         if (selected == index) selected = null
@@ -479,11 +481,12 @@ private fun BandCard(
     index: Int,
     band: EqBandSpec,
     selected: Boolean,
+    engineRateHz: Int,
     onChange: ((EqBandSpec) -> EqBandSpec) -> Unit,
     onRemove: () -> Unit,
 ) {
     val type = EqResponse.parseType(band.type) ?: EqResponse.Type.Peak
-    val clamped = EqResponse.isClamped(EqCurve.toResponseBand(band))
+    val clamped = EqCurve.isClamped(band, engineRateHz)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -547,7 +550,7 @@ private fun BandCard(
         if (clamped) {
             // §12 [R12-02]: clamped bands are flagged; their stored values are unchanged.
             Text(
-                text = "Above 0.49 × the 48 kHz rate: the engine clamps this band (stored value kept).",
+                text = EqCurve.clampMessage(engineRateHz),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )

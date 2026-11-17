@@ -28,7 +28,8 @@ import dev.trackforge.player.core.model.EqPreset
  * Response curve with one draggable handle per band (§12 [R12-04], §19.5 Band editor).
  *
  * The curve is the sum of every band's biquad magnitude plus preamp, computed with the engine's
- * design math ([EqResponse]) at [EqResponse.DISPLAY_SAMPLE_RATE]. Horizontal drag sets a band's
+ * design math ([EqResponse]) at [engineRateHz], the live engine rate (48 kHz until a stream
+ * reports one), so the plot and the R12-02 clamp flag match what plays. Horizontal drag sets a band's
  * frequency on a log axis; vertical drag sets gain (peak/shelf) or Q (LP/HP/notch). The numeric
  * band list below the curve is the accessible alternative ([R18.9-03]).
  *
@@ -43,9 +44,11 @@ fun EqCurveEditor(
     onDrag: (index: Int, freqHz: Float, gainDb: Float, q: Float?) -> Unit,
     modifier: Modifier = Modifier,
     spectrumDb: FloatArray? = null,
+    engineRateHz: Int = EqResponse.DISPLAY_SAMPLE_RATE.toInt(),
 ) {
     val freqs = remember { EqResponse.logFrequencies(EqCurve.POINTS) }
-    val response = remember(preset.preampDb, preset.bands) { EqCurve.responseDb(preset, freqs) }
+    val rate = engineRateHz.takeIf { it > 0 }?.toDouble() ?: EqResponse.DISPLAY_SAMPLE_RATE
+    val response = remember(preset.preampDb, preset.bands, rate) { EqCurve.responseDb(preset, freqs, rate) }
     val latestPreset by rememberUpdatedState(preset)
     var dragIndex by remember { mutableStateOf<Int?>(null) }
     var dragStartQ by remember { mutableStateOf(1f) }
@@ -123,9 +126,12 @@ fun EqCurveEditor(
             db += 6.0
         }
 
-        // Clamp zone: centres above 0.49 × fs are clamped by the engine (R12-02 flag).
-        val clampX = xOf(EqResponse.DISPLAY_SAMPLE_RATE * EqResponse.ENGINE_CLAMP_RATIO)
-        if (clampX < w) drawLine(clampedColor, Offset(clampX, 0f), Offset(clampX, h), strokeWidth = 1f)
+        // Clamp zone: centres above 0.45 × the live engine rate are clamped (R12-02 flag). At
+        // 96 kHz the limit lies beyond the plotted range, so no line is drawn.
+        EqCurve.clampZoneHz(engineRateHz)?.let { hz ->
+            val clampX = xOf(hz)
+            drawLine(clampedColor, Offset(clampX, 0f), Offset(clampX, h), strokeWidth = 1f)
+        }
 
         spectrumDb?.takeIf { it.size >= 2 }?.let { spec ->
             val path = Path()
@@ -150,12 +156,12 @@ fun EqCurveEditor(
 
         preset.bands.indices.forEach { i ->
             val band = preset.bands[i]
-            val (fx, fy) = EqCurve.handleFraction(preset, i)
+            val (fx, fy) = EqCurve.handleFraction(preset, i, sampleRate = rate)
             val center = Offset((fx * w).toFloat(), (fy * h).toFloat().coerceIn(0f, h))
             val color = when {
                 i == selectedBand -> selectedColor
                 !band.enabled -> disabledColor
-                EqResponse.isClamped(EqCurve.toResponseBand(band)) -> clampedColor
+                EqCurve.isClamped(band, engineRateHz) -> clampedColor
                 else -> handleColor
             }
             drawCircle(color, radius = if (i == selectedBand) 9.dp.toPx() else 7.dp.toPx(), center = center)
