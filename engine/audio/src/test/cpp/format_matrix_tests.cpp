@@ -100,8 +100,7 @@ std::vector<float> RenderUntil(int maxFrames, Done done, OnChunk onChunk) {
             // Retries are bounded: a gate or an R8.3-05 clock hold that never frees is a real
             // stall and must fail the case, not be skipped until the outer guard runs out.
             if (++stalled > kMaxStalledRenders) {
-                std::fprintf(stderr, "FAIL: render stalled for %d consecutive retries (%s, rendered=%d buffering=%d)
-",
+                std::fprintf(stderr, "FAIL: render stalled for %d consecutive retries (%s, rendered=%d buffering=%d)\n",
                              stalled, g_case.c_str(), rendered, e.IsBuffering() ? 1 : 0);
                 ++failures;
                 break;
