@@ -6,7 +6,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -26,11 +25,15 @@ class SpectrumFeed internal constructor(
 ) {
     @Inject constructor(engine: AudioEngine) : this(engine, Dispatchers.Default)
 
-    private val consumers = AtomicInteger(0)
+    // The count and the engine switch change together under [lock]: with a bare atomic count, a
+    // collector stopping (count 1 -> 0) and one starting (0 -> 1, enable) could interleave so the
+    // stopping collector's disable landed last and left the tap off while the new one collected.
+    private val lock = Any()
+    private var consumers = 0
 
     fun frames(bands: Int, minHz: Float, maxHz: Float): Flow<FloatArray> = flow {
         require(bands > 0) { "bands must be positive" }
-        if (consumers.getAndIncrement() == 0) engine.setSpectrumEnabled(true)
+        synchronized(lock) { if (consumers++ == 0) engine.setSpectrumEnabled(true) }
         try {
             val buffer = FloatArray(bands)
             while (true) {
@@ -38,7 +41,7 @@ class SpectrumFeed internal constructor(
                 delay(FRAME_INTERVAL_MS)
             }
         } finally {
-            if (consumers.decrementAndGet() == 0) engine.setSpectrumEnabled(false)
+            synchronized(lock) { if (--consumers == 0) engine.setSpectrumEnabled(false) }
         }
     }.flowOn(dispatcher)
 

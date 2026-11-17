@@ -82,6 +82,49 @@ class SpectrumFeedTest {
     }
 
     @Test
+    fun `a consumer starting while the last one stops leaves the tap on`() {
+        // Reviewer (BN-213): the last consumer's disable and a new consumer's enable must not
+        // interleave. The engine holds the disable call until the new consumer has started.
+        val disableEntered = java.util.concurrent.CountDownLatch(1)
+        val releaseDisable = java.util.concurrent.CountDownLatch(1)
+        val tapOn = java.util.concurrent.atomic.AtomicBoolean(false)
+        val engine = object : AudioEngine {
+            override val state: StateFlow<EnginePlaybackState> = MutableStateFlow(EnginePlaybackState())
+            override fun setSpectrumEnabled(enabled: Boolean) {
+                if (!enabled) {
+                    disableEntered.countDown()
+                    releaseDisable.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                }
+                tapOn.set(enabled)
+            }
+            override fun readSpectrum(out: FloatArray, minHz: Float, maxHz: Float): Boolean = false
+            override suspend fun prepare(uri: String, durationMs: Long, startPositionMs: Long) = Unit
+            override fun play() = Unit
+            override fun pause() = Unit
+            override fun seekTo(positionMs: Long) = Unit
+            override fun release() = Unit
+        }
+        val feed = SpectrumFeed(engine, kotlinx.coroutines.Dispatchers.Default)
+
+        val first = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+            .launch { feed.frames(4, 10f, 24_000f).collect { } }
+        kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(5_000) { while (!tapOn.get()) kotlinx.coroutines.delay(5) } }
+        first.cancel()
+        assertThat(disableEntered.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue()
+
+        // A new consumer starts while the first is inside its disable call.
+        val secondScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val second = secondScope.launch { feed.frames(4, 10f, 24_000f).collect { } }
+        Thread.sleep(100)
+        releaseDisable.countDown()
+        kotlinx.coroutines.runBlocking { first.join() }
+        Thread.sleep(100)
+
+        assertThat(tapOn.get()).isTrue()
+        second.cancel()
+    }
+
+    @Test
     fun `plot mapping spans the curve range and clamps`() {
         assertThat(SpectrumFeed.toPlotDb(0f, 24f)).isEqualTo(24f)
         assertThat(SpectrumFeed.toPlotDb(SpectrumFeed.FLOOR_DBFS, 24f)).isEqualTo(-24f)
