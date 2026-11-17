@@ -5,8 +5,16 @@ plugins {
 
 group = "dev.trackforge.buildlogic"
 
+// Target 17 bytecode with whatever JDK runs Gradle (CI runs 17 and 21), like every other module.
+// A jvmToolchain(17) here would need a JDK 17 install or a toolchain resolver in this included
+// build's settings, and the build-logic plugin is applied to every configuration of :app.
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
 kotlin {
-    jvmToolchain(17)
+    compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
 
 dependencies {
