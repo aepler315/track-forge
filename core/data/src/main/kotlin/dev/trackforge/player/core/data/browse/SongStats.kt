@@ -1,10 +1,11 @@
 package dev.trackforge.player.core.data.browse
 
 import dev.trackforge.player.core.model.PlayEvent
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.util.Locale
-import java.util.TimeZone
 
 /** §18.3 per-song Stats page: roll up [PlayEvent] rows (dashboards themselves are M4). */
 object SongStats {
@@ -25,13 +26,17 @@ object SongStats {
         lastStartedAt = events.maxOfOrNull { it.startedAt },
     )
 
-    fun rows(summary: Summary): List<Pair<String, String>> {
+    fun rows(
+        summary: Summary,
+        zone: ZoneId = ZoneId.systemDefault(),
+        locale: Locale = Locale.getDefault(),
+    ): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>(5)
         out += "Plays" to summary.plays.toString()
         out += "Listens" to summary.listens.toString()
         out += "Skips" to summary.skips.toString()
         out += "Time listened" to formatListened(summary.msListened)
-        summary.lastStartedAt?.let { out += "Last played" to formatTimestamp(it) }
+        summary.lastStartedAt?.let { out += "Last played" to formatTimestamp(it, zone, locale) }
         return out
     }
 
@@ -40,11 +45,15 @@ object SongStats {
         return SongInfo.formatDuration(ms) ?: "0:00"
     }
 
-    fun formatTimestamp(epochMs: Long): String {
-        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
-        fmt.timeZone = TimeZone.getTimeZone("UTC")
-        return fmt.format(Date(epochMs))
-    }
+    /** §18.3 "Last played": the device's zone and locale (not UTC), localized medium date + short time. */
+    fun formatTimestamp(
+        epochMs: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+        locale: Locale = Locale.getDefault(),
+    ): String = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+        .withLocale(locale)
+        .withZone(zone)
+        .format(Instant.ofEpochMilli(epochMs))
 
     fun canGoToAlbum(album: String?): Boolean = !album.isNullOrBlank()
 }

@@ -42,16 +42,15 @@ class AlbumsViewModel @Inject constructor(
         combine(
             libraryRepository.observeAllSongs(),
             libraryRepository.observeAllFolders(),
-            statsRepository.observeDailyStats(),
+            statsRepository.observePlayCountsBySong(),
             ::Triple,
         ),
         sort,
         selectedAlbum,
         privacy.state,
     ) { library, sort, albumKey, privacyState ->
-        val (allSongs, folders, stats) = library
+        val (allSongs, folders, counts) = library
         val songs = PrivacyFilter.visibleSongs(allSongs, folders, privacyState.revealed)
-        val counts = LibraryBrowse.playCounts(stats)
         AlbumsUiState(
             sort = sort,
             albums = LibraryBrowse.albums(songs, folders, counts, sort),

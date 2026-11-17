@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
 import dev.trackforge.player.core.database.AppDatabase
+import dev.trackforge.player.core.model.DailyStat
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.FolderFlag
 import dev.trackforge.player.core.model.Song
@@ -130,5 +131,18 @@ class StatsRepositoryRoomIntegrationTest {
         assertThat(global.plays).isEqualTo(2)
         assertThat(global.skips).isEqualTo(1)
         assertThat(global.msListened).isEqualTo(330_000)
+    }
+
+    @Test
+    fun `play counts by song are aggregated in SQL across days, ignoring global rows`() = runBlocking<Unit> {
+        db.dailyStatsDao().insertAll(
+            listOf(
+                DailyStat(date = "2026-07-01", songId = 1, plays = 2, msListened = 1, skips = 0),
+                DailyStat(date = "2026-07-02", songId = 1, plays = 3, msListened = 1, skips = 0),
+                DailyStat(date = "2026-07-02", songId = 2, plays = 1, msListened = 1, skips = 0),
+                DailyStat(date = "2026-07-02", songId = null, plays = 6, msListened = 3, skips = 0),
+            ),
+        )
+        assertThat(repository.observePlayCountsBySong().first()).containsExactly(1L, 5, 2L, 1)
     }
 }

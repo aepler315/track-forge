@@ -10,6 +10,7 @@ import dev.trackforge.player.core.model.FolderFlag
 import dev.trackforge.player.core.model.PlayEvent
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -83,6 +84,9 @@ class DefaultStatsRepository @Inject constructor(
     }
 
     override fun observeDailyStats(): Flow<List<DailyStat>> = dailyStatsDao.observeAll()
+
+    override fun observePlayCountsBySong(): Flow<Map<Long, Int>> =
+        dailyStatsDao.observePlayCountsBySong().map { rows -> rows.associate { it.songId to it.plays } }
 
     override fun observeEventsForSong(songId: Long): Flow<List<PlayEvent>> = playEventDao.observeBySong(songId)
 }
