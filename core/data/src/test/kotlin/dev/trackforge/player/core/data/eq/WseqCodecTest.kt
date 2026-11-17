@@ -1,7 +1,9 @@
 package dev.trackforge.player.core.data.eq
 
 import com.google.common.truth.Truth.assertThat
+import dev.trackforge.player.core.common.EqResponse
 import dev.trackforge.player.core.model.EqBandSpec
+import dev.trackforge.player.engine.audio.EqBandType
 import dev.trackforge.player.core.model.EqPreset
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayInputStream
@@ -137,5 +139,24 @@ class WseqCodecTest {
     fun `export file name is safe`() {
         assertThat(WseqCodec.fileName(EqPreset(name = "My/EQ: v2"))).isEqualTo("My_EQ_ v2.wseq")
         assertThat(WseqCodec.fileName(EqPreset(name = " "))).isEqualTo("eq-preset.wseq")
+    }
+
+    @Test
+    fun `a huge major version is refused as newer, not as invalid`() {
+        assertThat(err(env("{}", version = "99999999999999999999"))).contains("newer app version")
+        assertThat(err(env("{}", version = "-99999999999999999999"))).contains("Invalid version")
+    }
+
+    @Test
+    fun `engine and curve read every label the same way`() {
+        val labels = listOf(
+            "Peak", "pk", "bell", "peaking", "LowShelf", "lsc", "HighShelf", "hs", "LowPass", "lpq",
+            "HPF", "hpq", "Notch", "no", "Bypass", "garbage", "",
+        )
+        for (label in labels) {
+            val curve = EqResponse.parseType(label) ?: EqResponse.Type.Peak
+            assertThat(EqPresetStore.parseType(label).name).isEqualTo(curve.name)
+        }
+        assertThat(EqPresetStore.parseType("lpq")).isEqualTo(EqBandType.LowPass)
     }
 }

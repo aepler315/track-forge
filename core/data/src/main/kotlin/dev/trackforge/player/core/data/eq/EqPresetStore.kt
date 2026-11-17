@@ -1,5 +1,6 @@
 package dev.trackforge.player.core.data.eq
 
+import dev.trackforge.player.core.common.EqResponse
 import dev.trackforge.player.core.model.EqBandSpec
 import dev.trackforge.player.core.model.EqPreset
 import dev.trackforge.player.core.settings.SettingsRepository
@@ -135,14 +136,18 @@ class EqPresetStore @Inject constructor(
                 )
             }
 
-        fun parseType(raw: String): EqBandType = when (raw.trim().lowercase()) {
-            "lowshelf", "ls", "lsc" -> EqBandType.LowShelf
-            "highshelf", "hs", "hsc" -> EqBandType.HighShelf
-            "lowpass", "lp", "lpf" -> EqBandType.LowPass
-            "highpass", "hp", "hpf" -> EqBandType.HighPass
-            "notch", "no" -> EqBandType.Notch
-            "bypass" -> EqBandType.Bypass
-            else -> EqBandType.Peak
+        /**
+         * Stored label → engine type. Shares [EqResponse.parseType] so the band editor's curve and
+         * the engine always agree on a label (unknown labels play, and draw, as Peak).
+         */
+        fun parseType(raw: String): EqBandType = when (EqResponse.parseType(raw)) {
+            EqResponse.Type.LowShelf -> EqBandType.LowShelf
+            EqResponse.Type.HighShelf -> EqBandType.HighShelf
+            EqResponse.Type.LowPass -> EqBandType.LowPass
+            EqResponse.Type.HighPass -> EqBandType.HighPass
+            EqResponse.Type.Notch -> EqBandType.Notch
+            EqResponse.Type.Bypass -> EqBandType.Bypass
+            EqResponse.Type.Peak, null -> EqBandType.Peak
         }
 
         fun typeLabel(type: EqBandType): String = when (type) {

@@ -9,7 +9,10 @@ import dev.trackforge.player.core.model.EqBandSpec
 import dev.trackforge.player.core.model.EqPreset
 import dev.trackforge.player.core.model.OutputProfile
 import dev.trackforge.player.core.settings.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -144,6 +147,46 @@ class EqEditorControllerTest {
         c.revert()
         settle()
         assertThat(e.store.getWorking().preampDb).isEqualTo(-5f)
+    }
+
+    @Test
+    fun `closing lands an edit the throttle was still holding back`() = runTest {
+        val e = env(bindWiredTo = null)
+        // Stand-in for viewModelScope, which is cancelled before onCleared calls close().
+        val vmScope = CoroutineScope(backgroundScope.coroutineContext + Job())
+        val c = EqEditorController(vmScope, e.factory.open(OutputProfile.KEY_WIRED), 50, backgroundScope)
+        runCurrent()
+        c.mutate { it.setPreamp(-3f) }
+        runCurrent() // first value is written at once, then the throttle waits
+        c.mutate { it.setPreamp(-6f) }
+        advanceTimeBy(5)
+        runCurrent()
+        assertThat(e.store.getWorking().preampDb).isEqualTo(-3f)
+
+        vmScope.cancel()
+        c.close()
+        settle()
+        assertThat(e.store.getWorking().preampDb).isEqualTo(-6f)
+    }
+
+    @Test
+    fun `closing without pending edits writes nothing`() = runTest {
+        val e = env(bindWiredTo = null)
+        val c = controller(e)
+        settle()
+        c.close()
+        settle()
+        assertThat(e.settings.writes).isEmpty()
+
+        val e2 = env(bindWiredTo = null)
+        val c2 = controller(e2)
+        runCurrent()
+        c2.mutate { it.setPreamp(-8f) }
+        settle()
+        val writes = e2.settings.writes.size
+        c2.close()
+        settle()
+        assertThat(e2.settings.writes).hasSize(writes)
     }
 
     @Test

@@ -6,10 +6,12 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.data.eq.EqEditSessionFactory
 import dev.trackforge.player.core.data.eq.EqEditTarget
 import dev.trackforge.player.core.data.output.AudioRouteMonitor
+import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.model.EqBandSpec
 import dev.trackforge.player.core.model.EqPreset
 import dev.trackforge.player.core.settings.SettingsRepository
 import dev.trackforge.player.engine.audio.EqBandType
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -46,6 +48,7 @@ class EqBandEditorViewModel @Inject constructor(
     private val sessions: EqEditSessionFactory,
     private val routeMonitor: AudioRouteMonitor,
     settings: SettingsRepository,
+    @ApplicationScope private val appScope: CoroutineScope,
 ) : ViewModel() {
 
     private val controller = MutableStateFlow<EqEditorController?>(null)
@@ -72,8 +75,13 @@ class EqBandEditorViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             val session = sessions.open(routeMonitor.deviceKey.value)
-            controller.value = EqEditorController(viewModelScope, session)
+            controller.value = EqEditorController(viewModelScope, session, flushScope = appScope)
         }
+    }
+
+    /** Lands an edit the preview throttle was still holding when the editor closed. */
+    override fun onCleared() {
+        controller.value?.close()
     }
 
     private fun mutate(transform: (EqEditorModel) -> EqEditorModel) {

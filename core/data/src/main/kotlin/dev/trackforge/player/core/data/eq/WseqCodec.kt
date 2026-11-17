@@ -134,7 +134,9 @@ object WseqCodec {
             return Result.Error("Not a .wseq file (format \"${format.take(40)}\")")
         }
         val versionPrim = env["version"] as? JsonPrimitive
-        val version = versionPrim?.takeIf { !it.isString }?.content?.toIntOrNull()
+        // An integer major (R20-12); a major too large for Int is still "newer", not "invalid".
+        val version = versionPrim?.takeIf { !it.isString }?.content?.toBigIntegerOrNull()
+            ?.let { if (it > Int.MAX_VALUE.toBigInteger()) Int.MAX_VALUE else it.toInt() }
             ?: return Result.Error("Missing or invalid \"version\"")
         if (version < 1) return Result.Error("Invalid version $version")
         if (version > VERSION) {
