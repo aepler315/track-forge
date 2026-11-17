@@ -78,7 +78,11 @@ DspParams Unity() {
 /**
  * Renders until [done] or [maxFrames]; chunks rendered while a lane was still
  * refilling (host decode can lag an offline render) are discarded, since the
- * engine holds the clock and emits silence then (R8.3-05).
+ * engine holds the clock and emits silence then (R8.3-05). A render that returns
+ * 0 found a control publication holding the gate (the maintenance thread retiring
+ * the previous lane right after a join, for one): it wrote silence without
+ * advancing anything, so it is retried too. On slower hosts (the 4-vCPU CI
+ * runners) that overlap is common and used to read as a 256-frame gap (BN-160).
  */
 template <typename Done, typename OnChunk>
 std::vector<float> RenderUntil(int maxFrames, Done done, OnChunk onChunk) {
@@ -87,8 +91,8 @@ std::vector<float> RenderUntil(int maxFrames, Done done, OnChunk onChunk) {
     std::vector<float> chunk(512);
     int guard = 0;
     while (static_cast<int>(out.size() / 2) < maxFrames && guard++ < 20000) {
-        e.RenderOffline(chunk.data(), 256);
-        if (e.IsBuffering()) { Wait(1); continue; }
+        const int rendered = e.RenderOffline(chunk.data(), 256);
+        if (rendered == 0 || e.IsBuffering()) { Wait(1); continue; }
         out.insert(out.end(), chunk.begin(), chunk.end());
         onChunk();
         if (done()) break;
