@@ -88,6 +88,8 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // JVM tests (NativeBuildInfoLicenceTest, R21.3-48) use JUnit 5 like the other modules.
+        unitTests.all { it.useJUnitPlatform() }
     }
 }
 
@@ -108,6 +110,7 @@ dependencies {
     androidTestImplementation(libs.truth)
 
     testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.truth)
     testImplementation(libs.kotlinx.coroutines.test)
 }

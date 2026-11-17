@@ -19,6 +19,19 @@ class NativeBuildInfoTest {
         assertThat(flags).containsAtLeast("--disable-gpl", "--disable-nonfree")
         assertThat(flags).containsNoneOf("--enable-gpl", "--enable-nonfree", "--enable-version3")
         assertThat(ffmpeg.version).isNotEmpty()
+        assertThat(ffmpeg.lgplProblems()).isEmpty()
+    }
+
+    @Test
+    fun everyLinkedFfmpegLibraryReportsLgplAtRuntime() {
+        // R21.3-48 names avutil_license() and avcodec_license(); the engine also links avformat and
+        // swresample, so each library's own licence call is read and checked.
+        val licenses = NativeBuildInfo.ffmpeg()!!.libraryLicenses
+        assertThat(licenses.keys).containsExactly("avutil", "avcodec", "avformat", "swresample")
+        assertThat(licenses["avutil"]).isEqualTo("LGPL version 2.1 or later")
+        assertThat(licenses["avcodec"]).isEqualTo("LGPL version 2.1 or later")
+        assertThat(licenses["avformat"]).isEqualTo("LGPL version 2.1 or later")
+        assertThat(licenses["swresample"]).isEqualTo("LGPL version 2.1 or later")
     }
 
     @Test
