@@ -1,0 +1,274 @@
+# TrackForge nightly emulator matrix (plan v1.1 §21.6 [R21.6-02], §21.5 device tiers, BN-320..).
+# Runs every instrumented suite (`connectedDebugAndroidTest`: app, core:database, engine:audio) on
+# one hosted x86_64 emulator per tier. Needs no secrets and signs nothing. Uploads nothing on
+# success; on failure it uploads the connected-test reports and never lets that upload fail the
+# job (the account's artifact storage quota is exhausted, BN-180). Details: docs/ci.md.
+#
+# GitHub runs `schedule` only from the workflow file on the default branch (main). The tested
+# ref is `inputs.ref` (manual runs), else the repository variable NIGHTLY_REF (for example
+# build/m1), else the branch the run started on. A scheduled run skips the matrix when the
+# tested ref has no commit from the last 24 hours, so idle days cost one short job.
+name: Nightly emulator
+
+on:
+  schedule:
+    # 07:30 UTC, outside the top of the hour when scheduled runs queue up.
+    - cron: "30 7 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to test (empty: NIGHTLY_REF, else the selected branch)"
+        required: false
+        default: ""
+      tiers:
+        description: "Comma-separated tiers to run (EMU-26,API-30,EMU-35,API-37,EMU-X,EMU-16K), or all"
+        required: false
+        default: "all"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-emulator-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Must match engine/audio/build.gradle.kts ndkVersion and externalNativeBuild cmake version
+  # (same values as ci.yml).
+  NDK_VERSION: "28.2.13676358"
+  CMAKE_VERSION: "3.22.1"
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false"
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 500M
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_NOHASHDIR: "true"
+  TEST_REF: ${{ inputs.ref || vars.NIGHTLY_REF || github.ref }}
+
+jobs:
+  plan:
+    name: Pick tiers
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.tiers.outputs.matrix }}
+      run: ${{ steps.tiers.outputs.run }}
+      sha: ${{ steps.tiers.outputs.sha }}
+    steps:
+      - name: Check out the tested ref
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TEST_REF }}
+
+      # §21.5 tiers. API-30 and API-37 are the plan's unnamed matrix levels. EMU-X is a Pixel
+      # Tablet profile (expanded width); EMU-16K is the 16 KB page-size image H4 used locally
+      # (BN-284), at 3 GB RAM because 2 GB crashed system_server once there.
+      - name: Choose tiers
+        id: tiers
+        env:
+          EVENT: ${{ github.event_name }}
+          TIERS: ${{ inputs.tiers || 'all' }}
+        run: |
+          all='[
+            {"tier":"EMU-26","api":"26","target":"google_apis","profile":"pixel_5","ram":"2048M"},
+            {"tier":"API-30","api":"30","target":"google_apis","profile":"pixel_5","ram":"2048M"},
+            {"tier":"EMU-35","api":"35","target":"google_apis","profile":"pixel_5","ram":"2048M"},
+            {"tier":"API-37","api":"37.0","target":"google_apis","profile":"pixel_5","ram":"2048M"},
+            {"tier":"EMU-X","api":"35","target":"google_apis","profile":"pixel_tablet","ram":"3072M"},
+            {"tier":"EMU-16K","api":"35","target":"google_apis_ps16k","profile":"pixel_5","ram":"3072M"}
+          ]'
+          if [[ "$TIERS" == "all" || -z "$TIERS" ]]; then
+            matrix=$(jq -c '{include: .}' <<< "$all")
+          else
+            matrix=$(jq -c --arg t "$TIERS" \
+              '($t | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $want
+               | {include: map(select(.tier as $x | $want | index($x)))}' <<< "$all")
+          fi
+          count=$(jq '.include | length' <<< "$matrix")
+          run=true
+          if [[ "$count" == "0" ]]; then
+            echo "::error::No known tier in '$TIERS'"
+            exit 1
+          fi
+          if [[ "$EVENT" == "schedule" ]]; then
+            age=$(( $(date +%s) - $(git log -1 --format=%ct) ))
+            if (( age > 86400 )); then
+              run=false
+              echo "No commit on $TEST_REF in the last 24 h (head is ${age}s old); skipping the matrix."
+            fi
+          fi
+          {
+            echo "matrix=$matrix"
+            echo "run=$run"
+            echo "sha=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+          echo "Testing $TEST_REF at $(git rev-parse --short HEAD): $(jq -r '[.include[].tier] | join(", ")' <<< "$matrix") (run=$run)"
+
+  emulator:
+    name: Instrumented tests (${{ matrix.tier }}, API ${{ matrix.api }})
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v5
+        with:
+          # The SHA the plan job resolved, so every tier tests the same commit.
+          ref: ${{ needs.plan.outputs.sha }}
+
+      # The emulator image, AVD and NDK do not fit next to the runner's preinstalled toolchains
+      # on the 14 GB disk; drop large ones this job never uses.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost
+          df -h /
+
+      # Hosted Linux runners expose /dev/kvm but only to root; android-emulator-runner needs it
+      # for the runner user. The emulator then refuses to start without acceleration
+      # (disable-linux-hw-accel: false) instead of crawling for two hours.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      # Same JDK arrangement as ci.yml: the Gradle daemon runs on JDK 21, the build on JDK 17.
+      - name: Set up JDK 21 (daemon) and JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            17
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+
+      - name: Restore NDK and CMake
+        id: ndk-cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
+            ${{ env.ANDROID_HOME }}/cmake/${{ env.CMAKE_VERSION }}
+          key: android-ndk-${{ runner.os }}-${{ env.NDK_VERSION }}-cmake-${{ env.CMAKE_VERSION }}
+
+      - name: Install SDK platform, build tools, NDK and CMake
+        run: |
+          packages=("platforms;android-35" "build-tools;35.0.0")
+          if [[ "${{ steps.ndk-cache.outputs.cache-hit }}" != "true" ]]; then
+            packages+=("ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}")
+          fi
+          sdkmanager --install "${packages[@]}" > /dev/null
+
+      - name: Install ccache
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ccache
+
+      # A scheduled run executes on main and can read only main's caches; CI writes its ccache
+      # on build/* and feature branches, which main cannot see. So the nightly keeps its own
+      # entry (written by the EMU-35 tier only, below) and falls back to CI's JDK 17 prefix,
+      # which a manual run on a branch where CI ran can still use.
+      - name: Restore ccache
+        uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: ccache-nightly-${{ runner.os }}-${{ hashFiles('engine/audio/src/**/*.cpp', 'engine/audio/src/**/*.h', 'engine/audio/src/**/CMakeLists.txt') }}
+          restore-keys: |
+            ccache-nightly-${{ runner.os }}-
+            ccache-android-${{ runner.os }}-jdk17-
+
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          # One tier writes the Gradle cache; the others only read it. A scheduled run on main
+          # writes to main's scope, which every branch can read.
+          cache-read-only: ${{ matrix.tier != 'EMU-35' }}
+
+      - name: Make the Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      # Build every APK before the emulator starts, so the emulator only runs tests and the
+      # build's memory is released first (2-vCPU, 7 GB private-repo runners).
+      - name: Build debug and test APKs
+        run: >
+          ./gradlew assembleDebug assembleDebugAndroidTest
+          -Ptrackforge.ccache=true -Pkotlin.compiler.execution.strategy=in-process --stacktrace
+
+      - name: ccache statistics
+        if: always()
+        run: ccache --show-stats || true
+
+      - name: Save ccache (EMU-35 tier only)
+        if: matrix.tier == 'EMU-35'
+        uses: actions/cache/save@v5
+        with:
+          path: .ccache
+          key: ccache-nightly-${{ runner.os }}-${{ hashFiles('engine/audio/src/**/*.cpp', 'engine/audio/src/**/*.h', 'engine/audio/src/**/CMakeLists.txt') }}
+
+      # AVD cache per tier: the created AVD plus a booted snapshot, so later runs skip the cold
+      # boot. The system image itself is downloaded on every run (about 1 GB); it is not cached.
+      - name: Restore AVD
+        id: avd-cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-v1-${{ matrix.tier }}-${{ matrix.api }}-${{ matrix.target }}-x86_64-${{ matrix.profile }}-${{ matrix.ram }}
+
+      - name: Create AVD and snapshot for the cache
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: ${{ matrix.profile }}
+          ram-size: ${{ matrix.ram }}
+          disk-size: 6G
+          force-avd-creation: false
+          disable-linux-hw-accel: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          script: echo "AVD snapshot created for the cache."
+
+      - name: Run connectedDebugAndroidTest
+        uses: reactivecircus/android-emulator-runner@v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: ${{ matrix.profile }}
+          ram-size: ${{ matrix.ram }}
+          disk-size: 6G
+          force-avd-creation: false
+          disable-linux-hw-accel: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          # The APKs are already built, so Gradle needs far less than gradle.properties' 4 GB
+          # heap here; 2 GB leaves room for a 3 GB guest on a 7 GB private-repo runner.
+          script: ./gradlew connectedDebugAndroidTest -Ptrackforge.ccache=true -Pkotlin.compiler.execution.strategy=in-process "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8" --continue --stacktrace
+
+      # Diagnostics, not a gate: only when the job failed, and the upload may fail on the quota
+      # without failing the job (ci.yml convention, BN-180).
+      - name: Upload connected test reports
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: connected-${{ matrix.tier }}
+          path: |
+            **/build/reports/androidTests/connected/
+            **/build/outputs/androidTest-results/connected/
+          if-no-files-found: ignore
+          retention-days: 7
