@@ -241,11 +241,62 @@ void PrimaryToStemsJoin() {
     ::close(in1);
 }
 
+/**
+ * A stream rebuild stops the prepared next lane's worker. Arming the gapless join
+ * afterwards restarts it, so the join is not held forever and the promoted lane
+ * keeps decoding past its pre-filled ring (> 1.3 s at 48 kHz).
+ */
+void JoinAfterRebuildKeepsDecoding() {
+    auto& e = Engine::Instance();
+    const int aFrames = 14400;
+    const int bFrames = kRate * 3;
+    const int a = Fixture("jr_a.wav", aFrames, Up);
+    const int b = Fixture("jr_b.wav", bFrames, Down);
+    DspConfigure(Plain());
+    CHECK(e.PrepareFd(a, "jr_a", 0, 0));
+    e.Play();
+    CHECK(e.PrepareNextFd(b, "jr_b", 3000, 0));
+    Wait(150);
+    e.RebuildStream(0, true, e.PositionMs());
+    Wait(50);
+    const int64_t joinBefore = callbackJoinUnderruns.load();
+    e.BeginTransition(0);
+    std::vector<float> heard;  // non-silent frames only (holds insert silence, never replace audio)
+    const int want = aFrames + kRate * 2;
+    for (int i = 0; i < 4000 && static_cast<int>(heard.size() / 2) < want; ++i) {
+        const auto out = RenderChunk();
+        for (int f = 0; f < kChunk; ++f) {
+            if (out[static_cast<size_t>(f) * 2] != 0.f) {
+                heard.push_back(out[static_cast<size_t>(f) * 2]);
+                heard.push_back(out[static_cast<size_t>(f) * 2 + 1]);
+            }
+        }
+        if (i % 8 == 0) Wait(2);  // let the decode workers keep up with the offline render
+    }
+    const int total = static_cast<int>(heard.size() / 2);
+    int bad = 0;
+    for (int i = 0; i < total; ++i) {
+        const float w = i < aFrames ? E(Up(i)) : E(Down(i - aFrames));
+        if (heard[static_cast<size_t>(i) * 2] != w) ++bad;
+    }
+    std::printf("join after rebuild: %d frames heard (want %d), %d off, %lld join holds\n", total, want, bad,
+                static_cast<long long>(callbackJoinUnderruns.load() - joinBefore));
+    CHECK(e.TransitionComplete());
+    CHECK(total >= want);
+    CHECK(bad == 0);
+    CHECK(callbackJoinUnderruns.load() - joinBefore < 100);
+    e.ClearTransitionComplete();
+    e.Release();
+    ::close(a);
+    ::close(b);
+}
+
 }  // namespace
 
 int main() {
     oboe::nativeRate = kRate;
     PrimaryJoinHoldsClock();
+    JoinAfterRebuildKeepsDecoding();
     StemJoinIsFrameExact();
     PrimaryToStemsJoin();
     std::printf("gapless join checks: failures=%d\n", failures);

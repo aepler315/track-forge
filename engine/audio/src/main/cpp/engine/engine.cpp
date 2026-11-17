@@ -225,6 +225,9 @@ public:
         if (!has_next_.load(std::memory_order_acquire) || !next_) return;
 
         if (crossfade_ms <= 0) {
+            // The worker may have been stopped (stream rebuild); the join holds the
+            // clock until this lane is ready (R8.3-05), so it must be decoding.
+            next_->Start();
             gapless_armed_.store(true, std::memory_order_release);
             xfade_active_.store(false, std::memory_order_release);
             if (!has_primary_.load(std::memory_order_acquire) || !primary_ ||
@@ -1447,6 +1450,7 @@ private:
         RealtimeGate::Write publication(gate_);
         if (IncomingStemCountUnlocked() <= 0) return;
         if (crossfade_ms <= 0) {
+            StartIncomingStemsUnlocked();  // see BeginTransition: a rebuild stops these workers
             stem_gapless_armed_.store(true, std::memory_order_release);
             // Only a graph that has already played out joins here; otherwise the
             // callback joins at the last decoded sample (frame-exact, BN-082).
