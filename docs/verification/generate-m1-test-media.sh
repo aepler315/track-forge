@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Generates the D1 emulator test library (docs/verification/2026-11-17-m1-emulator.md) in $1.
-# Needs ffmpeg, metaflac and python with mutagen. Then: adb push <dir> /sdcard/Music/tf-test
+# Needs ffmpeg (with libmp3lame, libopus and libvorbis), metaflac, and python with mutagen and numpy. Then: adb push <dir> /sdcard/Music/tf-test
 set -euo pipefail
 OUT="${1:?usage: generate-m1-test-media.sh <new output dir>}"
 mkdir -p "$OUT"
