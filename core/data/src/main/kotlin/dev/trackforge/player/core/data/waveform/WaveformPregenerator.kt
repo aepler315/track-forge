@@ -25,7 +25,7 @@ class DefaultWaveformPregenerator @Inject constructor(
         val stereo = settings.observeValue(SettingsKeys.WAVEFORM_LR_SPLIT).first()
             .toBooleanStrictOrNull() ?: false
         for (song in songs) {
-            if (song.missing || song.isCueSource || song.docUri.isBlank()) continue
+            if (song.missing || song.excluded || song.isCueSource || song.docUri.isBlank()) continue
             try {
                 repository.loadPeaks(song, stereo)
             } catch (t: Throwable) {

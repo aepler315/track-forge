@@ -72,4 +72,6 @@ internal fun AppDatabase.scanner(
     waveformPregenerator = waveformPregenerator,
     rootAccess = rootAccess,
     transactions = transactions,
+    songTagValueDao = songTagValueDao(),
+    folderRuleDao = folderRuleDao(),
 )

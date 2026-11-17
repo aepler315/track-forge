@@ -4,6 +4,7 @@ import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.PrivacyFilter
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.privacy.PrivacyController
+import dev.trackforge.player.core.model.PlayEndReason
 import dev.trackforge.player.core.model.VariantMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
@@ -120,6 +121,11 @@ class ListenRecorder @Inject constructor(
                     contextType = contextType,
                     contextId = contextId,
                     sessionId = sessionId,
+                    endReason = when (reason) {
+                        ListenEndReason.NATURAL -> PlayEndReason.NATURAL
+                        ListenEndReason.SKIP -> PlayEndReason.SKIP
+                        ListenEndReason.STOP -> PlayEndReason.STOP
+                    },
                     incognito = privacyNow.incognito,
                 ),
             )

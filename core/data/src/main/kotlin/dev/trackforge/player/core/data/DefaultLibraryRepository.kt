@@ -15,6 +15,11 @@ import dev.trackforge.player.core.database.dao.StemDao
 import dev.trackforge.player.core.database.dao.StemSetDao
 import dev.trackforge.player.core.database.dao.VariantDao
 import dev.trackforge.player.core.model.Folder
+import dev.trackforge.player.core.model.CompilationMode
+import dev.trackforge.player.core.model.FolderRule
+import dev.trackforge.player.core.model.TagMaskJson
+import dev.trackforge.player.core.database.dao.FolderRuleDao
+import dev.trackforge.player.core.data.scan.RootAccess
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootAvailability
 import dev.trackforge.player.core.model.RootKeys
@@ -42,6 +47,10 @@ class DefaultLibraryRepository @Inject constructor(
     private val savedMixDao: SavedMixDao,
     private val stemProfileDao: StemProfileDao,
     private val fileTreeSource: FileTreeSource,
+    /** Releases the persisted tree grant on Remove (§5 R5-21, BN-066). */
+    private val rootAccess: RootAccess = RootAccess.AlwaysAvailable,
+    /** §4 folder_rules: every folder-rule edit is written through (null in fake-DAO tests). */
+    private val folderRuleDao: FolderRuleDao? = null,
 ) : LibraryRepository {
     override fun observeRoots(): Flow<List<Root>> = rootDao.observeAll()
     override fun observeFoldersInRoot(rootId: Long): Flow<List<Folder>> = folderDao.observeByRoot(rootId)
@@ -85,6 +94,7 @@ class DefaultLibraryRepository @Inject constructor(
                 existing.copy(
                     treeUri = keyed.treeUri,
                     enabled = true,
+                    removed = false,
                     availability = RootAvailability.OK,
                 ),
             )
@@ -94,10 +104,14 @@ class DefaultLibraryRepository @Inject constructor(
     }
 
     override suspend fun removeRoot(rootId: Long) {
-        // Soft-disable (§5 R5-21): SONG_ROOT_ENABLED hides the rows; nothing is deleted, the
-        // per-root variant mapping is kept, and the persisted grant is kept so re-enabling
-        // works without a re-pick (BN-066).
-        rootDao.setEnabled(rootId, false)
+        // Soft-disable (§5 R5-21): SONG_ROOT_ENABLED hides the rows; nothing is deleted and the
+        // per-root variant mapping is kept. `removed` hides the row from Music roots, and the
+        // persisted grant is released (re-adding the tree re-grants it and clears `removed`).
+        val root = rootDao.getById(rootId) ?: return
+        rootDao.markRemoved(rootId)
+        // A tree registered twice (another live row on the same URI) keeps its grant.
+        val shared = rootDao.getAll().any { it.id != rootId && !it.removed && it.treeUri == root.treeUri }
+        if (!shared) rootAccess.release(root.treeUri)
     }
 
     override suspend fun rebindRoot(rootId: Long, treeUri: String): Boolean {
@@ -111,6 +125,7 @@ class DefaultLibraryRepository @Inject constructor(
                 rootKey = identity?.rootKey ?: root.rootKey,
                 volumeUuid = identity?.volumeUuid ?: root.volumeUuid,
                 enabled = true,
+                removed = false,
                 availability = RootAvailability.OK,
             ),
         )
@@ -141,6 +156,25 @@ class DefaultLibraryRepository @Inject constructor(
 
     override suspend fun updateFolder(folder: Folder) {
         folderDao.upsert(folder)
+        writeFolderRule(folder)
+    }
+
+    /**
+     * §4 folder_rules write-through: the rule is stored by (rootKey, relPath) so it survives
+     * folder-row regeneration and root re-add. A rule back at defaults deletes its row.
+     */
+    private suspend fun writeFolderRule(folder: Folder) {
+        val dao = folderRuleDao ?: return
+        val rootKey = rootDao.getById(folder.rootId)?.rootKey ?: return
+        val rule = FolderRule(
+            rootKey = rootKey,
+            relPath = folder.relPath,
+            flags = folder.flags,
+            flagsRecursive = folder.flagsRecursive,
+            tagMask = TagMaskJson.encode(folder.disabledTagFields),
+            compilationMode = folder.compilationMode.takeIf { it != CompilationMode.AUTO },
+        )
+        if (rule.isDefault) dao.delete(rootKey, folder.relPath) else dao.upsert(rule)
     }
 
     /** Stems of a song's set; empty when the set's STEMS root is disabled (§19.1 per-root enable). */

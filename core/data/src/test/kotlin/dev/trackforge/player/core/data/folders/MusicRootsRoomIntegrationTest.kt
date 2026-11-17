@@ -49,8 +49,17 @@ class MusicRootsRoomIntegrationTest {
             fileTreeSource = object : FileTreeSource {
                 override suspend fun listChildren(treeUri: String) = emptyList<FileTreeEntry>()
             },
+            rootAccess = object : dev.trackforge.player.core.data.scan.RootAccess {
+                override suspend fun check(root: Root) = dev.trackforge.player.core.model.RootAvailability.OK
+                override fun release(treeUri: String) {
+                    released += treeUri
+                }
+            },
+            folderRuleDao = db.folderRuleDao(),
         )
     }
+
+    private val released = mutableListOf<String>()
 
     @After
     fun tearDown() {
@@ -179,5 +188,57 @@ class MusicRootsRoomIntegrationTest {
             Root(type = RootType.MAIN, treeUri = "content://com.example.cloud/tree/abc%2Fdef"),
         )
         assertThat(db.rootDao().getById(id)!!.rootKey).isEqualTo("com.example.cloud:abc/def")
+    }
+
+    @Test
+    fun `remove marks the root removed, releases its grant, and re-adding the tree restores it`() = runBlocking<Unit> {
+        val tree = "content://com.android.externalstorage.documents/tree/primary%3AMusic"
+        val id = repository.addRoot(MusicRoots.append(emptyList(), tree, RootType.MAIN))
+
+        repository.removeRoot(id)
+
+        val removed = db.rootDao().getById(id)!!
+        assertThat(removed.removed).isTrue()
+        assertThat(removed.enabled).isFalse()
+        assertThat(released).containsExactly(tree)
+
+        val again = repository.addRoot(MusicRoots.append(db.rootDao().getAll(), tree, RootType.MAIN))
+        assertThat(again).isEqualTo(id)
+        val restored = db.rootDao().getById(id)!!
+        assertThat(restored.removed).isFalse()
+        assertThat(restored.enabled).isTrue()
+    }
+
+    @Test
+    fun `disabling a root keeps it listed and keeps its grant`() = runBlocking<Unit> {
+        val id = repository.addRoot(Root(type = RootType.MAIN, treeUri = "main"))
+        repository.addRoot(db.rootDao().getById(id)!!.copy(enabled = false))
+        assertThat(db.rootDao().getById(id)!!.removed).isFalse()
+        assertThat(released).isEmpty()
+    }
+
+    @Test
+    fun `folder rule edits are written through to folder_rules by rootKey and relPath`() = runBlocking<Unit> {
+        val tree = "content://com.android.externalstorage.documents/tree/primary%3AMusic"
+        val rootId = repository.addRoot(MusicRoots.append(emptyList(), tree, RootType.MAIN))
+        val folderId = db.folderDao().upsert(dev.trackforge.player.core.model.Folder(rootId = rootId, relPath = "A/B"))
+        val folder = db.folderDao().getById(folderId)!!
+
+        repository.updateFolder(
+            folder.copy(
+                flags = dev.trackforge.player.core.model.FolderFlag.EXCL_STATS.bit,
+                disabledTagFields = setOf(dev.trackforge.player.core.model.TagMaskField.YEAR),
+                compilationMode = dev.trackforge.player.core.model.CompilationMode.ALWAYS,
+            ),
+        )
+        val rule = db.folderRuleDao().get("primary:Music", "A/B")!!
+        assertThat(rule.flags).isEqualTo(dev.trackforge.player.core.model.FolderFlag.EXCL_STATS.bit)
+        assertThat(dev.trackforge.player.core.model.TagMaskJson.decode(rule.tagMask))
+            .containsExactly(dev.trackforge.player.core.model.TagMaskField.YEAR)
+        assertThat(rule.compilationMode).isEqualTo(dev.trackforge.player.core.model.CompilationMode.ALWAYS)
+
+        // Back to defaults: the rule row goes away.
+        repository.updateFolder(folder)
+        assertThat(db.folderRuleDao().get("primary:Music", "A/B")).isNull()
     }
 }

@@ -26,6 +26,12 @@ import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootAvailability
 import dev.trackforge.player.core.model.RootType
 import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.model.SongTagValue
+import dev.trackforge.player.core.model.RatingSource
+import dev.trackforge.player.core.model.FolderRule
+import dev.trackforge.player.core.model.TagMaskJson
+import dev.trackforge.player.core.database.dao.SongTagValueDao
+import dev.trackforge.player.core.database.dao.FolderRuleDao
 import dev.trackforge.player.core.model.Stem
 import dev.trackforge.player.core.model.StemRegistryEntry
 import dev.trackforge.player.core.model.StemSet
@@ -97,6 +103,8 @@ data class ScanReport(
     val tagReads: Int,
     val markedMissing: Int,
     val moved: Int,
+    /** §5 [R5-19]: rows newly marked rule-excluded (hidden, not missing). */
+    val markedExcluded: Int = 0,
 )
 
 /**
@@ -173,6 +181,7 @@ private class ScanSession(
 ) {
     var tagReads = 0
     var markedMissing = 0
+    var markedExcluded = 0
     var moved = 0
     val skippedRoots = LinkedHashMap<Long, RootAvailability?>()
 }
@@ -200,6 +209,10 @@ class FolderScanner @Inject constructor(
     private val waveformPregenerator: WaveformPregenerator = WaveformPregenerator { },
     private val rootAccess: RootAccess = RootAccess.AlwaysAvailable,
     private val transactions: ScanTransactionRunner = ScanTransactionRunner.Direct,
+    /** §4 `song_tag_values`, kept in step with every song write (null in fake-DAO tests). */
+    private val songTagValueDao: SongTagValueDao? = null,
+    /** §4 `folder_rules`: seeds regenerated folder rows so rules survive regeneration (null in tests). */
+    private val folderRuleDao: FolderRuleDao? = null,
 ) {
 
     /**
@@ -256,7 +269,7 @@ class FolderScanner @Inject constructor(
 
         val playable = enumeratedMain
             .flatMap { songDao.getByRootForScan(it.id) }
-            .filter { !it.missing && !it.isCueSource }
+            .filter { !it.missing && !it.excluded && !it.isCueSource }
         waveformPregenerator.pregenerate(playable)
 
         return ScanReport(
@@ -265,6 +278,7 @@ class FolderScanner @Inject constructor(
             tagReads = session.tagReads,
             markedMissing = session.markedMissing,
             moved = session.moved,
+            markedExcluded = session.markedExcluded,
         )
     }
 
@@ -329,7 +343,8 @@ class FolderScanner @Inject constructor(
     ): Boolean {
         val settings = session.settings
         val existingRows = songDao.getByRootForScan(root.id)
-        val walk = enumerate(root, settings.filter, session, hadContent = existingRows.any { !it.missing }) ?: return false
+        val walk = enumerate(root, settings.filter, session, hadContent = existingRows.any { !it.missing && !it.excluded })
+            ?: return false
 
         val byIdentity = HashMap<Pair<String, Int>, Song>()
         val byDocUri = HashMap<String, Song>()
@@ -339,7 +354,8 @@ class FolderScanner @Inject constructor(
         }
         val existingById = existingRows.associateBy { it.id }
 
-        val folders = FolderCache(root.id, folderDao.getByRoot(root.id))
+        val rules = folderRuleDao?.let { dao -> root.rootKey?.let { dao.getByRootKey(it) } }
+        val folders = FolderCache(root, folderDao.getByRoot(root.id), rules)
 
         // Stem-pack dirs under a MAIN tree (Artist/Album/Song/drums.flac) must never become songs.
         val stemPackDirs = detectStemPackDirs(walk.files, session.knownStemNames)
@@ -370,7 +386,8 @@ class FolderScanner @Inject constructor(
         // with a freshly inserted identity (BN-044).
         val tagCache = HashMap<String, ExtractedTags?>()
         val claimed = pending.mapNotNullTo(HashSet()) { it.existing?.id }
-        val vanished = existingRows.filter { it.cueTrackNo == 0 && !it.missing && it.id !in claimed }
+        // Rule-excluded rows are not move candidates: their files are usually still there (R5-19).
+        val vanished = existingRows.filter { it.cueTrackNo == 0 && !it.missing && !it.excluded && it.id !in claimed }
         if (vanished.isNotEmpty()) {
             val sizes = vanished.mapTo(HashSet()) { it.fileSize }
             val fresh = pending.filter { it.existing == null && it.node.size in sizes }
@@ -425,6 +442,8 @@ class FolderScanner @Inject constructor(
         // Persist, one transaction per folder (§5 R5-12 incremental commits).
         val seenIds = HashSet<Long>()
         val present = HashMap<String, Song>() // relPath → row (cueTrackNo 0) as written this scan
+        // R5-19: portable relPaths dropped by the minimum-duration rule in this scan.
+        val durationExcluded = HashSet<String>()
         var done = 0
         progress(0, pending.size)
         for ((folderRelPath, files) in pending.groupBy { parentOf(it.node.relPath) }) {
@@ -437,7 +456,10 @@ class FolderScanner @Inject constructor(
             transactions.run {
                 val folder = folders.getOrCreate(folderRelPath)
                 for (file in files) {
-                    persistMainFile(root, file, folder, folders, tagsFor[file.node.docUri], imagesByFolder, byIdentity, session, seenIds, present)
+                    persistMainFile(
+                        root, file, folder, folders, tagsFor[file.node.docUri], imagesByFolder, byIdentity, session,
+                        seenIds, present, durationExcluded,
+                    )
                 }
             }
             done += files.size
@@ -452,8 +474,22 @@ class FolderScanner @Inject constructor(
         }
 
         // Reconciliation (§5 R5-17): this root enumerated successfully, so anything it holds that
-        // this scan did not see is missing. Rows are kept, never deleted (R5-20).
-        val toMark = existingRows.filter { !it.missing && it.id !in seenIds }.map { it.id }
+        // this scan did not see is missing — unless a scanner rule dropped it, which makes it
+        // excluded instead (R5-19: hidden, absent from Health, user data kept). Rows are kept,
+        // never deleted (R5-20). Rows already missing (BN-067) are reclassified too.
+        val unseen = existingRows.filter { it.id !in seenIds }
+        val (ruled, gone) = unseen.partition { row ->
+            val relPath = row.relPath
+            relPath != null && row.rootId == root.id && (relPath in durationExcluded || walk.isRuleExcluded(relPath))
+        }
+        val toExclude = ruled.filter { !it.excluded }.map { it.id }
+        if (toExclude.isNotEmpty()) {
+            Timber.i("Marking %d songs rule-excluded under root %d", toExclude.size, root.id)
+            toExclude.chunked(SQL_CHUNK).forEach { songDao.markExcluded(it) }
+            session.markedExcluded += toExclude.size
+        }
+        ruled.forEach { session.index.setMissing(it.id, true) }
+        val toMark = gone.filter { !it.missing }.map { it.id }
         if (toMark.isNotEmpty()) {
             Timber.i("Marking %d songs missing under root %d", toMark.size, root.id)
             toMark.chunked(SQL_CHUNK).forEach { songDao.markMissing(it) }
@@ -477,6 +513,7 @@ class FolderScanner @Inject constructor(
         session: ScanSession,
         seenIds: MutableSet<Long>,
         present: MutableMap<String, Song>,
+        durationExcluded: MutableSet<String>,
     ) {
         val settings = session.settings
         val node = file.node
@@ -485,11 +522,14 @@ class FolderScanner @Inject constructor(
         if (file.unchanged && existing != null) {
             // Quick-scan fast path: no tag read, no row rebuild. Still "seen" for reconciliation,
             // and the docUri cache / missing flag are refreshed (a re-picked tree changes URIs).
-            if (!settings.filter.passesMinimumDuration(existing.durationMs)) return
+            if (!settings.filter.passesMinimumDuration(existing.durationMs)) {
+                durationExcluded += file.relPath
+                return
+            }
             var row = existing
-            if (existing.docUri != node.docUri || existing.missing) {
+            if (existing.docUri != node.docUri || existing.missing || existing.excluded) {
                 songDao.refreshPresent(existing.id, node.docUri)
-                row = existing.copy(docUri = node.docUri, missing = false)
+                row = existing.copy(docUri = node.docUri, missing = false, excluded = false)
                 session.index.setMissing(existing.id, false)
             }
             seenIds += row.id
@@ -497,7 +537,10 @@ class FolderScanner @Inject constructor(
             return
         }
 
-        if (tags != null && !settings.filter.passesMinimumDuration(tags.durationMs)) return
+        if (tags != null && !settings.filter.passesMinimumDuration(tags.durationMs)) {
+            durationExcluded += file.relPath
+            return
+        }
 
         val folderRelPath = parentOf(node.relPath)
         val fileName = node.relPath.substringAfterLast('/')
@@ -580,6 +623,8 @@ class FolderScanner @Inject constructor(
             // into browse between this write and the cue pass (cue-embedded-and-robustness).
             isCueSource = settings.preferCueSplit && settings.hideCueSource && existing?.isCueSource == true,
             rating = existing?.rating ?: 0,
+            ratingSource = existing?.ratingSource ?: RatingSource.TAG,
+            ratingUpdatedAt = existing?.ratingUpdatedAt,
             favorite = existing?.favorite ?: false,
             addedAt = existing?.addedAt ?: System.currentTimeMillis(),
             artSource = artSource,
@@ -630,6 +675,13 @@ class FolderScanner @Inject constructor(
      * found by identity; a defensive re-lookup covers a row that appeared since the prefetch.
      */
     private suspend fun writeSong(song: Song, existing: Song?): Long {
+        val id = upsertSong(song, existing)
+        // §4 song_tag_values follow the scalar display columns in the same transaction (R5-28).
+        songTagValueDao?.replaceForSong(id, SongTagValue.fromScalars(song.copy(id = id)))
+        return id
+    }
+
+    private suspend fun upsertSong(song: Song, existing: Song?): Long {
         if (existing != null) {
             songDao.upsert(song.copy(id = existing.id))
             return existing.id
@@ -743,6 +795,8 @@ class FolderScanner @Inject constructor(
                         cueEndMs = track.endMs,
                         artSource = sourceSong.artSource,
                         rating = existing?.rating ?: 0,
+                        ratingSource = existing?.ratingSource ?: RatingSource.TAG,
+                        ratingUpdatedAt = existing?.ratingUpdatedAt,
                         favorite = existing?.favorite ?: false,
                         addedAt = existing?.addedAt ?: System.currentTimeMillis(),
                         fileMtime = sourceNode.mtime,
@@ -853,8 +907,12 @@ class FolderScanner @Inject constructor(
                 )
                 val existing = byRelPath[relPath] ?: byDocUri[node.docUri]
                 val mainId = resolveMainSongId(normKey, root, existing?.songId, session)
+                // §5 R5-10 quick diff (BN-069): same docUri, a known duration, and — once recorded
+                // — the same (size, mtime). A pre-v11 row without a stat keeps the old rule and has
+                // its stat recorded below without a tag read.
                 val skip = mainId != null && session.mode == ScanMode.QUICK && existing != null &&
-                    existing.songId == mainId && existing.docUri == node.docUri && existing.durationMs != null
+                    existing.songId == mainId && existing.docUri == node.docUri && existing.durationMs != null &&
+                    existing.statUnchanged(node)
                 val tags = if (mainId == null || skip) null else extractTags(node.docUri, session)
                 InstrumentalFile(node, relPath, mainId, existing, skip, tags)
             }
@@ -868,7 +926,13 @@ class FolderScanner @Inject constructor(
                     }
                     // Matched (possibly after its main appeared on a later scan): clear any orphan flag.
                     session.health.clear(HealthIssueType.ORPHAN_INSTRUMENTAL, node.docUri)
-                    if (file.skip) continue
+                    if (file.skip) {
+                        val old = file.existing
+                        if (old != null && (old.fileSize == null || old.fileMtime == null)) {
+                            variantDao.setFileStat(old.songId, old.type, node.size, node.mtime)
+                        }
+                        continue
+                    }
                     val duration = file.tags?.durationMs
                     if (duration != null && !settings.filter.passesMinimumDuration(duration)) continue
                     variantDao.upsert(
@@ -882,6 +946,8 @@ class FolderScanner @Inject constructor(
                             status = VariantStatus.OK,
                             rootId = root.id,
                             relPath = file.relPath,
+                            fileSize = node.size,
+                            fileMtime = node.mtime,
                         ),
                     )
                 }
@@ -958,12 +1024,15 @@ class FolderScanner @Inject constructor(
 
             val existingSet = setsBySong[mainId]
             val existingStems = existingSet?.let { stemsBySet[it.id] }.orEmpty()
-            val winnerPaths = winners.mapTo(HashSet()) { portableRelPath(it.first.relPath) }
+            val winnerNodes = winners.associate { portableRelPath(it.first.relPath) to it.first }
             val unchanged = session.mode == ScanMode.QUICK &&
                 existingSet != null &&
                 existingSet.dirDocUri == dirNode.docUri &&
                 existingStems.size == winners.size &&
-                existingStems.all { it.relPath in winnerPaths && it.durationMs != null }
+                existingStems.all { stem ->
+                    val node = stem.relPath?.let(winnerNodes::get)
+                    node != null && stem.durationMs != null && stem.statUnchanged(node)
+                }
             val durations = if (unchanged) {
                 emptyMap()
             } else {
@@ -976,7 +1045,15 @@ class FolderScanner @Inject constructor(
                     session.health.flag(HealthIssueType.UNMATCHED_STEM_FILE, file.docUri, file.relPath, root.id, mainId)
                 }
                 for ((file, _, _) in winners) session.health.clear(HealthIssueType.UNMATCHED_STEM_FILE, file.docUri)
-                if (unchanged) return@run
+                if (unchanged) {
+                    // Pre-v11 stems get their quick-diff stat recorded without a tag read (BN-069).
+                    for (stem in existingStems) {
+                        if (stem.fileSize != null && stem.fileMtime != null) continue
+                        val node = stem.relPath?.let(winnerNodes::get) ?: continue
+                        stemDao.setFileStat(stem.id, node.size, node.mtime)
+                    }
+                    return@run
+                }
 
                 val stemSetId = stemSetDao.upsert(
                     StemSet(
@@ -996,6 +1073,8 @@ class FolderScanner @Inject constructor(
                         durationMs = durations[file.docUri],
                         fileOrder = index,
                         relPath = portableRelPath(file.relPath),
+                        fileSize = file.size,
+                        fileMtime = file.mtime,
                     )
                 }
                 stemDao.deleteByStemSet(stemSetId)
@@ -1005,6 +1084,19 @@ class FolderScanner @Inject constructor(
         }
         rootDao.markEnumerated(root.id, System.currentTimeMillis())
         return true
+    }
+
+    /** §5 R5-10: unchanged by (size, mtime); a row with no recorded stat (pre-v11) passes. */
+    private fun Variant.statUnchanged(node: TreeNode): Boolean {
+        val size = fileSize ?: return true
+        val mtime = fileMtime ?: return true
+        return ScanDiff.isUnchanged(size, mtime, node.size, node.mtime)
+    }
+
+    private fun Stem.statUnchanged(node: TreeNode): Boolean {
+        val size = fileSize ?: return true
+        val mtime = fileMtime ?: return true
+        return ScanDiff.isUnchanged(size, mtime, node.size, node.mtime)
     }
 
     private fun resolveCanonicalStemName(name: String, registry: List<StemRegistryEntry>): String? =
@@ -1025,9 +1117,13 @@ class FolderScanner @Inject constructor(
     }
 
     /** One root's folder rows, keyed by relPath and id; created on demand (no per-file lookups). */
-    private inner class FolderCache(private val rootId: Long, rows: List<Folder>) {
+    private inner class FolderCache(root: Root, rows: List<Folder>, rules: List<FolderRule>? = null) {
+        private val rootId = root.id
         private val byRelPath = rows.associateByTo(HashMap()) { it.relPath }
         private val byId = rows.associateByTo(HashMap()) { it.id }
+
+        /** §4 folder_rules by relPath: a regenerated folder row starts with its stored rule. */
+        private val rulesByRelPath = rules.orEmpty().associateBy { it.relPath }
 
         fun all(): List<Folder> = byId.values.toList()
 
@@ -1035,7 +1131,16 @@ class FolderScanner @Inject constructor(
             byRelPath[relPath]?.let { return it }
             val parentRelPath = parentOf(relPath)
             val parent = if (relPath.isNotEmpty() && parentRelPath != relPath) getOrCreate(parentRelPath) else null
-            val folder = Folder(rootId = rootId, relPath = relPath, parentId = parent?.id)
+            val rule = rulesByRelPath[relPath]
+            val folder = Folder(
+                rootId = rootId,
+                relPath = relPath,
+                parentId = parent?.id,
+                flags = rule?.flags ?: 0,
+                flagsRecursive = rule?.flagsRecursive ?: 0,
+                disabledTagFields = TagMaskJson.decode(rule?.tagMask),
+                compilationMode = rule?.compilationMode ?: CompilationMode.AUTO,
+            )
             val inserted = folderDao.upsert(folder)
             val id = if (inserted > 0) inserted else folderDao.findByRelPath(rootId, relPath)?.id ?: inserted
             val created = folder.copy(id = id)
