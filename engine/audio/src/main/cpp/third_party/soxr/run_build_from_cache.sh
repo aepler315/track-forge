@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CACHE="/mnt/c/Users/aeple/Development/midi-music/track-forge/.cache/ffmpeg-build"
-FFDIR="/mnt/c/Users/aeple/Development/midi-music/track-forge/engine/audio/src/main/cpp/third_party/soxr"
-export ANDROID_NDK="${CACHE}/android-ndk-r28c"
+# Paths derive from this script's location (BN-250 removed the hard-coded owner paths).
+FFDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "${FFDIR}/../../../../../../.." && pwd)"
+CACHE="${FFMPEG_BUILD_CACHE:-${REPO}/.cache/ffmpeg-build}"
+export ANDROID_NDK="${ANDROID_NDK:-${CACHE}/android-ndk-r28c}"
+export SOXR_TARBALL="${SOXR_TARBALL:-${CACHE}/soxr-0.1.3.tar.gz}"
 
 # Portable cmake
 if [[ ! -x "${HOME}/tools/cmake/bin/cmake" ]]; then

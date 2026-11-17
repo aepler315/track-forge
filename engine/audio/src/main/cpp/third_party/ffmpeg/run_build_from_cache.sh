@@ -1,41 +1,24 @@
 #!/usr/bin/env bash
-# Build LGPL libffmpeg.so using Windows-extracted NDK/FFmpeg under .cache.
+# Build LGPL libffmpeg.so from WSL using the Linux NDK r28c and the FFmpeg tarball kept in the
+# repository's git-ignored download cache (<repo>/.cache/ffmpeg-build, or $FFMPEG_BUILD_CACHE).
+# Scratch goes to an ext4 directory ($FFMPEG_WORK, default ~/.cache/trackforge-ffmpeg) because
+# building on a /mnt drive is several times slower. Only prebuilts/ and symbols/ are written here.
 set -euo pipefail
 
-CACHE="/mnt/c/Users/aeple/Development/midi-music/track-forge/.cache/ffmpeg-build"
-FFDIR="/mnt/c/Users/aeple/Development/midi-music/track-forge/engine/audio/src/main/cpp/third_party/ffmpeg"
-export ANDROID_NDK="${CACHE}/android-ndk-r28c"
+FFDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "${FFDIR}/../../../../../../.." && pwd)"
+CACHE="${FFMPEG_BUILD_CACHE:-${REPO}/.cache/ffmpeg-build}"
+export ANDROID_NDK="${ANDROID_NDK:-${CACHE}/android-ndk-r28c}"
+export FFMPEG_TARBALL="${FFMPEG_TARBALL:-${CACHE}/ffmpeg-7.1.1.tar.xz}"
+export FFMPEG_WORK="${FFMPEG_WORK:-${HOME}/.cache/trackforge-ffmpeg}"
 
-if [[ ! -d "${ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64" ]]; then
-  echo "ERROR: NDK not found at ${ANDROID_NDK}" >&2
-  exit 1
-fi
-
-# Ensure clang is executable (NTFS extract often drops +x).
 BIN="${ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin"
-chmod -R a+x "${BIN}" 2>/dev/null || true
 if [[ ! -x "${BIN}/clang" ]]; then
-  # Last resort: invoke via bash won't work for shebang; try fixing one file
-  chmod a+x "${BIN}/"* 2>/dev/null || true
-fi
-if [[ ! -x "${BIN}/clang" ]]; then
-  echo "ERROR: cannot execute ${BIN}/clang — copy NDK to ext4 \$HOME if NTFS blocks +x" >&2
-  ls -la "${BIN}/clang" || true
+  echo "ERROR: cannot execute ${BIN}/clang; extract android-ndk-r28c-linux.zip to ext4 if NTFS blocks +x" >&2
   exit 1
-fi
-
-if [[ ! -f "${FFDIR}/.src/ffmpeg-7.1.1/configure" ]]; then
-  mkdir -p "${FFDIR}/.src"
-  tar -C "${FFDIR}/.src" -xf "${CACHE}/ffmpeg-7.1.1.tar.xz"
-fi
-
-export PATH="${HOME}/tools:${PATH}"
-cd "${FFDIR}"
-chmod +x build_android_lgpl.sh
-
-if [[ $# -eq 0 ]]; then
-  set -- arm64-v8a x86_64
 fi
 
 echo "ANDROID_NDK=${ANDROID_NDK}"
-./build_android_lgpl.sh "$@"
+echo "FFMPEG_TARBALL=${FFMPEG_TARBALL}"
+echo "FFMPEG_WORK=${FFMPEG_WORK}"
+bash "${FFDIR}/build_android_lgpl.sh" "$@"
