@@ -222,7 +222,11 @@ private fun TrackForgeNavHost(
         setupChecked = true
         val roots = library.observeRoots().first()
         val completed = settings.observeValue(SettingsKeys.SETUP_COMPLETED).first()
-        if (SetupFlow.shouldAutoOpen(roots, completed)) open(SETUP_ROUTE)
+        if (SetupFlow.shouldAutoOpen(roots, completed)) {
+            // The NavHost graph is set during composition; wait for its first entry before navigating.
+            navController.currentBackStackEntryFlow.first()
+            open(SETUP_ROUTE)
+        }
     }
     val onAddMusic = { open(TopLevelDestination.MusicFolders.route) }
 
