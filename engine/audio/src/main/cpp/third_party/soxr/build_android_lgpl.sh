@@ -26,7 +26,7 @@
 # Outputs (tracked in git):
 #   prebuilts/<abi>/libsoxr.so         stripped, SONAME libsoxr.so, 16 KB LOAD alignment, build ID
 #   prebuilts/<abi>/LICENCE            soxr licence text
-#   prebuilts/<abi>/SOXR_BUILD.txt     effective engine flags; read by :app:verifyNativeLicences
+#   prebuilts/<abi>/SOXR_BUILD.txt     effective engine flags; read by :app:verify<Variant>NativePackaging
 #   include/soxr.h
 set -euo pipefail
 
@@ -165,7 +165,7 @@ build_abi() {
   fi
 
   {
-    echo "# Written by build_android_lgpl.sh; checked by :app:verifyNativeLicences (BN-190)."
+    echo "# Written by build_android_lgpl.sh; checked by :app:verify<Variant>NativePackaging (BN-190)."
     echo "soxr.version=${SOXR_VERSION}"
     echo "soxr.sha256=${SOXR_SHA256}"
     echo "ndk=${EXPECTED_NDK}"

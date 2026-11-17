@@ -1,4 +1,4 @@
-# Written by build_android_lgpl.sh; checked by :app:verifyNativeLicences (BN-190).
+# Written by build_android_lgpl.sh; checked by :app:verify<Variant>NativePackaging (BN-190).
 soxr.version=0.1.3
 soxr.sha256=db6ca1b1e8405c6ef92f8294fc123d910abf0a114003b3f0f13fa57a95fd62d0
 ndk=28.2.13676358

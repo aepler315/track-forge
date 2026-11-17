@@ -19,6 +19,6 @@ chmod -R a+x "${ANDROID_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin" 2>/dev/n
 cd "${FFDIR}"
 chmod +x build_android_lgpl.sh
 if [[ $# -eq 0 ]]; then
-  set -- arm64-v8a armeabi-v7a x86_64 x86
+  set -- arm64-v8a armeabi-v7a x86_64  # R1-05: x86 is not shipped
 fi
 ./build_android_lgpl.sh "$@"

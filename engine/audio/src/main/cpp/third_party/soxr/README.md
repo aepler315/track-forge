@@ -25,7 +25,7 @@ SIMD (§2 [R2-17], [RB-10], BN-190):
 - `WITH_CR32=OFF` drops the scalar single-precision engine, so Fast (QQ) and Balanced (MQ)
   always run `cr32s` (NEON or SSE). Audiophile (VHQ) stays scalar double by design (A-076).
 - The script fails unless `soxr-config.h` has `WITH_CR32S 1` and `WITH_CR32 0`, and records the
-  flags in `prebuilts/<abi>/SOXR_BUILD.txt`. `:app:verifyNativeLicences` re-checks that file and
+  flags in `prebuilts/<abi>/SOXR_BUILD.txt`. `:app:verify<Variant>NativePackaging` re-checks that file and
   the engine names compiled into each packaged `libsoxr.so`.
 
 ## Layout
