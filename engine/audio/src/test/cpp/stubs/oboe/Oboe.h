@@ -5,6 +5,10 @@
 #include <atomic>
 #include <cstdint>
 #include <set>
+#include <ctime>
+#ifndef CLOCK_MONOTONIC
+#define CLOCK_MONOTONIC 1
+#endif
 namespace oboe {
 constexpr int32_t kUnspecified = 0;
 enum class DataCallbackResult { Continue };
@@ -17,11 +21,15 @@ enum class StreamState { Uninitialized = 0, Open = 2, Starting = 3, Started = 4,
 template <typename T> class ResultWithValue {
 public:
  ResultWithValue(T value) : value_(value) {}
+ ResultWithValue(Result error) : value_(), error_(error) {}
  T value() const { return value_; }
- Result error() const { return Result::OK; }
+ Result error() const { return error_; }
 private:
  T value_;
+ Result error_ = Result::OK;
 };
+/** Oboe's FrameTimestamp: the frame presented at CLOCK_MONOTONIC [timestamp] ns. */
+struct FrameTimestamp { int64_t position = 0; int64_t timestamp = 0; };
 class AudioStream;
 struct AudioStreamDataCallback { virtual ~AudioStreamDataCallback() = default; virtual DataCallbackResult onAudioReady(AudioStream*, void*, int32_t) = 0; };
 struct AudioStreamErrorCallback {
@@ -42,6 +50,9 @@ inline int opens = 0;
 inline bool grantNoPerfMode = false;
 /** BN-216: when set, requestStart on a started stream fails with ErrorInvalidState, as AAudio does. */
 inline bool rejectRestart = false;
+/** §8.3a scripted presentation timestamp (stream frame, CLOCK_MONOTONIC ns); off = ErrorInvalidState. */
+inline bool timestampAvailable = false;
+inline int64_t timestampFrame = 0, timestampNs = 0;
 class AudioStream {
 public:
  int rate = 48000;
@@ -65,6 +76,10 @@ public:
   return Result::OK;
  }
  Result requestPause() { state = StreamState::Paused; return Result::OK; }
+ ResultWithValue<FrameTimestamp> getTimestamp(int /*clockId*/) {
+  if (!timestampAvailable) return ResultWithValue<FrameTimestamp>(Result::ErrorInvalidState);
+  return ResultWithValue<FrameTimestamp>(FrameTimestamp{timestampFrame, timestampNs});
+ }
  Result stop() { return Result::OK; }
  Result close() { return Result::OK; }
 };

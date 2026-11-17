@@ -110,6 +110,10 @@ if(UNIX)
 endif()
 add_test(NAME spectrum_tap COMMAND spectrum_tests)
 
+# §8.3b transport event ring (BN-232) and mid-track decode errors (BN-231), offline harness.
+tf_engine_test(transport_event_tests transport_event_tests.cpp)
+add_test(NAME transport_events COMMAND transport_event_tests)
+
 # BN-216: Play on an already-running stream (after the last natural end) is not an output failure.
 tf_engine_test(start_state_tests start_state_tests.cpp)
 add_test(NAME start_state COMMAND start_state_tests)

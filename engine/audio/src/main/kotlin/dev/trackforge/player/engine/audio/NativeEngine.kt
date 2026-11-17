@@ -293,6 +293,26 @@ object NativeEngine {
     fun clearLoop() = nativeClearLoop()
     fun loopWrapCount(): Long = nativeLoopWrapCount()
 
+    /**
+     * §8.3b [R8.3b-01] typed transport events (BN-232): drains up to `out.size / EVENT_FIELDS`
+     * events, oldest first, [EVENT_FIELDS] longs each (seq, type, frame, presentationNs, token,
+     * arg0, arg1, arg2; see `transport_events.h`). Returns how many were written. Call from
+     * one transport thread only.
+     */
+    fun drainEvents(out: LongArray): Int = nativeDrainEvents(out)
+
+    /** Item token the engine gave the current item at prepare (TrackBoundary carries the next one's). */
+    fun currentItemToken(): Long = nativeCurrentItemToken()
+
+    /** Item token of the pre-opened next item, 0 when none. */
+    fun nextItemToken(): Long = nativeNextItemToken()
+
+    const val EVENT_FIELDS = 8
+
+    private external fun nativeDrainEvents(out: LongArray): Int
+    private external fun nativeCurrentItemToken(): Long
+    private external fun nativeNextItemToken(): Long
+
     private external fun nativeGetVersion(): String
     private external fun nativePrepare(uri: String, durationMs: Long, startPositionMs: Long)
     private external fun nativePrepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long): Boolean

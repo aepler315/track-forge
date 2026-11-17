@@ -2,6 +2,7 @@
 
 #include "dsp_bus.h"
 #include "output_policy.h"
+#include "transport_events.h"
 
 #include <cstdint>
 #include <string>
@@ -194,6 +195,20 @@ public:
     void SetLoop(int64_t start_ms, int64_t end_ms);
     void ClearLoop();
     int64_t LoopWrapCount() const;
+
+    /**
+     * §8.3b [R8.3b-01]–[R8.3b-03] typed transport events. The render path (Oboe callback or
+     * RenderOffline) writes them to a lock-free SPSC ring; control threads to a side queue.
+     * One non-realtime transport thread drains them here, in order, each stamped with its
+     * presentation time (CLOCK_MONOTONIC ns, §8.3a). Returns how many were written to [out].
+     */
+    int DrainTransportEvents(TransportEvent* out, int max);
+    /** Item token of the current item (assigned at prepare; becomes the next's at a boundary). */
+    int64_t CurrentItemToken() const;
+    /** Item token of the pre-opened next item, 0 when none. */
+    int64_t NextItemToken() const;
+    /** Events lost to a full ring or queue (should stay 0). */
+    uint64_t DroppedTransportEvents();
 
 private:
     Engine();

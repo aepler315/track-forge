@@ -1035,9 +1035,14 @@ void DecodeLane::DecodeFfmpegChunk() {
             err = avcodec_receive_frame(ffmpeg_->codec, ffmpeg_->frame);
             if (err == AVERROR(EAGAIN) || err == AVERROR_EOF) break;
             if (err < 0) {
+                // §8.3b R8.3b-05 (BN-231): a decode error is terminal for the lane, like the
+                // read/send paths. What is already decoded still plays; then the engine cuts
+                // to the next item (it joins at the last decoded sample).
                 TF_LOGW("avcodec_receive_frame: %s", AvErr(err));
                 decode_failed_.store(true, std::memory_order_release);
-                break;
+                FlushResamplerToRing();
+                eos_.store(true, std::memory_order_release);
+                return;
             }
             if (!convert_frame(ffmpeg_->frame)) {
                 av_frame_unref(ffmpeg_->frame);
