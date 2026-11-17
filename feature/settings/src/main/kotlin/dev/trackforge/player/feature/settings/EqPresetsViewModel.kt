@@ -1,6 +1,8 @@
 package dev.trackforge.player.feature.settings
 
 import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -8,6 +10,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.data.eq.AutoEqImporter
 import dev.trackforge.player.core.data.eq.EqPresetStore
 import dev.trackforge.player.core.data.eq.WseqCodec
+import dev.trackforge.player.core.data.eq.WseqImporter
 import dev.trackforge.player.core.model.EqPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,17 +31,21 @@ data class EqPresetsUiState(
     val showWseq: Boolean = false,
     /** Preset waiting for an ACTION_CREATE_DOCUMENT destination (§20.4 R20-16). */
     val pendingExport: EqPreset? = null,
+    /** Chooser-ready ACTION_SEND for a shared `.wseq` (FileProvider temporary read grant). */
+    val pendingShare: Intent? = null,
     val message: String? = null,
 )
 
 @HiltViewModel
 class EqPresetsViewModel @Inject constructor(
     private val store: EqPresetStore,
+    private val importer: WseqImporter,
 ) : ViewModel() {
 
     private val showAutoEq = MutableStateFlow(false)
     private val showWseq = MutableStateFlow(false)
     private val pendingExport = MutableStateFlow<EqPreset?>(null)
+    private val pendingShare = MutableStateFlow<Intent?>(null)
     private val message = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<EqPresetsUiState> = combine(
@@ -57,6 +64,8 @@ class EqPresetsViewModel @Inject constructor(
         )
     }.combine(message) { state, msg ->
         state.copy(message = msg)
+    }.combine(pendingShare) { state, share ->
+        state.copy(pendingShare = share)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EqPresetsUiState())
 
     fun showAutoEqDialog(show: Boolean) {
@@ -140,13 +149,7 @@ class EqPresetsViewModel @Inject constructor(
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 try {
-                    val bytes = resolver.openInputStream(uri)?.use { WseqCodec.readCapped(it) }
-                    when {
-                        bytes == null -> WseqCodec.Result.Error(
-                            "File is larger than ${WseqCodec.MAX_BYTES / 1024} KB or unreadable",
-                        )
-                        else -> WseqCodec.decode(bytes)
-                    }
+                    WseqImporter.classify(resolver.openInputStream(uri)?.use { WseqCodec.readCapped(it) })
                 } catch (t: Exception) {
                     Timber.w(t, ".wseq read failed")
                     WseqCodec.Result.Error("Could not read the file")
@@ -156,18 +159,38 @@ class EqPresetsViewModel @Inject constructor(
         }
     }
 
+    /** Same path as the VIEW/SEND handler ([WseqImporter], BN-163). */
     private suspend fun applyImport(result: WseqCodec.Result) {
-        when (result) {
-            is WseqCodec.Result.Error -> message.value = "Import rejected: ${result.message}"
-            is WseqCodec.Result.Ok -> {
-                val preset = result.preset.copy(id = UUID.randomUUID().toString(), builtIn = false)
-                store.upsert(preset)
-                store.saveWorking(preset.copy(id = "working"))
-                showWseq.value = false
-                message.value = "Imported “${preset.name}”" +
-                    if (result.warnings.isNotEmpty()) " (${result.warnings.size} values clamped)" else ""
+        val outcome = importer.import(result)
+        if (outcome is WseqImporter.Outcome.Imported) showWseq.value = false
+        message.value = outcome.message
+    }
+
+    /**
+     * Share through the app's cache-scoped FileProvider (§20 [R20-16]): writes `<name>.wseq` under
+     * `cache/shared/` and hands the screen a temporary-read-grant ACTION_SEND intent (BN-163).
+     */
+    fun sharePreset(context: Context, id: String) {
+        viewModelScope.launch {
+            val preset = store.getById(id) ?: run {
+                message.value = "Preset not found"
+                return@launch
             }
+            val intent = withContext(Dispatchers.IO) {
+                try {
+                    WseqShare.shareIntent(context, preset)
+                } catch (t: Exception) {
+                    Timber.w(t, ".wseq share failed")
+                    null
+                }
+            }
+            if (intent == null) message.value = "Share failed" else pendingShare.value = intent
         }
+    }
+
+    /** The screen launched [EqPresetsUiState.pendingShare]. */
+    fun shareLaunched() {
+        pendingShare.value = null
     }
 
     /** Starts an export: the screen launches ACTION_CREATE_DOCUMENT for [pendingExport]. */

@@ -37,6 +37,8 @@ dependencies {
     implementation(libs.compose.material.icons)
     implementation(libs.compose.foundation)
     implementation(libs.androidx.activity.compose)
+    // FileProvider for .wseq share (BN-163).
+    implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.navigation.compose)

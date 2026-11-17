@@ -40,6 +40,59 @@
             </intent-filter>
         </activity>
 
+        <!-- §20 [R20-16] / [R20-22] interchange file handler (BN-163). Opening or sharing a TrackForge
+             file lands here; the activity reads it (capped) and accepts it only when its envelope
+             validates. Today only .wseq imports; other formats get a "not supported yet" message.
+             content:// only. Most providers' URIs carry no extension, so the MIME filters do the
+             real matching and the pathPattern filter covers providers that keep the file name. -->
+        <activity
+            android:name=".interchange.InterchangeImportActivity"
+            android:exported="true"
+            android:label="Import into TrackForge"
+            android:launchMode="singleTop"
+            android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <!-- SEND carries the file in EXTRA_STREAM, not in data, so this filter names no scheme. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.wseq" />
+                <data android:pathPattern=".*\\..*\\.wseq" />
+                <data android:pathPattern=".*\\..*\\..*\\.wseq" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.wseq" />
+            </intent-filter>
+        </activity>
+
+        <!-- §20 [R20-16] share: cache-scoped, temporary read grants only (WseqShare, BN-163). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- External Media3/Auto controllers need to discover this service. Session
              connections are authorized in LibraryCallback.onConnect, not by a
              manifest permission that would block legitimate media controllers. -->

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -70,7 +71,8 @@ fun EqPresetsScreen(
     viewModel: EqPresetsViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val resolver = LocalContext.current.contentResolver
+    val context = LocalContext.current
+    val resolver = context.contentResolver
     var saveName by remember { mutableStateOf("") }
     var showSaveDialog by remember { mutableStateOf(false) }
 
@@ -85,6 +87,16 @@ fun EqPresetsScreen(
     }
     LaunchedEffect(uiState.pendingExport) {
         uiState.pendingExport?.let { createLauncher.launch(WseqCodec.fileName(it)) }
+    }
+    LaunchedEffect(uiState.pendingShare) {
+        uiState.pendingShare?.let { share ->
+            try {
+                context.startActivity(share)
+            } catch (_: android.content.ActivityNotFoundException) {
+                // No share target installed; the chooser normally prevents this.
+            }
+            viewModel.shareLaunched()
+        }
     }
 
     Scaffold(
@@ -153,6 +165,10 @@ fun EqPresetsScreen(
                             }
                             TextButton(onClick = { viewModel.exportPreset(preset.id) }) {
                                 Text("Export")
+                            }
+                            // §20 [R20-16]: share via the cache-scoped FileProvider (BN-163).
+                            IconButton(onClick = { viewModel.sharePreset(context, preset.id) }) {
+                                Icon(Icons.Filled.Share, contentDescription = "Share ${preset.name}")
                             }
                             if (!preset.builtIn) {
                                 IconButton(onClick = { viewModel.delete(preset.id) }) {
