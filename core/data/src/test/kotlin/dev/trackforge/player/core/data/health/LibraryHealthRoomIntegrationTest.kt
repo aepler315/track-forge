@@ -6,6 +6,8 @@ import com.google.common.truth.Truth.assertThat
 import dev.trackforge.player.core.database.AppDatabase
 import dev.trackforge.player.core.data.scan.FakeFileTreeSource
 import dev.trackforge.player.core.data.scan.FileTreeEntry
+import dev.trackforge.player.core.data.scan.TreeQueryException
+import dev.trackforge.player.core.data.scan.FileTreeSource
 import dev.trackforge.player.core.data.scan.FolderScanner
 import dev.trackforge.player.core.common.ArtSource
 import dev.trackforge.player.core.data.scan.FailingTagExtractor
@@ -223,6 +225,30 @@ class LibraryHealthRoomIntegrationTest {
     }
 
     @Test
+    fun `rebind of an unreadable stem folder writes nothing and keeps the Health row`() = runBlocking<Unit> {
+        db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
+        db.rootDao().upsert(Root(type = RootType.STEMS, treeUri = "stems", sortOrder = 1))
+        val tree = mapOf(
+            "main" to listOf(file("main/Other Song.flac", "Other Song.flac")),
+            "stems" to listOf(dir("stems/Song (Stems)", "Song (Stems)")),
+            "stems/Song (Stems)" to listOf(file("stems/Song (Stems)/drums.flac", "drums.flac")),
+        )
+        scannerFor(tree).scanAll()
+        val main = db.songDao().observeAll().first().single()
+        val orphan = db.libraryHealthDao().getAll().single { it.type == HealthIssueType.ORPHAN_STEM_SET }
+
+        // The stems tree became unreadable (revoked grant) between the scan and the tap.
+        val revoked = FakeFileTreeSource(
+            tree,
+            failing = mapOf("stems/Song (Stems)" to TreeQueryException.Kind.PERMISSION_LOST),
+        )
+        healthRepository(source = revoked).rebindOrphan(orphan.id, main.id)
+
+        assertThat(db.stemSetDao().getBySong(main.id)).isNull()
+        assertThat(db.libraryHealthDao().getById(orphan.id)).isNotNull()
+    }
+
+    @Test
     fun `name-colliding stems in a matched set flag unmatched, winner is mixed, ignore survives`() = runBlocking {
         db.rootDao().upsert(Root(type = RootType.MAIN, treeUri = "main", sortOrder = 0))
         db.rootDao().upsert(Root(type = RootType.STEMS, treeUri = "stems", sortOrder = 1))
@@ -427,7 +453,10 @@ class LibraryHealthRoomIntegrationTest {
         assertThat(healthRepository().observeNoArtSongs().first()).isEmpty()
     }
 
-    private fun healthRepository(tree: Map<String, List<FileTreeEntry>> = emptyMap()) =
+    private fun healthRepository(
+        tree: Map<String, List<FileTreeEntry>> = emptyMap(),
+        source: FileTreeSource = FakeFileTreeSource(tree),
+    ) =
         DefaultLibraryHealthRepository(
             libraryHealthDao = db.libraryHealthDao(),
             songDao = db.songDao(),
@@ -435,6 +464,6 @@ class LibraryHealthRoomIntegrationTest {
             stemSetDao = db.stemSetDao(),
             stemDao = db.stemDao(),
             stemRegistryDao = db.stemRegistryDao(),
-            fileTreeSource = FakeFileTreeSource(tree),
+            fileTreeSource = source,
         )
 }

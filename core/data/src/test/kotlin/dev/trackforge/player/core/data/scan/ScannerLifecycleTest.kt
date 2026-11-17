@@ -165,6 +165,33 @@ class ScannerLifecycleTest {
     }
 
     @Test
+    fun `launch reconcile writes PERMISSION_LOST and UNMOUNTED and never resets a non-OK root to OK`() = runBlocking<Unit> {
+        val revoked = mainRoot("a", 0)
+        val unplugged = mainRoot("b", 1)
+        val lostEarlier = mainRoot("c", 2)
+        val healthy = mainRoot("d", 3)
+        db.rootDao().setAvailability(lostEarlier, RootAvailability.PERMISSION_LOST)
+        val access = FakeRootAccess(
+            mapOf(revoked to RootAvailability.PERMISSION_LOST, unplugged to RootAvailability.UNMOUNTED),
+        )
+        val triggers = LibraryScanTriggers(
+            settings = fakeSettingsRepository(),
+            rootDao = db.rootDao(),
+            rootAccess = access,
+            scheduler = io.mockk.mockk(relaxed = true),
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
+        )
+
+        triggers.reconcileAvailability()
+
+        assertThat(db.rootDao().getById(revoked)!!.availability).isEqualTo(RootAvailability.PERMISSION_LOST)
+        assertThat(db.rootDao().getById(unplugged)!!.availability).isEqualTo(RootAvailability.UNMOUNTED)
+        // The check now says OK, but only a successful enumeration may clear Access lost.
+        assertThat(db.rootDao().getById(lostEarlier)!!.availability).isEqualTo(RootAvailability.PERMISSION_LOST)
+        assertThat(db.rootDao().getById(healthy)!!.availability).isEqualTo(RootAvailability.OK)
+    }
+
+    @Test
     fun `a failed tree query is an error, not an empty folder, and other roots still scan`() = runBlocking<Unit> {
         val brokenId = mainRoot("main", 0)
         val okId = mainRoot("other", 1)

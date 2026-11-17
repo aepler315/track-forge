@@ -9,6 +9,7 @@ import dev.trackforge.player.core.database.dao.StemSetDao
 import dev.trackforge.player.core.database.dao.VariantDao
 import dev.trackforge.player.core.data.scan.FileTreeEntry
 import dev.trackforge.player.core.data.scan.FileTreeSource
+import dev.trackforge.player.core.data.scan.TreeQueryException
 import dev.trackforge.player.core.data.scan.portableRelPath
 import dev.trackforge.player.core.model.HealthIssueType
 import dev.trackforge.player.core.model.LibraryHealthIssue
@@ -79,15 +80,23 @@ class DefaultLibraryHealthRepository @Inject constructor(
                     ),
                 )
             }
-            HealthIssueType.ORPHAN_STEM_SET -> rebindStemSet(issue, songId)
+            // An unreadable stem folder leaves the set and the Health row untouched.
+            HealthIssueType.ORPHAN_STEM_SET -> if (!rebindStemSet(issue, songId)) return
             else -> return
         }
         libraryHealthDao.deleteByTypeAndDocUri(issue.type, issue.docUri)
     }
 
-    private suspend fun rebindStemSet(issue: LibraryHealthIssue, songId: Long) {
+    /** False when the stem folder cannot be listed (§5 R5-02); nothing is written then. */
+    private suspend fun rebindStemSet(issue: LibraryHealthIssue, songId: Long): Boolean {
+        // List first: a failed tree query must not leave a re-pointed set with stale stems.
+        val children = try {
+            fileTreeSource.listChildren(issue.docUri)
+        } catch (e: TreeQueryException) {
+            return false
+        }
         val existing = stemSetDao.getBySong(songId)
-        val stemSetId = stemSetDao.upsert(
+        val upserted = stemSetDao.upsert(
             StemSet(
                 id = existing?.id ?: 0,
                 songId = songId,
@@ -96,8 +105,9 @@ class DefaultLibraryHealthRepository @Inject constructor(
                 rootId = issue.rootId,
             ),
         )
+        // @Upsert returns -1 when it updated an existing row (BN-044 family).
+        val stemSetId = existing?.id ?: upserted
         val registry = stemRegistryDao.observeAll().first()
-        val children = fileTreeSource.listChildren(issue.docUri)
         val candidates = children
             .filter { !it.isDirectory && isAudioFile(it.name) }
             .map { file ->
@@ -142,6 +152,7 @@ class DefaultLibraryHealthRepository @Inject constructor(
         }
         stemDao.deleteByStemSet(stemSetId)
         if (stems.isNotEmpty()) stemDao.upsertAll(stems)
+        return true
     }
 }
 
