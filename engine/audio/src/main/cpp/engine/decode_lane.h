@@ -80,6 +80,16 @@ public:
      */
     int64_t PositionMs() const;
 
+    /**
+     * §8.3 ring sizing: capacity = nextPow2(rate × 2 ch × 0.75 s), so at least
+     * 500 ms stays buffered with the 25 % refill threshold at every engine rate.
+     */
+    static size_t RingSamplesFor(int rate);
+
+    /** Decoded engine-rate frames currently buffered in the ring. */
+    size_t BufferedFrames() const { return ring_->available_read() / kEngineChannels; }
+    size_t RingCapacityFrames() const { return ring_->capacity() / kEngineChannels; }
+
     /** Duration in ms (tag value, or file-derived when tags were empty). */
     int64_t DurationMs() const {
         return duration_ms_.load(std::memory_order_acquire);
@@ -119,8 +129,10 @@ private:
     bool PushEngineInterleavedToRing(const float* samples, size_t sample_count);
 
     static constexpr int kEngineChannels = 2;
-    // ≥500 ms at 48 kHz stereo float (§8.3) ≈ 48000*0.5*2 = 48000 samples; use 64k.
-    static constexpr size_t kRingSamples = 1u << 16;
+    // Default ring before a rate is known (48 kHz worth, see RingSamplesFor).
+    static constexpr size_t kRingSamples = 1u << 17;
+    /** Reallocate the ring for [rate] when its capacity differs. Producer and consumer excluded. */
+    void ResizeRingForRateUnlocked(int rate);
 
     std::mutex open_mutex_;
     std::unique_ptr<SpscRing> ring_;

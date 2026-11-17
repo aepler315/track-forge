@@ -111,6 +111,25 @@ struct DecodeLane::FfmpegState {
 struct DecodeLane::FfmpegState {};
 #endif
 
+size_t DecodeLane::RingSamplesFor(int rate) {
+    // Rates above the 192 kHz engine cap only occur before SetOutputRate (source
+    // rate); bound them so a DXD file cannot allocate an unbounded ring.
+    const int r = rate <= 0 ? 48000 : (rate > 384000 ? 384000 : rate);
+    const size_t want = static_cast<size_t>(r) * kEngineChannels * 3u / 4u;
+    size_t cap = 1u << 15;
+    while (cap < want) cap <<= 1;
+    return cap;
+}
+
+void DecodeLane::ResizeRingForRateUnlocked(int rate) {
+    const size_t want = RingSamplesFor(rate);
+    if (ring_ && ring_->capacity() == want) {
+        ring_->clear();
+        return;
+    }
+    ring_ = std::make_unique<SpscRing>(want);
+}
+
 DecodeLane::DecodeLane() {
     ring_ = std::make_unique<SpscRing>(kRingSamples);
     decode_scratch_.resize(4096 * kEngineChannels);
@@ -160,6 +179,10 @@ bool DecodeLane::Open(int fd, const char* uri, int64_t duration_ms, int64_t star
     }
 
     ConfigureResamplerUnlocked();
+    {
+        RealtimeGate::Write reset(consume_gate_);
+        ResizeRingForRateUnlocked(sample_rate_.load(std::memory_order_relaxed));
+    }
     open_.store(true, std::memory_order_release);
     if (start_position_ms > 0) {
         if (backend_ == Backend::Wav) {
@@ -188,8 +211,8 @@ void DecodeLane::SetOutputRate(int engine_rate_hz) {
     RealtimeGate::Write reset(consume_gate_);
     sample_rate_.store(engine_rate_hz, std::memory_order_release);
     ConfigureResamplerUnlocked();
-    // Drop any ring audio at the old rate; worker will refill.
-    if (ring_) ring_->clear();
+    // Drop any ring audio at the old rate and resize for the new one; worker refills.
+    ResizeRingForRateUnlocked(engine_rate_hz);
     resampler_.Reset();
     if (backend_ == Backend::Wav) SeekWav(position);
 #if defined(TF_HAVE_FFMPEG)
@@ -376,9 +399,10 @@ void DecodeLane::WorkerMain() {
             continue;
         }
 
+        // Refill once a quarter of the ring is free: the ring then holds ≥ 75 % of
+        // its rate-scaled capacity (≥ 560 ms) in steady state (§8.3).
         const size_t avail = ring_->available_write();
-        const int rate = sample_rate_.load(std::memory_order_relaxed);
-        const size_t low_water = static_cast<size_t>(rate) * kEngineChannels / 5;  // 200 ms
+        const size_t low_water = ring_->capacity() / 4;
         if (avail < low_water) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;

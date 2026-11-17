@@ -112,6 +112,24 @@ int main() {
  controls.join();e.Release();::close(fdA);::close(fdB);
  oboe::failOpen=true;CHECK(e.PrepareFd(fixture("output.wav",true),"output",1000,0));e.Play();CHECK(!e.IsPlaying());CHECK(e.FailureCode()==3);oboe::failOpen=false;e.Release();
  oboe::failStart=true;CHECK(e.PrepareFd(fixture("start.wav",true),"start",1000,0));e.Play();CHECK(!e.IsPlaying());CHECK(e.FailureCode()==3);oboe::failStart=false;e.Release();
+ // Stem fader moves ramp over ~20 ms instead of stepping (§8.3 smoothing).
+ { DspParams plain; plain.limiterOn=false; plain.ditherOn=false; DspConfigure(plain);
+   const int s1=fixture("ramp1.wav",true), s2=fixture("ramp2.wav",true);
+   const int fds[]={s1,s2}; const char* uris[]={"r1","r2"}; const int64_t durations[]={1000,1000};
+   CHECK(e.PrepareStems(fds,uris,durations,2,0,"ramp")); const float unity[]={1.f,1.f}; e.SetStemGains(unity,2); e.Play();
+   std::this_thread::sleep_for(std::chrono::milliseconds(30));
+   float out[8192]{};
+   auto renderInto=[&](int n){ inCallback=true; oboe::callback.load()->onAudioReady(nullptr,out,n); inCallback=false; };
+   for(int i=0;i<4;++i) renderInto(256);
+   const float before=out[0]; CHECK(before>0.2f);
+   const float muted[]={0.f,0.f}; e.SetStemGains(muted,2);
+   renderInto(256);
+   CHECK(out[0]>0.9f*before);              // no step at the fader move
+   CHECK(out[255*2]>0.f && out[255*2]<out[0]); // ramping down
+   for(int i=0;i<6;++i) renderInto(256);    // > 20 ms at 48 kHz
+   CHECK(out[255*2]==0.f);
+   e.Release();::close(s1);::close(s2);
+ }
  CHECK(callbackBlockingWork==0);CHECK(callbackAllocations==0);CHECK(callbackFrees==0);
  std::printf("callback blocking work=%lld max ns=%lld underrun blocks=%lld\n",(long long)callbackBlockingWork.load(),(long long)callbackMaxNs.load(),(long long)callbackUnderruns.load());
  std::printf("native production checks: failures=%d callback allocations=%d frees=%d\n",failures,callbackAllocations.load(),callbackFrees.load());

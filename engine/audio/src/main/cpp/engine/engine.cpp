@@ -592,14 +592,14 @@ public:
             const size_t mixSamples = static_cast<size_t>(srcFrames) * static_cast<size_t>(channels);
 
             if (stems > 0) {
-                MixLaneArray(stem_lanes_, stem_gains_, stems, scratch_a_.data(), srcFrames, channels);
+                MixLaneArray(stem_lanes_, stem_gains_, stem_ramps_, stem_gain_snap_, stems, scratch_a_.data(), srcFrames, channels);
             } else if (has_p && primary_) {
                 primary_->PullInterleaved(scratch_a_.data(), srcFrames, channels);
             } else {
                 std::memset(scratch_a_.data(), 0, mixSamples * sizeof(float));
             }
             if (incoming > 0) {
-                MixLaneArray(incoming_stem_lanes_, incoming_stem_gains_, incoming,
+                MixLaneArray(incoming_stem_lanes_, incoming_stem_gains_, incoming_ramps_, incoming_gain_snap_, incoming,
                              scratch_c_.data(), srcFrames, channels);
             } else if (has_n && next_) {
                 next_->PullInterleaved(scratch_c_.data(), srcFrames, channels);
@@ -759,6 +759,7 @@ private:
             for (int i=0; i<count; ++i) {
                 stem_lanes_[i] = std::move(incoming_stem_lanes_[i]);
                 stem_gains_[i].store(incoming_stem_gains_[i].load(std::memory_order_relaxed));
+                stem_ramps_[i] = incoming_ramps_[i];  // the fader position carries over
             }
             stem_count_.store(count, std::memory_order_release);
             incoming_stem_count_.store(0, std::memory_order_release);
@@ -865,16 +866,26 @@ private:
                 stem_lanes_[i].reset();
             }
             stem_gains_[i].store(1.f, std::memory_order_relaxed);
+            stem_ramps_[i].Snap(1.f);
         }
+        stem_gain_snap_.store(true, std::memory_order_release);
     }
 
     void MixStemLanes(float* mix, int frames, int channels) {
-        MixLaneArray(stem_lanes_, stem_gains_, StemCountUnlocked(), mix, frames, channels);
+        MixLaneArray(stem_lanes_, stem_gains_, stem_ramps_, stem_gain_snap_, StemCountUnlocked(), mix, frames, channels);
     }
 
+    /**
+     * Σ lanes with per-lane gain (§8.1 lane gain → Σ). Fader/mute/solo targets are
+     * atomics written by the host; the callback ramps each lane to its target over
+     * 20 ms (§8.3) so a mute or fader move never clicks. Muted lanes keep pulling
+     * so they stay sample-aligned (R8.1-03).
+     */
     void MixLaneArray(
         std::unique_ptr<DecodeLane>* lanes,
         std::atomic<float>* gains,
+        LinearRamp* ramps,
+        std::atomic<bool>& snap,
         int count,
         float* mix,
         int frames,
@@ -884,19 +895,29 @@ private:
         if (samples == 0) return;
         std::memset(mix, 0, samples * sizeof(float));
         const int n = count < 0 ? 0 : (count > kMaxStemLanes ? kMaxStemLanes : count);
+        // A freshly prepared graph lands on the host's first gains without a ramp.
+        const int rampFrames = snap.exchange(false, std::memory_order_acq_rel) ? 0 : std::max(1, sample_rate_ / 50);
         for (int i = 0; i < n; ++i) {
             DecodeLane* lane = lanes[i].get();
             if (!lane) continue;
             lane->PullInterleaved(scratch_lane_.data(), frames, channels);
-            const float g = gains[i].load(std::memory_order_relaxed);
-            if (g == 0.f) continue;
-            if (g == 1.f) {
+            LinearRamp& ramp = ramps[i];
+            ramp.SetTarget(gains[i].load(std::memory_order_relaxed), rampFrames);
+            if (ramp.At(0.f)) continue;
+            if (ramp.At(1.f)) {
                 for (size_t s = 0; s < samples; ++s) {
                     mix[s] += scratch_lane_[s];
                 }
-            } else {
+            } else if (ramp.Settled()) {
+                const float g = ramp.cur;
                 for (size_t s = 0; s < samples; ++s) {
                     mix[s] += scratch_lane_[s] * g;
+                }
+            } else {
+                for (int f = 0; f < frames; ++f) {
+                    const float g = ramp.Next();
+                    const size_t base = static_cast<size_t>(f) * static_cast<size_t>(channels);
+                    for (int c = 0; c < channels; ++c) mix[base + c] += scratch_lane_[base + c] * g;
                 }
             }
         }
@@ -925,7 +946,9 @@ private:
                 incoming_stem_lanes_[i].reset();
             }
             incoming_stem_gains_[i].store(1.f, std::memory_order_relaxed);
+            incoming_ramps_[i].Snap(1.f);
         }
+        incoming_gain_snap_.store(true, std::memory_order_release);
     }
 
     void ApplyGains(std::atomic<float>* dest, const float* linear_gains, int count, int lane_count) {
@@ -1044,7 +1067,9 @@ private:
                 retiredStems[i] = std::move(incoming_stem_lanes_[i]);
                 incoming_stem_lanes_[i] = std::move(candidates[i]);
                 incoming_stem_gains_[i].store(1.f);
+                incoming_ramps_[i].Snap(1.f);
             }
+            incoming_gain_snap_.store(true, std::memory_order_release);
             incoming_duration_ms_ = duration;
             incoming_logical_uri_ = logical_uri ? logical_uri : "";
             next_uri_ = incoming_logical_uri_;
@@ -1102,6 +1127,7 @@ private:
                 stem_gains_[i].store(
                     incoming_stem_gains_[i].load(std::memory_order_relaxed),
                     std::memory_order_relaxed);
+                stem_ramps_[i] = incoming_ramps_[i];
                 incoming_stem_gains_[i].store(1.f, std::memory_order_relaxed);
             }
             stem_count_.store(n, std::memory_order_release);
@@ -1237,6 +1263,10 @@ private:
     std::atomic<int> stem_count_{0};
     std::unique_ptr<DecodeLane> incoming_stem_lanes_[kMaxStemLanes];
     std::atomic<float> incoming_stem_gains_[kMaxStemLanes];
+    // Callback-owned gain ramps (targets are the atomics above).
+    LinearRamp stem_ramps_[kMaxStemLanes];
+    LinearRamp incoming_ramps_[kMaxStemLanes];
+    std::atomic<bool> stem_gain_snap_{true}, incoming_gain_snap_{true};
     std::atomic<int> incoming_stem_count_{0};
     std::string incoming_logical_uri_;
     int64_t incoming_duration_ms_ = 0;
@@ -1262,8 +1292,9 @@ private:
     std::atomic<int64_t> loop_end_ms_{0};
     std::atomic<int64_t> loop_wrap_count_{0};
     std::atomic<int64_t> wrap_captured_frames_{0};
-    // Pre-sized so the realtime callback never allocates (5 ms × 96 kHz stereo + pad).
-    std::vector<float> wrap_buf_ = std::vector<float>(2048, 0.f);
+    // Pre-sized so the realtime callback never allocates: 5 ms × 2 ch at twice the
+    // 192 kHz engine cap (R8.6-04), so even an unconstrained device rate fits.
+    std::vector<float> wrap_buf_ = std::vector<float>(4096, 0.f);
 
     int32_t sample_rate_ = 48000;
     int32_t desired_sample_rate_ = 48000;
