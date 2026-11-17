@@ -2253,6 +2253,33 @@ class PlaybackControllerTest {
     }
 
     @Test
+    fun `pausing or stopping a held restored row keeps its saved position`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        queue.restoredSession()
+        val engine = SimulatedAudioEngine(scope)
+        val library = FakeLibraryRepository()
+        library.roots.value = unmountedRoot7()
+        val controller = controller(queue, engine, scope, library)
+        scope.runCurrent()
+        assertThat(controller.session.value.currentUnavailable).isNotNull()
+
+        // e.g. becoming-noisy or a media-session pause while nothing is prepared.
+        controller.pause()
+        scope.runCurrent()
+        assertThat(queue.observePlaybackState().first().positionMs).isEqualTo(42_000L)
+        controller.stop()
+        scope.runCurrent()
+        assertThat(queue.observePlaybackState().first().positionMs).isEqualTo(42_000L)
+        assertThat(controller.session.value.currentUnavailable).isNotNull()
+
+        library.roots.value = unmountedRoot7(dev.trackforge.player.core.model.RootAvailability.OK)
+        scope.runCurrent()
+        assertThat(engine.state.value.preparedUri).isEqualTo("content://sd/1")
+        assertThat(engine.state.value.positionMs).isEqualTo(42_000L)
+    }
+
+    @Test
     fun `pressing play on a held restored row skips it with a toast`() = runTest {
         val scope = TestScope(StandardTestDispatcher())
         val queue = FakeQueueRepository()

@@ -2117,13 +2117,21 @@ class PlaybackController @Inject constructor(
     }
 
     /**
-     * §8.8 R8.8-01 Smart ReplayGain context of [song], from a fresh queue read so a re-apply
-     * (settings / route change) recomputes it rather than reusing a stale value.
+     * §8.8 R8.8-01 Smart ReplayGain context of [song], recomputed on every DSP build. The
+     * playback state is a fresh single-row read; the queue comes from the hot session (a fresh
+     * queue read joins the whole song table, too costly for 30 ms-debounced live re-applies) and
+     * falls back to a fresh read only when the session has not caught up with the current row
+     * (a queue replaced just before this prepare).
      */
     private suspend fun albumContextFor(song: Song): Boolean {
-        val entries = queueRepository.observeQueueWithSongs().first()
-        val songs = entries.map { it.song }
         val state = queueRepository.observePlaybackState().first()
+        val hot = session.value.queue
+        val entries = if (state.currentQueueItemId == null || hot.any { it.queueItem.id == state.currentQueueItemId }) {
+            hot
+        } else {
+            queueRepository.observeQueueWithSongs().first()
+        }
+        val songs = entries.map { it.song }
         val currentIndex = entries.indexOfFirst { it.queueItem.id == state.currentQueueItemId }
         val index = ReplayGainContext.rowOf(song.id, songs, currentIndex)
         val previous = if (index < 0) songs.getOrNull(currentIndex) else null
@@ -2431,6 +2439,9 @@ class PlaybackController @Inject constructor(
     }
 
     private suspend fun persistPositionNow() {
+        // BN-124: a held restored row has nothing prepared, so the engine position (0) is not
+        // its position; pause / stop / becoming-noisy must not overwrite the saved one.
+        if (heldUnavailable.value != null) return
         val currentId = queueRepository.observePlaybackState().first().currentQueueItemId ?: return
         val displayPos = activeWindow.toDisplay(audioEngine.state.value.positionMs)
         lastPersistedPositionMs = displayPos
