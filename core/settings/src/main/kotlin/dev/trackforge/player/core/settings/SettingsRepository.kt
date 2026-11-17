@@ -12,6 +12,13 @@ interface SettingsRepository {
 
     suspend fun setValue(key: String, value: String)
 
+    /**
+     * R19-06 / R19.10-02: erases stored values of keys removed by an amendment (e.g. the
+     * `meta.geniusKey` secret) so they do not linger on disk. Run once per launch; writes only
+     * when a removed key still holds a value.
+     */
+    suspend fun purgeRemovedKeys() {}
+
     // --- Convenience typed accessors for live consumers -------------------------
 
     val instrumentalSuffixes: Flow<List<String>>

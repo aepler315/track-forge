@@ -92,4 +92,14 @@ class SettingsJsonTest {
         repo.setValue("meta.geniusKey", "new")
         assertThat(dao.rows["meta.geniusKey"]!!.value!!.value).isEqualTo("old")
     }
+
+    @Test
+    fun `purge erases a stored removed secret and leaves absent keys alone`() = runTest {
+        val dao = MapDao()
+        dao.upsert(SettingEntry("meta.geniusKey", "secret"))
+        val repo = DefaultSettingsRepository(dao)
+        repo.purgeRemovedKeys()
+        assertThat(dao.rows["meta.geniusKey"]!!.value!!.value).isEmpty()
+        assertThat(dao.rows["library.stemsRoot"]?.value).isNull()
+    }
 }

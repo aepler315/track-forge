@@ -17,6 +17,7 @@ import dev.trackforge.player.core.data.stats.ListenEndReason
 import dev.trackforge.player.core.data.stats.ListenRecorder
 import dev.trackforge.player.core.data.output.OutputProfileStore
 import dev.trackforge.player.core.data.output.PlaybackDspBuilder
+import dev.trackforge.player.engine.audio.DspConfig
 import dev.trackforge.player.core.model.PlaybackState
 import dev.trackforge.player.core.model.PracticeLoop
 import dev.trackforge.player.core.model.PracticeState
@@ -1357,11 +1358,34 @@ class PlaybackController @Inject constructor(
      * live settings changes, §12 R12-24 / §19.4). No-op when nothing is loaded.
      */
     suspend fun reapplyDsp() {
-        val song = session.value.currentSong ?: return
-        applyDspForSong(song)
+        // The song DSP was last applied for, not session.currentSong: the session is derived
+        // from the queue DB flow and can lag a prepare that already applied the next song.
+        val song = lastDspSong ?: session.value.currentSong ?: return
+        val ticket = ++dspReapplyTicket
+        val generation = dspApplyGeneration
+        val config = buildDspFor(song)
+        // Superseded while the build was suspended: a prepare / swap applied DSP (its config is
+        // for the newer song), or a later re-apply started (it read newer settings).
+        if (generation != dspApplyGeneration || ticket != dspReapplyTicket) return
+        audioEngine.configureDsp(config)
     }
 
+    /** Ticket of the most recently started [reapplyDsp]; only the newest one may apply. */
+    private var dspReapplyTicket = 0L
+
+    /** Song of the most recent [applyDspForSong]; target of [reapplyDsp]. Main-thread only. */
+    private var lastDspSong: Song? = null
+
+    /** Incremented by every DSP apply so a suspended [reapplyDsp] can detect it was superseded. */
+    private var dspApplyGeneration = 0L
+
     private suspend fun applyDspForSong(song: Song) {
+        lastDspSong = song
+        dspApplyGeneration++
+        audioEngine.configureDsp(buildDspFor(song))
+    }
+
+    private suspend fun buildDspFor(song: Song): DspConfig {
         val profile = try {
             profileStore.resolveActive(routeMonitor.deviceKey.value)
         } catch (_: Throwable) {
@@ -1369,7 +1393,7 @@ class PlaybackController @Inject constructor(
         }
         val practice = practiceStore.effective.value?.takeIf { it.songId == song.id }
             ?: currentPractice(song.id)
-        audioEngine.configureDsp(dspBuilder.build(song, profile, practice))
+        return dspBuilder.build(song, profile, practice)
     }
 
     private suspend fun memoryOn(): Boolean = practiceStore.memoryOn()

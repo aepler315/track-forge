@@ -84,6 +84,14 @@ class TrackForgeApplication : Application(), Configuration.Provider {
         statsScheduler.start()
         libraryChangeWatcher.start()
         appScope.launch {
+            // R19.10-02: the upgrade deletes any stored meta.geniusKey (and other removed keys).
+            try {
+                settings.purgeRemovedKeys()
+            } catch (t: Throwable) {
+                Timber.e(t, "Purging removed settings failed")
+            }
+        }
+        appScope.launch {
             if (settings.observeValue(SettingsKeys.SCAN_ON_LAUNCH).first() != "false") {
                 scanScheduler.scanNow()
             }

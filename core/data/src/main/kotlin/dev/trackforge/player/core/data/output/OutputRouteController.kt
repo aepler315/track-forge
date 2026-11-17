@@ -108,10 +108,12 @@ class OutputRouteController @Inject constructor(
                 resumePlaying = wasPlaying,
                 resumePositionMs = position,
             )
-            appliedRateHz = forcedHz
-            hasAppliedRate = true
         } catch (t: Throwable) {
             Timber.e(t, "rebuildStream failed")
         }
+        // Recorded even on failure: otherwise every later settings write (the policy combine
+        // fires on any write) would retry the rebuild. The next route change retries anyway.
+        appliedRateHz = forcedHz
+        hasAppliedRate = true
     }
 }

@@ -3,6 +3,7 @@ package dev.trackforge.player.core.settings
 import dev.trackforge.player.core.database.dao.SettingsDao
 import dev.trackforge.player.core.model.SettingEntry
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
@@ -32,6 +33,15 @@ class DefaultSettingsRepository @Inject constructor(
         val def = SettingsRegistry.get(key)
         val sanitized = def?.let { SettingsSanitizer.sanitize(it, value) } ?: value
         settingsDao.upsert(SettingEntry(key, sanitized))
+    }
+
+    override suspend fun purgeRemovedKeys() {
+        // SettingsDao has no delete (P1 schema); blanking the row erases the value, and reads of
+        // removed keys are already ignored. Untouched when nothing is stored, so no table churn.
+        for (key in SettingsRegistry.removed) {
+            val stored = settingsDao.observe(key).first()?.value ?: continue
+            if (stored.isNotEmpty()) settingsDao.upsert(SettingEntry(key, ""))
+        }
     }
 
     override val instrumentalSuffixes: Flow<List<String>> =

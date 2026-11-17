@@ -92,4 +92,11 @@ class StemSilenceLogMergerTest {
         val merged = StemSilenceLogMerger.merge(existing, fresh, setOf("a/x.flac", "a/y.flac", "a/z.flac"))
         assertThat(merged.entries.map { it.relPath }).containsExactly("a/z.flac", "a/x.flac", "a/y.flac").inOrder()
     }
+
+    @Test
+    fun `an empty audit run keeps the existing log instead of wiping user state`() {
+        val existing = log(entry("a/vox.flac", savings = 400, status = "trimmed", notes = "done by hand"))
+        val merged = StemSilenceLogMerger.merge(existing, log(at = 99), emptySet())
+        assertThat(merged).isEqualTo(existing)
+    }
 }

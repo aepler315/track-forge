@@ -15,7 +15,10 @@ import dev.trackforge.player.core.model.StemSilenceLog
  * - an old entry absent from the fresh scan is kept (with its last measurement) only while its
  *   file still exists and it carries user state, e.g. a file the user trimmed now measures no
  *   silence but stays listed as `trimmed`; otherwise it is dropped;
- * - entries whose file no longer exists are dropped.
+ * - entries whose file no longer exists are dropped;
+ * - when nothing was audited under the root this run (no stem set matched it, e.g. a root
+ *   membership miss or a revoked grant), the existing log is kept unchanged: an empty run is
+ *   no evidence that any file is gone, and merging it would wipe every note and status.
  */
 object StemSilenceLogMerger {
     const val STATUS_CANDIDATE = "candidate"
@@ -28,6 +31,7 @@ object StemSilenceLogMerger {
      */
     fun merge(existing: StemSilenceLog?, fresh: StemSilenceLog, existingFiles: Set<String>): StemSilenceLog {
         if (existing == null) return fresh
+        if (existingFiles.isEmpty() && fresh.entries.isEmpty()) return existing
         val present = existingFiles.mapTo(HashSet()) { it.lowercase() }
         val freshKeys = fresh.entries.mapTo(HashSet()) { it.relPath.lowercase() }
         val previous = existing.entries.associateBy { it.relPath.lowercase() }
