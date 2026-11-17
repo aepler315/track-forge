@@ -36,6 +36,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.File
 import javax.inject.Provider
 import javax.inject.Singleton
 
@@ -50,7 +51,23 @@ object DatabaseModule {
         // Deferred Provider so the seeding callback can reach the DAOs of the very database
         // it's a callback on, without a circular constructor dependency.
         databaseProvider: Provider<AppDatabase>,
-    ): AppDatabase = Room.databaseBuilder(context, AppDatabase::class.java, "trackforge.db")
+    ): AppDatabase {
+        // Plan v1.1 §4.1: refuse a database from a newer build [R4.1-04] and copy the file set
+        // before any migration runs [R4.1-05], all before Room opens it. getDatabasePath keeps
+        // the instrumentation runner's isolated database name working.
+        DatabaseOpenGuard(
+            targetVersion = AppDatabase.VERSION,
+            backupDir = File(context.noBackupFilesDir, DatabaseOpenGuard.BACKUP_DIR_NAME),
+        ).check(context.getDatabasePath(DATABASE_NAME))
+        return buildAppDatabase(context, databaseProvider)
+    }
+
+    const val DATABASE_NAME = "trackforge.db"
+
+    private fun buildAppDatabase(
+        context: Context,
+        databaseProvider: Provider<AppDatabase>,
+    ): AppDatabase = Room.databaseBuilder(context, AppDatabase::class.java, DATABASE_NAME)
         // Migrations are explicit (no destructive fallback): an unmapped version bump crashes
         // loudly at first DB access instead of silently wiping user data. AppMigrationsTest
         // enforces that every bump ships a contiguous migration chain from schema v9; historical
