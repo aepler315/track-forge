@@ -17,9 +17,10 @@ inline float FastAbs(float x) { return x < 0.f ? -x : x; }
 inline float Clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 bool SameReverb(const ReverbParams& a, const ReverbParams& b) {
-    return a.enabled == b.enabled && a.decaySec == b.decaySec && a.preDelayMs == b.preDelayMs &&
-           a.damping == b.damping && a.diffusion == b.diffusion && a.wet == b.wet &&
-           a.dry == b.dry && a.wetLowCutHz == b.wetLowCutHz;
+    return a.enabled == b.enabled && a.decaySec == b.decaySec && a.size == b.size &&
+           a.preDelayMs == b.preDelayMs && a.damping == b.damping && a.dampingHz == b.dampingHz &&
+           a.diffusion == b.diffusion && a.wet == b.wet && a.dry == b.dry &&
+           a.wetLowCutHz == b.wetLowCutHz;
 }
 
 bool SameStretch(const StretchParams& a, const StretchParams& b) {
@@ -59,19 +60,20 @@ DspBus& DspBus::Instance() {
 void DspBus::Configure(const DspParams& params) { pending_.Publish(params); }
 
 void DspBus::ApplyPending() {
-    if (discontinuity_.exchange(false, std::memory_order_acq_rel)) {
-        // §8.10: stretch reset, limiter cleared, reverb flushed; EQ state cleared at the jump.
-        stretch_.Reset();
-        ClearLimiter();
-        reverb_.ClearState();
-        for (auto& band : eq_) band.reset();
-    }
     DspParams next;
     if (pending_.Consume(next)) {
         // Actual stream rate and fixed lookahead capacity are owned off callback.
         next.sampleRate = params_.sampleRate;
         next.limiterLookaheadMs = params_.limiterLookaheadMs;
         ApplyConfig(next, /*snap=*/false);
+    }
+    // After the snapshot, so a jump that lands with reverb-off flushes the tail too.
+    if (discontinuity_.exchange(false, std::memory_order_acq_rel)) {
+        // §8.10 user jump / hard skip: stretch reset, limiter cleared, reverb
+        // flushed with a 30 ms fade; EQ state is kept.
+        stretch_.Reset();
+        ClearLimiter();
+        reverb_.Flush();
     }
     // A stream reopen can change the delivered format without a new DSP snapshot;
     // dither (and so unity) depends on it.
@@ -256,7 +258,7 @@ bool DspBus::CalculateUnity() const {
             }
         }
     }
-    if (params_.reverb.enabled && params_.reverb.wet > 1e-6f) return false;
+    if (params_.reverb.enabled) return false;  // an enabled plate is never identity
     if (mono_.target != 0.f) return false;
     if (balL_.target != 1.f || balR_.target != 1.f) return false;
     if (width_.target != 1.f) return false;
@@ -271,6 +273,7 @@ bool DspBus::RampsSettled() const {
     if (!preGain_.Settled() || !outGain_.Settled() || !isoL_.Settled() || !isoR_.Settled()) return false;
     if (!eqPre_.Settled() || !width_.Settled() || !balL_.Settled() || !balR_.Settled()) return false;
     if (!mono_.Settled() || !ceiling_.Settled()) return false;
+    if (!reverb_.Idle()) return false;  // a disabled reverb's tail is still running
     for (const auto& band : eq_) {
         if (!band.idle()) return false;  // an active band (ramping or not) is never unity
     }

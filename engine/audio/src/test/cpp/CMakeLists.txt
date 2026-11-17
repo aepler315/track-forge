@@ -43,6 +43,11 @@ add_executable(dsd_tests dsd_tests.cpp)
 target_include_directories(dsd_tests PRIVATE ${ENGINE})
 add_test(NAME dsd_conditioner COMMAND dsd_tests)
 
+# §12 Dattorro plate: RT60 matrix, normalization, toggle tail, smoothing (R21.3-12).
+add_executable(reverb_tests reverb_tests.cpp)
+target_include_directories(reverb_tests PRIVATE ${ENGINE})
+add_test(NAME reverb_plate COMMAND reverb_tests)
+
 # Offline render harness (R21.3-01): engine + lanes + bus driven by
 # Engine::RenderOffline, no Oboe callback thread. One executable per suite so the
 # engine singleton starts clean.
