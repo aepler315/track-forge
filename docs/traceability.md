@@ -10,7 +10,7 @@ How the rows are derived:
 - **Code / Tests**: source files that cite the ID (R0.1-01 asks code and tests to cite IDs). Up to three are shown.
 - **Status**: *covered* = a test file cites the ID; *partial* = only production code cites it; *missing* = nothing does. That is **citation-derived** and says nothing about what a test asserts. Rows with a note other than "citation-derived" were **hand-checked** (the §21.4 [R21.4-03] gate rows and the rows G3 touched); their verdict overrides the derived one.
 
-Totals for M1 + all rows: covered 60, partial 87, missing 230. Many citation-derived "covered" rows have not been read against their tests, and "missing" often means only that the code does not cite the ID. Treat the table as the starting map that R21.4-02 asks for, not as a gate verdict. The M1 gate verdicts are in `docs/verification/2026-11-17-m1-emulator.md`.
+Totals for M1 + all rows: covered 60, partial 88, missing 229. Many citation-derived "covered" rows have not been read against their tests, and "missing" often means only that the code does not cite the ID. Treat the table as the starting map that R21.4-02 asks for, not as a gate verdict. The M1 gate verdicts are in `docs/verification/2026-11-17-m1-emulator.md`.
 
 ## M1 MUST requirements
 
