@@ -2,7 +2,6 @@ package dev.trackforge.player.core.data.eq
 
 import dev.trackforge.player.core.model.EqBandSpec
 import dev.trackforge.player.core.model.EqPreset
-import dev.trackforge.player.core.model.WseqEnvelope
 import dev.trackforge.player.core.settings.SettingsRepository
 import dev.trackforge.player.engine.audio.EqBand
 import dev.trackforge.player.engine.audio.EqBandType
@@ -71,25 +70,13 @@ class EqPresetStore @Inject constructor(
         return true
     }
 
-    fun exportWseq(preset: EqPreset): String {
-        val envelope = WseqEnvelope(payload = preset)
-        return json.encodeToString(WseqEnvelope.serializer(), envelope)
-    }
+    fun exportWseq(preset: EqPreset): String = WseqCodec.encode(preset)
 
-    fun importWseq(raw: String): EqPreset? {
-        return try {
-            val env = json.decodeFromString(WseqEnvelope.serializer(), raw)
-            if (env.format.isNotBlank() && !env.format.equals("wseq", true)) return null
-            env.payload
-        } catch (_: Throwable) {
-            // Bare payload (no envelope) also accepted.
-            try {
-                json.decodeFromString(EqPreset.serializer(), raw)
-            } catch (_: Throwable) {
-                null
-            }
-        }
-    }
+    /** Hardened `.wseq` import (§20 [R20-17]); null when the file is rejected. */
+    fun importWseq(raw: String): EqPreset? = (WseqCodec.decode(raw) as? WseqCodec.Result.Ok)?.preset
+
+    /** Hardened `.wseq` import with the rejection message or clamp warnings. */
+    fun importWseqResult(raw: String): WseqCodec.Result = WseqCodec.decode(raw)
 
     /** Resolve bands for the DSP path: profile binding → working set. */
     suspend fun resolveForPlayback(eqPresetId: String?): EqPreset? {

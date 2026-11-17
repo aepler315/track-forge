@@ -1,5 +1,6 @@
 package dev.trackforge.player.core.data.scan
 
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -87,6 +88,9 @@ class ScanWorker @AssistedInject constructor(
 
     override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo(null)
 
+    // The dataSync type is declared on SystemForegroundService in the app manifest; module-level
+    // lint cannot see the merged manifest (BN-076).
+    @SuppressLint("SpecifyForegroundServiceType")
     private fun foregroundInfo(progress: ScanProgress?): ForegroundInfo {
         val context = applicationContext
         val manager = context.getSystemService(NotificationManager::class.java)
