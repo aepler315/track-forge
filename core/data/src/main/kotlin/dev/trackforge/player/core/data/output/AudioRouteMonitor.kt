@@ -111,7 +111,7 @@ class AudioRouteMonitor @Inject constructor(
     }
 
     private fun btKey(info: AudioDeviceInfo): String {
-        // AudioDeviceInfo.getAddress is API 28+; older releases fall back to the btname key.
+        // AudioDeviceInfo.getAddress is API 28+; older releases fall back to the btname key (BN-077).
         val address = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) null else try {
             info.address?.takeIf { it.isNotBlank() && it != "00:00:00:00:00:00" }
         } catch (_: Throwable) {

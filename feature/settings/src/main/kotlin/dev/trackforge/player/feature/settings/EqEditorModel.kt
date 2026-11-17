@@ -135,6 +135,17 @@ object EqNumeric {
         return Parsed.Ok(v)
     }
 
+    /**
+     * Text a field shows after its value changed (curve drag, slider, commit): what the user typed
+     * is kept while it still parses to [value], so committing "10000" does not become "10k", and an
+     * outside change replaces it with [format] of the new value.
+     */
+    fun resync(text: String, value: Float, parse: (String) -> Parsed, format: (Float) -> String): String {
+        val p = parse(text)
+        val tolerance = 1e-4f * maxOf(1f, kotlin.math.abs(value))
+        return if (p is Parsed.Ok && kotlin.math.abs(p.value - value) <= tolerance) text else format(value)
+    }
+
     fun parseFreq(text: String) = parse(text, EqLimits.FREQ, " Hz")
     fun parseGain(text: String) = parse(text, EqLimits.GAIN, " dB")
     fun parseQ(text: String) = parse(text, EqLimits.Q)

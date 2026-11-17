@@ -141,6 +141,27 @@ class EqEditorModelTest {
     }
 
     @Test
+    fun `typing a five-digit frequency survives commit and outside changes resync the text`() {
+        val format = { v: Float -> EqNumeric.formatHz(v) }
+        var value = 1000f
+        var text = format(value)
+        // Keystrokes only edit the text; nothing is applied until Done / focus loss.
+        // "1" is out of range and only shows an error; the value stays 1000 throughout.
+        for (t in listOf("1", "10", "100", "1000", "10000")) text = t
+        assertThat(EqNumeric.parseFreq("1")).isInstanceOf(EqNumeric.Parsed.Bad::class.java)
+        assertThat(value).isEqualTo(1000f)
+        value = (EqNumeric.parseFreq(text) as EqNumeric.Parsed.Ok).value
+        text = EqNumeric.resync(text, value, EqNumeric::parseFreq, format)
+        assertThat(value).isEqualTo(10_000f)
+        assertThat(text).isEqualTo("10000")
+
+        // Equivalent spellings are kept; a curve drag to another value replaces the text.
+        assertThat(EqNumeric.resync("1k", 1000f, EqNumeric::parseFreq, format)).isEqualTo("1k")
+        assertThat(EqNumeric.resync("500", 2000f, EqNumeric::parseFreq, format)).isEqualTo("2k")
+        assertThat(EqNumeric.resync("junk", 63f, EqNumeric::parseFreq, format)).isEqualTo("63")
+    }
+
+    @Test
     fun `numeric formatting is compact`() {
         assertThat(EqNumeric.fmt(3f)).isEqualTo("3")
         assertThat(EqNumeric.fmt(0.71f)).isEqualTo("0.71")
@@ -197,6 +218,9 @@ class EqEditorModelTest {
     @Test
     fun `target descriptions name the preset and profile`() {
         assertThat(EqBandEditorViewModel.describe(null)).contains("global")
+        assertThat(
+            EqBandEditorViewModel.describe(dev.trackforge.player.core.data.eq.EqEditTarget.Global, globalEqOn = false),
+        ).contains("Equalizer is off")
         val p = dev.trackforge.player.core.model.OutputProfile("WIRED", "Wired headphones")
         assertThat(
             EqBandEditorViewModel.describe(

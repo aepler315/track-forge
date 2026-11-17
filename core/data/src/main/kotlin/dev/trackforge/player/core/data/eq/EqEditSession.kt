@@ -127,7 +127,13 @@ class EqEditSession(
             is EqEditTarget.BoundBuiltIn -> {
                 // Opening the editor or nudging back to the built-in's values never forks.
                 if (sameSound(clean, snapshot)) return
-                val id = EqEditSessionFactory.customIdFor(t.profile)
+                // Never reuse an existing preset's id: another profile may be bound to it, and
+                // Revert deletes the fork.
+                val taken = store.getLibrary().map { it.id.lowercase() }.toSet()
+                val baseId = EqEditSessionFactory.customIdFor(t.profile)
+                val id = generateSequence(1) { it + 1 }
+                    .map { n -> if (n == 1) baseId else "$baseId-$n" }
+                    .first { it.lowercase() !in taken }
                 val name = "Custom (${t.profile.displayName})"
                 store.upsert(clean.copy(id = id, name = name, builtIn = false))
                 rebind(t.profile, id)

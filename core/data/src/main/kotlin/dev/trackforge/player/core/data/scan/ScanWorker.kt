@@ -89,7 +89,7 @@ class ScanWorker @AssistedInject constructor(
     override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo(null)
 
     // The dataSync type is declared on SystemForegroundService in the app manifest; module-level
-    // lint cannot see the merged manifest (BN-076).
+    // lint cannot see the merged manifest (BN-077).
     @SuppressLint("SpecifyForegroundServiceType")
     private fun foregroundInfo(progress: ScanProgress?): ForegroundInfo {
         val context = applicationContext

@@ -39,7 +39,10 @@ class EqEditorController(
             .drop(1) // opening the editor writes nothing
             .conflate()
             .collect { preset ->
-                lock.withLock { session.push(preset) }
+                lock.withLock {
+                    // A value taken before a Revert must not land after it (it would re-fork).
+                    if (preset == _model.value.current) session.push(preset)
+                }
                 _target.value = session.target
                 delay(throttleMs)
             }

@@ -130,6 +130,27 @@ class EqEditSessionTest {
     }
 
     @Test
+    fun `a fork never overwrites or deletes an existing preset with the same id`() = runTest {
+        val e = env(bindWiredTo = "flat")
+        val wiredId = EqEditSessionFactory.customIdFor(e.profiles.resolve(OutputProfile.KEY_WIRED))
+        val existing = EqPreset(id = wiredId, name = "Older custom", preampDb = -6f, bands = edited)
+        e.store.upsert(existing)
+        e.profiles.upsert(e.profiles.resolve(OutputProfile.KEY_USB).copy(eqPresetId = wiredId))
+
+        val session = e.factory.open(OutputProfile.KEY_WIRED)
+        session.push(session.snapshot.copy(preampDb = -1f))
+        val forkId = e.profiles.resolve(OutputProfile.KEY_WIRED).eqPresetId!!
+        assertThat(forkId).isEqualTo("$wiredId-2")
+        assertThat(e.store.getById(wiredId)).isEqualTo(existing)
+
+        session.revert()
+        assertThat(e.store.getById(wiredId)).isEqualTo(existing)
+        assertThat(e.store.getById(forkId)).isNull()
+        assertThat(e.profiles.resolve(OutputProfile.KEY_USB).eqPresetId).isEqualTo(wiredId)
+        assertThat(e.profiles.resolve(OutputProfile.KEY_WIRED).eqPresetId).isEqualTo("flat")
+    }
+
+    @Test
     fun `revert to a saved point keeps the fork`() = runTest {
         val e = env(bindWiredTo = "flat")
         val session = e.factory.open(OutputProfile.KEY_WIRED)

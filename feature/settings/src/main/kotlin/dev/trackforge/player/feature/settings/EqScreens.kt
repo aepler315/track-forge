@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -47,7 +48,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -298,7 +302,7 @@ fun EqBandEditorScreen(
                         "Loading…"
                     } else {
                         uiState.targetLabel +
-                            ". Changes play live; Revert returns to how it was when you opened the editor."
+                            ". Changes apply as you edit; Revert returns to how it was when you opened the editor."
                     },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     style = MaterialTheme.typography.bodyMedium,
@@ -414,8 +418,10 @@ private fun PreampRow(preampDb: Float, onChange: (Float) -> Unit) {
 }
 
 /**
- * Text field that applies its value only when it parses and is in range, and shows why otherwise.
- * It re-syncs when the value changes elsewhere (curve drag, slider).
+ * Text field that applies its value on IME Done or when it loses focus, only when the text parses
+ * and is in range, and shows why otherwise. Typing never pushes intermediate values (typing
+ * "10000" does not sweep the band through 1, 10, 100 Hz). It re-syncs when the value changes
+ * elsewhere (curve drag, slider) via [EqNumeric.resync].
  */
 @Composable
 private fun NumericField(
@@ -426,26 +432,45 @@ private fun NumericField(
     onValid: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var text by remember(value) { mutableStateOf(format(value)) }
-    var error by remember(value) { mutableStateOf<String?>(null) }
+    var text by remember { mutableStateOf(format(value)) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var focused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(value) {
+        val synced = EqNumeric.resync(text, value, parse, format)
+        if (synced != text) {
+            text = synced
+            error = null
+        }
+    }
+    fun commit() {
+        when (val r = parse(text)) {
+            is EqNumeric.Parsed.Ok -> {
+                error = null
+                if (r.value != value) onValid(r.value)
+            }
+            is EqNumeric.Parsed.Bad -> error = r.message
+        }
+    }
     OutlinedTextField(
         value = text,
         onValueChange = { t ->
             text = t
-            when (val r = parse(t)) {
-                is EqNumeric.Parsed.Ok -> {
-                    error = null
-                    if (r.value != value) onValid(r.value)
-                }
-                is EqNumeric.Parsed.Bad -> error = r.message
-            }
+            error = (parse(t) as? EqNumeric.Parsed.Bad)?.message
         },
         label = { Text(label) },
         isError = error != null,
         supportingText = error?.let { msg -> { Text(msg) } },
         singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        modifier = modifier,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = {
+            commit()
+            focusManager.clearFocus()
+        }),
+        modifier = modifier.onFocusChanged { state ->
+            if (focused && !state.isFocused) commit()
+            focused = state.isFocused
+        },
     )
 }
 

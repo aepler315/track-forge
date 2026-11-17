@@ -55,14 +55,15 @@ class EqBandEditorViewModel @Inject constructor(
             if (c == null) flowOf(null) else combine(c.model, c.target) { m, t -> m to t }
         },
         settings.observeValue("eq.spectrumOverlay").map { it.toBooleanStrictOrNull() ?: false },
-    ) { state, overlay ->
+        settings.observeValue("eq.enabled").map { it.toBooleanStrictOrNull() ?: false },
+    ) { state, overlay, globalEqOn ->
         if (state == null) {
             EqBandEditorUiState(loading = true, spectrumOverlay = overlay)
         } else {
             EqBandEditorUiState(
                 loading = false,
                 model = state.first,
-                targetLabel = describe(state.second),
+                targetLabel = describe(state.second, globalEqOn),
                 spectrumOverlay = overlay,
             )
         }
@@ -109,8 +110,14 @@ class EqBandEditorViewModel @Inject constructor(
     fun bandTypes(): List<EqBandType> = EqBandType.entries
 
     companion object {
-        fun describe(t: EqEditTarget?): String = when (t) {
-            null, EqEditTarget.Global -> "Editing the global EQ (used by outputs that follow global)"
+        fun describe(t: EqEditTarget?, globalEqOn: Boolean = true): String = when (t) {
+            null, EqEditTarget.Global ->
+                if (globalEqOn) {
+                    "Editing the global EQ (used by outputs that follow global)"
+                } else {
+                    "Editing the global EQ. The Equalizer is off in settings, so these changes " +
+                        "are not heard on this output until you turn it on"
+                }
             is EqEditTarget.BoundPreset ->
                 "Editing preset “${t.presetName}”, bound to ${t.profile.displayName}"
             is EqEditTarget.BoundBuiltIn ->
