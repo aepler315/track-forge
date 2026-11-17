@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <thread>
 #include <vector>
@@ -201,6 +202,9 @@ void GaplessCueWindows(const Format& f, int channels, int rate, const std::strin
     const int64_t t1 = 200, t2 = 400;  // cue INDEX points in ms
     int fd = fixture::OpenRead(whole.c_str());
     CHECK(e.PrepareFd(fd, "cue:1", 0, 0));
+    // The host sets the window after prepare; by then the decode worker has
+    // usually run past it. The engine must re-decode, never overlap the next cue.
+    Wait(40);
     e.SetWindowEndMs(t1);
     e.Play();
     // Each cue track gets its own descriptor, as the host opens one per item
@@ -208,6 +212,7 @@ void GaplessCueWindows(const Format& f, int channels, int rate, const std::strin
     const int fd2 = fixture::OpenRead(whole.c_str());
     const int fd3 = fixture::OpenRead(whole.c_str());
     CHECK(e.PrepareNextFd(fd2, "cue:2", 0, t1));
+    Wait(40);
     e.SetNextWindowEndMs(t2);
     e.BeginTransition(0);
     Wait(60);

@@ -281,6 +281,11 @@ void DspBus::ProcessFront(int slot, const float* in, int inFrames, float* out, i
 }
 
 void DspBus::PromoteNext(bool crossfade, int splitFrame) {
+    // A hard skip promotes from a control thread (gate held) and may follow a
+    // ConfigureNext that no callback has consumed yet (paused, or opened on demand):
+    // drain the mailboxes first (a stale current-song snapshot must not land after
+    // the step), exactly as the next buffer boundary would.
+    ApplyPending();
     if (crossfade) {
         // Front B carries on as the current song; A is cleared as the spare (R8.1-01).
         fronts_[active_].Reset();

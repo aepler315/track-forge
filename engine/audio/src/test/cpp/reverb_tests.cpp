@@ -145,6 +145,19 @@ void Rt60Matrix() {
             CHECK(std::fabs(err) <= 0.05);
         }
     }
+    // Off-table (Custom) settings: the RT60 fit was tuned on the presets, so these
+    // only guard against it collapsing elsewhere (looser ±10%).
+    const Preset custom[] = {
+        {"Custom-a", 1.0f, 3.0f, 10.f, 6.f, 70.f, 0.3f, 1.f, 80.f},
+        {"Custom-b", 0.3f, 8.0f, 0.f, 10.f, 50.f, 0.3f, 1.f, 80.f},
+        {"Custom-c", 1.5f, 1.2f, 20.f, 5.f, 90.f, 0.3f, 1.f, 80.f},
+    };
+    for (const auto& p : custom) {
+        const double rt = MeasureRt60(p, 48000);
+        const double err = (rt - p.decay) / p.decay;
+        std::printf("RT60 %-9s  48000 Hz: %.3f s (target %.2f, %+.1f%%)\n", p.name, rt, p.decay, err * 100.0);
+        CHECK(std::fabs(err) <= 0.10);
+    }
 }
 
 void LengthScaling() {

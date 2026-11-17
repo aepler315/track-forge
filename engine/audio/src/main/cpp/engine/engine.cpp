@@ -21,6 +21,9 @@
 #if defined(__ANDROID__)
 #include <android/api-level.h>
 #endif
+#if defined(__x86_64__) || defined(__i386__)
+#include <xmmintrin.h>
+#endif
 
 namespace trackforge {
 namespace {
@@ -55,6 +58,30 @@ void MixEqualPower(float* a, const float* b, int frames, int channels, int64_t p
         const float* fb = b + static_cast<size_t>(i) * static_cast<size_t>(channels);
         for (int c = 0; c < channels; ++c) fa[c] = fa[c] * gOut + fb[c] * gIn;
     }
+}
+
+/**
+ * R8.3-06: flush denormals to zero on the audio thread (FPCR.FZ on AArch64,
+ * FPSCR.FZ on ARMv7, FTZ|DAZ on x86), so a decaying reverb tail or filter state
+ * never drops into slow subnormal arithmetic. Once per thread; no syscalls.
+ */
+void EnableFlushToZero() {
+    static thread_local bool done = false;
+    if (done) return;
+    done = true;
+#if defined(__aarch64__)
+    uint64_t fpcr;
+    asm volatile("mrs %0, fpcr" : "=r"(fpcr));
+    fpcr |= (1ull << 24);
+    asm volatile("msr fpcr, %0" : : "r"(fpcr));
+#elif defined(__arm__) && defined(__ARM_FP)
+    uint32_t fpscr;
+    asm volatile("vmrs %0, fpscr" : "=r"(fpscr));
+    fpscr |= (1u << 24);
+    asm volatile("vmsr fpscr, %0" : : "r"(fpscr));
+#elif defined(__x86_64__) || defined(__i386__)
+    _mm_setcsr(_mm_getcsr() | 0x8040u);  // FTZ (bit 15) | DAZ (bit 6)
+#endif
 }
 
 int IntegerBitsOf(oboe::AudioFormat format) {
@@ -266,21 +293,33 @@ public:
     }
 
     /** §8.2 / §8.7 sample-accurate window end for the current graph (≤0 clears). */
+    /**
+     * The lane applies its end while decoding, and its worker starts at prepare, so
+     * by the time the host sets the window it may already hold PCM past the end
+     * (a cue track would then overlap the next one). A lane that has not sounded
+     * yet re-decodes from its start under the new end; nothing is audible.
+     */
+    static void ApplyWindowEnd(DecodeLane* lane, int64_t end_ms, bool unconsumed) {
+        if (!lane) return;
+        lane->SetEndMs(end_ms);
+        if (unconsumed && end_ms > 0) lane->Redecode();
+    }
+
     void SetWindowEndMs(int64_t end_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (primary_) primary_->SetEndMs(end_ms);
-        for (int i = 0; i < kMaxStemLanes; ++i) {
-            if (stem_lanes_[i]) stem_lanes_[i]->SetEndMs(end_ms);
-        }
+        const bool unconsumed = !playing_.load(std::memory_order_acquire);
+        ApplyWindowEnd(primary_.get(), end_ms, unconsumed);
+        for (int i = 0; i < kMaxStemLanes; ++i) ApplyWindowEnd(stem_lanes_[i].get(), end_ms, unconsumed);
     }
 
     /** Window end for the prepared next lane(s), so a gapless join lands on that sample. */
     void SetNextWindowEndMs(int64_t end_ms) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (next_) next_->SetEndMs(end_ms);
-        for (int i = 0; i < kMaxStemLanes; ++i) {
-            if (incoming_stem_lanes_[i]) incoming_stem_lanes_[i]->SetEndMs(end_ms);
-        }
+        // The next lane is silent until a crossfade/variant swap or the join starts it.
+        const bool unconsumed = !xfade_active_.load(std::memory_order_acquire) &&
+                                !variant_swap_active_.load(std::memory_order_acquire);
+        ApplyWindowEnd(next_.get(), end_ms, unconsumed);
+        for (int i = 0; i < kMaxStemLanes; ++i) ApplyWindowEnd(incoming_stem_lanes_[i].get(), end_ms, unconsumed);
     }
 
     void CancelNext() {
@@ -662,6 +701,7 @@ public:
         void* audioData,
         int32_t numFrames) override {
         RealtimeScope realtime;
+        EnableFlushToZero();
         RealtimeGate::Read read(gate_);
         if (!read) {
             std::memset(audioData, 0, static_cast<size_t>(numFrames) * kChannelCount * stream_bytes_per_sample_);
@@ -702,6 +742,7 @@ public:
     int RenderOffline(float* out, int32_t numFrames) {
         if (out == nullptr || numFrames <= 0) return 0;
         RealtimeScope realtime;
+        EnableFlushToZero();
         RealtimeGate::Read read(gate_);
         if (!read) {
             std::memset(out, 0, static_cast<size_t>(numFrames) * kChannelCount * sizeof(float));

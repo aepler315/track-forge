@@ -1796,6 +1796,41 @@ class PlaybackControllerTest {
     }
 
     @Test
+    fun `next song DSP goes to its own front end and the current graph is kept`() = runTest {
+        // §8.1 dual front end: B's per-track DSP (practice trim/tempo) is pushed with
+        // configureNextDsp at prefetch and crossfade start; A's graph is not overwritten
+        // at beginTransition; B's full config is applied once the transition is adopted.
+        val settings = FakeSettingsRepository().apply {
+            put("playback.crossfadeNaturalSec", "3")
+            put("playback.skipCrossfadeGapless", "false")
+        }
+        val scope = TestScope(StandardTestDispatcher())
+        val queue = FakeQueueRepository()
+        val engine = SimulatedAudioEngine(scope)
+        val practice = FakePracticeRepository()
+        practice.state.value = PracticeState(songId = 2, speedPct = 80, trimDb = -4f)
+        queue.seedSongs(track(1), track(2))
+        val controller = controller(queue, engine, scope, settings = settings, practice = practice)
+        controller.playSong(1, contextType = null)
+        scope.runCurrent()
+        assertThat(engine.lastDsp?.trimDb).isWithin(0.01f).of(0f)
+        queue.addToQueue(2)
+        scope.runCurrent()
+        scope.advanceTimeBy(7_400)
+        scope.runCurrent()
+
+        assertThat(controller.session.value.currentSong?.id).isEqualTo(2L)
+        assertThat(engine.lastNextDsp?.trimDb).isWithin(0.01f).of(-4f)
+        assertThat(engine.lastNextDsp?.tempoRatio).isWithin(0.01f).of(0.80f)
+        // At crossfade start the current graph still carried A's parameters.
+        assertThat(engine.dspAtLastCrossfade?.trimDb).isWithin(0.01f).of(0f)
+        assertThat(engine.dspAtLastCrossfade?.tempoRatio).isWithin(0.01f).of(1f)
+        // After adoption the current graph is B's.
+        assertThat(engine.lastDsp?.trimDb).isWithin(0.01f).of(-4f)
+        assertThat(engine.lastDsp?.tempoRatio).isWithin(0.01f).of(0.80f)
+    }
+
+    @Test
     fun `natural-end crossfade closes the outgoing listen exactly once`() = runTest {
         val settings = FakeSettingsRepository().apply {
             put("playback.crossfadeNaturalSec", "3")

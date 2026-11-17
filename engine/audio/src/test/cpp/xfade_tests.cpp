@@ -163,7 +163,7 @@ void HardSkipAdoptsNextParams() {
     CHECK(e.PrepareNextFd(b, "hs_b", 1000, 0));
     DspConfigureNext(Plain(kHalfDb));
     Wait(150);
-    Render(512);  // the next-song parameters reach the bus
+    // No render between ConfigureNext and the skip: promotion drains the mailbox itself.
     CHECK(e.PromoteNextNow());
     const auto out = Render(2048);
     CHECK(Near(out[2000 * 2], 0.125f));

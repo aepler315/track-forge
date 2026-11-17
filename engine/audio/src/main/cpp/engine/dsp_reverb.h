@@ -169,8 +169,15 @@ public:
     /** In-place; stereo, or mono as channel 0. Never allocates. */
     void Process(float* io, int frames, int channels) {
         if (idle_ || frames <= 0 || channels <= 0) return;
-        const float twoPi = 6.28318530717958647692f;
-        const float lfoInc = twoPi * 1.0f / static_cast<float>(sampleRate_);
+        // 1 Hz quadrature LFO as a rotating phasor (no per-sample sin/cos);
+        // renormalized once per block so its amplitude never drifts.
+        const double lfoInc = 6.28318530717958647692 * 1.0 / static_cast<double>(sampleRate_);
+        const float rotC = static_cast<float>(std::cos(lfoInc));
+        const float rotS = static_cast<float>(std::sin(lfoInc));
+        {
+            const float mag = std::sqrt(lfoSin_ * lfoSin_ + lfoCos_ * lfoCos_);
+            if (mag > 0.f) { lfoSin_ /= mag; lfoCos_ /= mag; } else { lfoSin_ = 0.f; lfoCos_ = 1.f; }
+        }
         float blockPeak = 0.f;
         for (int i = 0; i < frames; ++i) {
             float* frame = io + static_cast<size_t>(i) * static_cast<size_t>(channels);
@@ -215,10 +222,11 @@ public:
             const float dk = dampK_.Next();
             const float endL = delB_[0].Read(lenB_[0]);
             const float endR = delB_[1].Read(lenB_[1]);
-            lfoPhase_ += lfoInc;
-            if (lfoPhase_ > twoPi) lfoPhase_ -= twoPi;
-            const float modL = static_cast<float>(lenMod_[0]) + excursion_ * std::sin(lfoPhase_);
-            const float modR = static_cast<float>(lenMod_[1]) + excursion_ * std::cos(lfoPhase_);
+            const float nextSin = lfoSin_ * rotC + lfoCos_ * rotS;
+            lfoCos_ = lfoCos_ * rotC - lfoSin_ * rotS;
+            lfoSin_ = nextSin;
+            const float modL = static_cast<float>(lenMod_[0]) + excursion_ * lfoSin_;
+            const float modR = static_cast<float>(lenMod_[1]) + excursion_ * lfoCos_;
             for (int h = 0; h < 2; ++h) {
                 float v = s + g * (h == 0 ? endR : endL);
                 v = modAp_[h].ProcessFrac(v, -kDecayDiff1, h == 0 ? modL : modR);
@@ -498,7 +506,7 @@ private:
     int lenMod_[2] = {1, 1}, lenA_[2] = {1, 1}, lenAp2_[2] = {1, 1}, lenB_[2] = {1, 1};
     int tap_[14] = {};
     float excursion_ = 0.f;
-    float lfoPhase_ = 0.f;
+    float lfoSin_ = 0.f, lfoCos_ = 1.f;
     double halfLoopSec_ = 0.36;
     float appliedSize_ = 1.f;
 

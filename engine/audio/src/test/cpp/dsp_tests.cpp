@@ -462,6 +462,17 @@ void TestNextInheritsAndCancel() {
     CHECK(!bus.NextConfigured());
     bus.PromoteNext(false, 0);  // nothing configured: the current gain stays
     CHECK_NEAR(bus.FrontGain(0), 0.5, 1e-6);
+
+    // Hard skip right after ConfigureNext, with no callback in between (paused):
+    // promotion consumes the pending parameters and steps to them.
+    DspParams skipTo = Plain();
+    skipTo.trimDb = 0.f;
+    bus.ConfigureNext(skipTo);
+    bus.PromoteNext(false, 0);
+    CHECK_NEAR(bus.FrontGain(0), 1.0, 1e-6);
+    CHECK(!bus.NextConfigured());
+    bus.SourceFramesFor(kBlock);  // no stale "next" lands afterwards
+    CHECK(!bus.NextConfigured());
 }
 
 }  // namespace
