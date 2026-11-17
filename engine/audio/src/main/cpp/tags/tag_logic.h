@@ -84,7 +84,9 @@ FlacCueSheet parseFlacCueSheet(const uint8_t* data, size_t size);
 
 /**
  * Audio tracks (lead-out and data tracks dropped) with start times in ms, sorted by start.
- * Empty when the sheet has no sample rate or no audio track.
+ * Empty when the sheet has no sample rate or no audio track. Corrupt entries are dropped: a
+ * repeated TRACK number (first kept), an offset beyond FLAC's 36-bit sample range, or a start
+ * at/after the end of a stream whose total length STREAMINFO declares.
  */
 std::vector<CueChildTiming> cueChildTimings(const FlacCueSheet& sheet);
 

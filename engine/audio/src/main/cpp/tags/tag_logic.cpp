@@ -142,8 +142,14 @@ FlacCueSheet parseFlacCueSheet(const uint8_t* data, size_t size) {
 std::vector<CueChildTiming> cueChildTimings(const FlacCueSheet& sheet) {
     std::vector<CueChildTiming> out;
     if (!sheet.found || sheet.sampleRate == 0) return out;
+    // FLAC caps total samples at 36 bits; anything larger is a corrupt offset, and keeping
+    // offsets below this bound also keeps "samples × 1000" far from uint64 overflow.
+    constexpr uint64_t kMaxSamples = (1ULL << 36);
+    std::vector<int> seen;
     for (const auto& t : sheet.tracks) {
         if (t.number == 170 || t.number == 255 || t.number <= 0 || !t.isAudio) continue;
+        // A repeated TRACK number would collide on the child identity (relPath, cueTrackNo).
+        if (std::find(seen.begin(), seen.end(), t.number) != seen.end()) continue;
         uint64_t rel = 0;
         const FlacCueIndex* chosen = nullptr;
         for (const auto& idx : t.indices) {
@@ -151,7 +157,11 @@ std::vector<CueChildTiming> cueChildTimings(const FlacCueSheet& sheet) {
         }
         if (chosen == nullptr && !t.indices.empty()) chosen = &t.indices.front();
         if (chosen != nullptr) rel = chosen->offsetSamples;
+        if (t.offsetSamples >= kMaxSamples || rel >= kMaxSamples) continue;
         const uint64_t samples = t.offsetSamples + rel;
+        // A start at or past the end of a stream of known length is garbage, not a child.
+        if (sheet.totalSamples > 0 && samples >= sheet.totalSamples) continue;
+        seen.push_back(t.number);
         out.push_back({t.number, static_cast<int64_t>(samples * 1000ULL / sheet.sampleRate)});
     }
     std::stable_sort(out.begin(), out.end(), [](const CueChildTiming& a, const CueChildTiming& b) {

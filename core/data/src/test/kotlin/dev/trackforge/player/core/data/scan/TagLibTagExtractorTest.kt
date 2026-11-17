@@ -46,6 +46,34 @@ class TagLibTagExtractorTest {
     }
 
     @Test
+    fun `native tags without a length take duration and missing tech fields from the fallback`() = runBlocking<Unit> {
+        val probe = mmrTags.copy(durationMs = 245_000L, codec = "audio/mpeg", bitrate = 320_000, sampleRate = 44_100)
+        val fallback = RecordingFallback(probe)
+        val extractor = TagLibTagExtractor(
+            NativeTagSource { arrayOf("TITLE", "from taglib", "@CODEC", "MP3") },
+            fallback,
+        )
+        val tags = extractor.extract("doc://e.mp3")!!
+        assertThat(tags.title).isEqualTo("from taglib")
+        assertThat(tags.durationMs).isEqualTo(245_000L)
+        assertThat(tags.codec).isEqualTo("MP3")  // native value kept
+        assertThat(tags.bitrate).isEqualTo(320_000)
+        assertThat(tags.sampleRate).isEqualTo(44_100)
+        assertThat(fallback.calls).containsExactly("doc://e.mp3")
+    }
+
+    @Test
+    fun `native tags without a length stay native when the fallback cannot read the file`() = runBlocking<Unit> {
+        val extractor = TagLibTagExtractor(
+            NativeTagSource { arrayOf("TITLE", "from taglib") },
+            RecordingFallback(null),
+        )
+        val tags = extractor.extract("doc://f.mp3")!!
+        assertThat(tags.title).isEqualTo("from taglib")
+        assertThat(tags.durationMs).isEqualTo(0L)
+    }
+
+    @Test
     fun `both readers failing is a decode failure`() = runBlocking<Unit> {
         val extractor = TagLibTagExtractor(NativeTagSource { null }, RecordingFallback(null))
         assertThat(extractor.extract("doc://d.wv")).isNull()

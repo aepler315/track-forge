@@ -41,7 +41,19 @@ class TagLibTagExtractor internal constructor(
             Timber.w(e, "TagLib read failed for %s", docUri)
             null
         }
-        return nativeTags ?: fallback.extract(docUri)
+        if (nativeTags == null) return fallback.extract(docUri)
+        if (nativeTags.durationMs > 0) return nativeTags
+        // TagLib read the tags but no audio length (no audio properties for this stream). A 0
+        // duration would trip the minimum-duration rule and leave the last cue child without an
+        // end, so take the technical fields the platform reader can supply; the tags stay native.
+        val probe = fallback.extract(docUri) ?: return nativeTags
+        return nativeTags.copy(
+            durationMs = probe.durationMs,
+            codec = nativeTags.codec ?: probe.codec,
+            sampleRate = nativeTags.sampleRate ?: probe.sampleRate,
+            bitrate = nativeTags.bitrate ?: probe.bitrate,
+            channels = nativeTags.channels ?: probe.channels,
+        )
     }
 }
 

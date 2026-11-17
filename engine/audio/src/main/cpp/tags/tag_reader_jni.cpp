@@ -76,7 +76,8 @@ public:
         TagLib::ByteVector out(static_cast<unsigned int>(want), '\0');
         size_t got = 0;
         while (got < want) {
-            const ssize_t n = pread(fd_, out.data() + got, want - got, pos_ + got);
+            // pread64: off_t is 32-bit on armeabi-v7a/x86, which would wrap past 2 GiB.
+            const ssize_t n = pread64(fd_, out.data() + got, want - got, static_cast<off64_t>(pos_ + got));
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) break;
             got += static_cast<size_t>(n);
@@ -275,7 +276,7 @@ Pairs readAll(int fd, const std::string& name) {
         const FlacCueSheet sheet = parseFlacCueSheet([fd](uint64_t offset, uint8_t* dst, size_t len) {
             size_t got = 0;
             while (got < len) {
-                const ssize_t n = pread(fd, dst + got, len - got, static_cast<off_t>(offset + got));
+                const ssize_t n = pread64(fd, dst + got, len - got, static_cast<off64_t>(offset + got));
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) return false;
                 got += static_cast<size_t>(n);
@@ -322,7 +323,14 @@ Java_dev_trackforge_player_engine_audio_NativeTagReader_nativeReadTags(
     for (const auto& [key, value] : pairs) {
         jstring k = toJava(env, TagLib::String(key, TagLib::String::UTF8));
         jstring v = toJava(env, value);
-        if (k == nullptr || v == nullptr) return nullptr;
+        if (k == nullptr || v == nullptr) {
+            // OOM: Kotlin only catches UnsatisfiedLinkError, so clear the pending exception and
+            // report "unreadable" (the caller falls back to MediaMetadataRetriever).
+            if (k != nullptr) env->DeleteLocalRef(k);
+            if (v != nullptr) env->DeleteLocalRef(v);
+            env->ExceptionClear();
+            return nullptr;
+        }
         env->SetObjectArrayElement(array, i++, k);
         env->SetObjectArrayElement(array, i++, v);
         env->DeleteLocalRef(k);

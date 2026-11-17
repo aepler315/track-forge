@@ -216,9 +216,133 @@ void TestTimingsWithoutSampleRateAreEmpty() {
     CHECK(cueChildTimings(s).empty());
 }
 
+// --- Parser hardening (review) ------------------------------------------------------------------
+
+std::vector<uint8_t> sampleCueFile() {
+    const auto cue = cueBlock(true, {
+        {1, 0, true, {{1, 0}}},
+        {2, 588 * 75 * 100, true, {{0, 0}, {1, 588 * 75}}},
+        {170, 588 * 75 * 300, true, {}},
+    });
+    return flacFile({{0, streamInfo(44100, 588ULL * 75 * 300)}, {5, cue}});
+}
+
+bool sane(const FlacCueSheet& s) {
+    if (!s.found) return true;
+    if (s.tracks.size() > 255) return false;
+    for (const auto& t : s.tracks) if (t.indices.size() > 255) return false;
+    for (const auto& c : cueChildTimings(s)) if (c.startMs < 0 || c.number <= 0) return false;
+    return true;
+}
+
+void TestEveryTruncationIsSafe() {
+    const auto file = sampleCueFile();
+    for (size_t n = 0; n <= file.size(); ++n) {
+        // Exact-size heap copy so an over-read lands outside the allocation.
+        std::vector<uint8_t> cut(file.begin(), file.begin() + static_cast<long>(n));
+        const auto s = parseFlacCueSheet(cut.empty() ? nullptr : cut.data(), cut.size());
+        CHECK(sane(s));
+        // The cue block ends 64 bytes before EOF ("audio frames"); any cut inside it must fail.
+        if (n < file.size() - 64) CHECK(!s.found);
+    }
+    CHECK(parseFlacCueSheet(file.data(), file.size()).found);
+}
+
+void TestEveryByteFlipIsSafe() {
+    const auto file = sampleCueFile();
+    for (size_t i = 0; i < file.size() - 64; ++i) {
+        for (uint8_t mask : {uint8_t(0x01), uint8_t(0x80), uint8_t(0xff)}) {
+            auto f = file;
+            f[i] ^= mask;
+            CHECK(sane(parseFlacCueSheet(f.data(), f.size())));
+        }
+    }
+}
+
+void TestId3SizePastEofAndFooterFlag() {
+    // ID3v2 size points far past EOF: no fLaC magic is reachable → not found, no crash.
+    std::vector<uint8_t> past = {'I', 'D', '3', 4, 0, 0, 0x7f, 0x7f, 0x7f, 0x7f};
+    past.insert(past.end(), 32, 0);
+    CHECK(!parseFlacCueSheet(past.data(), past.size()).found);
+
+    // Footer flag (0x10): the tag is 10 header + size + 10 footer bytes.
+    const auto body = sampleCueFile();
+    std::vector<uint8_t> f = {'I', 'D', '3', 4, 0, 0x10, 0, 0, 0, 6};
+    f.insert(f.end(), 6, 0);                                     // tag payload
+    const char footer[] = {'3', 'D', 'I', 4, 0, 0x10, 0, 0, 0, 6};
+    f.insert(f.end(), footer, footer + 10);
+    f.insert(f.end(), body.begin(), body.end());
+    const auto s = parseFlacCueSheet(f.data(), f.size());
+    CHECK(s.found);
+    CHECK(cueChildTimings(s).size() == 2);
+}
+
+void TestZeroLengthAndDuplicateCueBlocks() {
+    // A zero-length CUESHEET block is malformed and skipped; the later valid block is used.
+    const auto good = cueBlock(false, {{1, 0, true, {{1, 0}}}, {2, 48000 * 4, true, {{1, 0}}}});
+    const auto other = cueBlock(false, {{1, 0, true, {{1, 0}}}, {2, 48000 * 7, true, {{1, 0}}}});
+    const auto zero = flacFile({{0, streamInfo(48000, 48000 * 10)}, {5, {}}, {5, good}});
+    const auto s0 = parseFlacCueSheet(zero.data(), zero.size());
+    CHECK(s0.found);
+    CHECK(cueChildTimings(s0).size() == 2 && cueChildTimings(s0)[1].startMs == 4000);
+
+    // Two valid CUESHEET blocks: the first wins.
+    const auto two = flacFile({{0, streamInfo(48000, 48000 * 10)}, {5, good}, {5, other}});
+    const auto s2 = parseFlacCueSheet(two.data(), two.size());
+    CHECK(s2.found);
+    CHECK(cueChildTimings(s2)[1].startMs == 4000);
+}
+
+void TestTrackWithoutIndicesStartsAtTrackOffset() {
+    const auto cue = cueBlock(false, {{1, 0, true, {{1, 0}}}, {2, 44100 * 9, true, {}}});
+    const auto f = flacFile({{0, streamInfo(44100, 44100 * 20)}, {5, cue}});
+    const auto kids = cueChildTimings(parseFlacCueSheet(f.data(), f.size()));
+    CHECK(kids.size() == 2);
+    CHECK(kids[1].startMs == 9000);
+}
+
+void TestMissingOrShortStreamInfoGivesNoTimings() {
+    const auto cue = cueBlock(false, {{1, 0, true, {{1, 0}}}});
+    // No STREAMINFO at all.
+    const auto none = flacFile({{5, cue}});
+    const auto s1 = parseFlacCueSheet(none.data(), none.size());
+    CHECK(s1.found);
+    CHECK(cueChildTimings(s1).empty());
+    // STREAMINFO shorter than 18 bytes is ignored (no sample rate).
+    const auto shortSi = flacFile({{0, std::vector<uint8_t>(10, 0xff)}, {5, cue}});
+    CHECK(cueChildTimings(parseFlacCueSheet(shortSi.data(), shortSi.size())).empty());
+}
+
+void TestCorruptTrackEntriesAreDropped() {
+    const auto cue = cueBlock(false, {
+        {1, 0, true, {{1, 0}}},
+        {1, 44100 * 3, true, {{1, 0}}},             // repeated number: first kept
+        {2, 44100 * 5, true, {{1, 0}}},
+        {3, 0xffffffffffffff00ULL, true, {{1, 0}}},  // absurd offset (would overflow ×1000)
+        {4, 44100 * 50, true, {{1, 0}}},             // starts after the 10 s stream ends
+        {5, 44100 * 6, true, {{1, 0xfffffffffff0ULL}}},  // absurd index offset
+    });
+    const auto f = flacFile({{0, streamInfo(44100, 44100 * 10)}, {5, cue}});
+    const auto kids = cueChildTimings(parseFlacCueSheet(f.data(), f.size()));
+    CHECK(kids.size() == 2);
+    CHECK(kids[0].number == 1 && kids[0].startMs == 0);
+    CHECK(kids[1].number == 2 && kids[1].startMs == 5000);
+
+    // Unknown total length (0): only the overflow guard applies.
+    const auto g = flacFile({{0, streamInfo(44100, 0)}, {5, cue}});
+    CHECK(cueChildTimings(parseFlacCueSheet(g.data(), g.size())).size() == 3);
+}
+
 }  // namespace
 
 int main() {
+    TestEveryTruncationIsSafe();
+    TestEveryByteFlipIsSafe();
+    TestId3SizePastEofAndFooterFlag();
+    TestZeroLengthAndDuplicateCueBlocks();
+    TestTrackWithoutIndicesStartsAtTrackOffset();
+    TestMissingOrShortStreamInfoGivesNoTimings();
+    TestCorruptTrackEntriesAreDropped();
     TestTrackForgePopmMapping();
     TestWmpPopmMapping();
     TestPopmSelectionOrder();
