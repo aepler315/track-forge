@@ -1115,7 +1115,7 @@ public:
                 }
             }
         }
-        if (rate <= 0) rate = sample_rate_ > 0 ? sample_rate_ : 48000;
+        if (rate <= 0) rate = 48000;  // no stream opened yet (info_rate_ is the published rate)
         const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch()).count();
         const int64_t written = engine_frames_.load(std::memory_order_acquire);

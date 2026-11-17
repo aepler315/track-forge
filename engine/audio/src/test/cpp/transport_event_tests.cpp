@@ -347,8 +347,15 @@ void UnderrunEpisodeReportedOnce() {
     Wait(150);
     e.StallNextLaneForTest(true);
     e.BeginTransition(0);
+    // A's 4800 frames play out (any start-up lane-0 holds are not counted: they are a separate
+    // episode, filtered below), then the join holds while B is stalled.
+    int64_t audible = 0;
     int held = 0;
-    for (int i = 0; i < 60; ++i) held += Render() ? 0 : 1;  // A plays out, then the join holds
+    for (int i = 0; i < 4000 && held < 20; ++i) {
+        if (Render()) audible += kChunk;
+        else if (audible >= 4800 - kChunk) ++held;
+        else Wait(1);
+    }
     e.StallNextLaneForTest(false);
     for (int i = 0; i < 2000; ++i) {
         if (Render()) break;
@@ -358,7 +365,9 @@ void UnderrunEpisodeReportedOnce() {
     for (int i = 0; i < 4; ++i) Render();
     const std::vector<TransportEvent> events = Drain();
     std::vector<const TransportEvent*> underruns;
-    for (const auto& ev : events) if (ev.type == static_cast<int32_t>(TransportEventType::Underrun)) underruns.push_back(&ev);
+    for (const auto& ev : events) {
+        if (ev.type == static_cast<int32_t>(TransportEventType::Underrun) && ev.arg0 == -1) underruns.push_back(&ev);
+    }
     CHECK(held > 0);
     CHECK_EQ(static_cast<long long>(underruns.size()), 2);
     if (underruns.size() == 2) {
