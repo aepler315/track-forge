@@ -1,6 +1,7 @@
 #include <jni.h>
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -600,4 +601,34 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeCallbackDiagnostics(J
     jlongArray result = env->NewLongArray(5);
     if (result) env->SetLongArrayRegion(result, 0, 5, values);
     return result;
+}
+
+// §8.1 [R8.1-07] / §12 [R12-04] EQ spectrum overlay (BN-213). The callback only writes the tap;
+// the window copy, FFT and band reduction run here on the calling (non-realtime) thread.
+namespace {
+std::mutex gSpectrumMutex;
+trackforge::SpectrumAnalyzer* gSpectrumAnalyzer = nullptr;
+std::vector<float> gSpectrumBands;
+}  // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeSetSpectrumEnabled(JNIEnv*, jobject, jboolean on) {
+    trackforge::DspBus::Instance().Spectrum().SetEnabled(on == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeReadSpectrum(
+    JNIEnv* env, jobject, jfloatArray out, jfloat minHz, jfloat maxHz) {
+    if (out == nullptr) return JNI_FALSE;
+    const jsize bands = env->GetArrayLength(out);
+    if (bands <= 0) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gSpectrumMutex);
+    if (gSpectrumAnalyzer == nullptr) gSpectrumAnalyzer = new trackforge::SpectrumAnalyzer();
+    if (gSpectrumBands.size() != static_cast<size_t>(bands)) gSpectrumBands.assign(static_cast<size_t>(bands), 0.f);
+    if (!gSpectrumAnalyzer->Analyze(trackforge::DspBus::Instance().Spectrum(), gSpectrumBands.data(),
+                                    static_cast<int>(bands), minHz, maxHz)) {
+        return JNI_FALSE;
+    }
+    env->SetFloatArrayRegion(out, 0, bands, gSpectrumBands.data());
+    return JNI_TRUE;
 }

@@ -151,6 +151,21 @@ class NativeAudioEngine @Inject constructor(
         OutputStreamInfo()
     }
 
+    override fun setSpectrumEnabled(enabled: Boolean) {
+        try {
+            NativeEngine.setSpectrumEnabled(enabled)
+        } catch (t: Throwable) {
+            Timber.e(t, "setSpectrumEnabled failed")
+        }
+    }
+
+    override fun readSpectrum(out: FloatArray, minHz: Float, maxHz: Float): Boolean = try {
+        NativeEngine.readSpectrum(out, minHz, maxHz)
+    } catch (t: Throwable) {
+        Timber.e(t, "readSpectrum failed")
+        false
+    }
+
     override fun takeRouteLost(): Boolean = try {
         NativeEngine.takeRouteLost()
     } catch (t: Throwable) {

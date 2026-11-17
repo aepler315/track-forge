@@ -5,6 +5,7 @@
 #include "dsp_reverb.h"
 #include "dsp_stretch.h"
 #include "realtime_handoff.h"
+#include "spectrum_tap.h"
 
 #include <atomic>
 #include <cstdint>
@@ -169,6 +170,12 @@ public:
 
     bool CountInActive() const;
 
+    /**
+     * R8.1-07 / R12-04 spectrum tap (BN-213): fed by the callback after EQ, reverb and spatial,
+     * before the limiter, metronome and output gain, only while a consumer has enabled it.
+     */
+    SpectrumTap& Spectrum() { return spectrum_; }
+
     /** Metronome or count-in enabled (drives Auto performance mode, R8.6-02). */
     bool ClickBusActive() const { return publishedClick_.load(std::memory_order_acquire); }
 
@@ -279,6 +286,7 @@ private:
     unsigned seenCancelGen_ = 0;  // callback-owned
     LatestValue<Overlay> overlay_;
     std::atomic<bool> publishedUnity_{false}, publishedCountIn_{false}, publishedClick_{false};
+    SpectrumTap spectrum_;
     void ApplyPending();
     void ApplyConfig(const DspParams& params, bool snap);
     void ApplyOverlay(int channelIso, bool metroOn, float bpm, int num, int den, int64_t offsetMs, float gain, int countInBeats);

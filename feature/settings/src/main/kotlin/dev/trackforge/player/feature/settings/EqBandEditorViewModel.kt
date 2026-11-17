@@ -9,6 +9,8 @@ import dev.trackforge.player.core.data.eq.EqEditTarget
 import dev.trackforge.player.core.data.output.AudioRouteMonitor
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.playback.AudioEngine
+import dev.trackforge.player.core.data.playback.SpectrumFeed
+import dev.trackforge.player.core.common.EqResponse
 import dev.trackforge.player.core.model.EqBandSpec
 import dev.trackforge.player.core.model.EqPreset
 import dev.trackforge.player.core.settings.SettingsRepository
@@ -55,7 +57,25 @@ class EqBandEditorViewModel @Inject constructor(
     engine: AudioEngine,
     @ApplicationScope private val appScope: CoroutineScope,
     private val eqSwaps: EqSwapGeneration,
+    spectrumFeed: SpectrumFeed,
 ) : ViewModel() {
+
+    /**
+     * §12 [R12-04] live spectrum overlay (BN-213): plot-scaled band levels, or null while the
+     * `eq.spectrumOverlay` toggle is off. Kept apart from [uiState] so 30 fps frames recompose only
+     * the curve. The engine tap runs only while this is collected (the editor is on screen).
+     */
+    val spectrum: StateFlow<FloatArray?> = settings.observeValue("eq.spectrumOverlay")
+        .map { it.toBooleanStrictOrNull() ?: false }
+        .flatMapLatest { on ->
+            if (!on) {
+                flowOf(null)
+            } else {
+                spectrumFeed.frames(SPECTRUM_BANDS, EqResponse.MIN_HZ.toFloat(), EqResponse.MAX_HZ.toFloat())
+                    .map { frame -> FloatArray(frame.size) { SpectrumFeed.toPlotDb(frame[it], EqCurve.RANGE_DB.toFloat()) } }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(SPECTRUM_STOP_MS), null)
 
     private val controller = MutableStateFlow<EqEditorController?>(null)
 
@@ -126,6 +146,11 @@ class EqBandEditorViewModel @Inject constructor(
     fun bandTypes(): List<EqBandType> = EqBandType.entries
 
     companion object {
+        /** Spectrum bands across the plot width (10 Hz–24 kHz, log-spaced like the curve). */
+        const val SPECTRUM_BANDS = 96
+        /** Keep the tap running across a rotation, stop it soon after the editor leaves. */
+        const val SPECTRUM_STOP_MS = 1_000L
+
         fun describe(t: EqEditTarget?, globalEqOn: Boolean = true): String = when (t) {
             null, EqEditTarget.Global ->
                 if (globalEqOn) {

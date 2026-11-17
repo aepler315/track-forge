@@ -52,6 +52,18 @@ interface AudioEngine {
     fun outputInfo(): OutputStreamInfo = OutputStreamInfo()
 
     /**
+     * §8.1 [R8.1-07] spectrum tap (BN-213): on only while a spectrum consumer is visible (§8.9).
+     * No-op for engines without one.
+     */
+    fun setSpectrumEnabled(enabled: Boolean) {}
+
+    /**
+     * Off the audio thread: the newest spectrum as `out.size` log-spaced bands in dBFS between
+     * [minHz] and [maxHz]. False (and [out] untouched) when no spectrum is available.
+     */
+    fun readSpectrum(out: FloatArray, minHz: Float, maxHz: Float): Boolean = false
+
+    /**
      * Live engine (output stream) rate in Hz: the rate the DSP bus designs its filters at, so the
      * EQ editor flags R12-02 clamped bands against it (§12). Holds the last known rate while no
      * stream is open; [DEFAULT_ENGINE_RATE_HZ] until the first one is negotiated.

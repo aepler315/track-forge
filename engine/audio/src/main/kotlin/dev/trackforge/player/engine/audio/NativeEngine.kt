@@ -50,6 +50,21 @@ object NativeEngine {
     fun isEnded(): Boolean = nativeIsEnded()
     /** Callback count, maximum duration ns, underrun blocks, forbidden work calls, holds at a gapless join (R8.3-05). */
     fun callbackDiagnostics(): LongArray = nativeCallbackDiagnostics()
+
+    /**
+     * §8.1 [R8.1-07] / §12 [R12-04] spectrum tap (BN-213). While enabled, the audio callback copies
+     * the bus signal (post EQ/reverb/spatial, pre limiter) into a lock-free ring; disabled, it costs
+     * one atomic load. Enable only while the overlay is visible (§8.9).
+     */
+    fun setSpectrumEnabled(enabled: Boolean) = nativeSetSpectrumEnabled(enabled)
+
+    /**
+     * Off the audio thread: FFT of the newest 2048 tapped samples, reduced to `out.size` bands in
+     * dBFS, log-spaced from [minHz] to [maxHz]. False while no full window has been tapped.
+     */
+    fun readSpectrum(out: FloatArray, minHz: Float, maxHz: Float): Boolean = nativeReadSpectrum(out, minHz, maxHz)
+    private external fun nativeSetSpectrumEnabled(enabled: Boolean)
+    private external fun nativeReadSpectrum(out: FloatArray, minHz: Float, maxHz: Float): Boolean
     private external fun nativeCallbackDiagnostics(): LongArray
     fun failureCode(): Int = nativeFailureCode()
     fun isBuffering(): Boolean = nativeIsBuffering()
