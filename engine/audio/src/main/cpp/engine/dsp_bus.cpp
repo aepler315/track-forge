@@ -192,9 +192,18 @@ DspBus& DspBus::Instance() {
 void DspBus::Configure(const DspParams& params) { pending_.Publish(params); }
 
 void DspBus::ApplyPending() {
-    if (cancelNext_.exchange(false, std::memory_order_acq_rel)) nextConfigured_ = false;
-    DspParams upcoming;
-    if (pendingNext_.Consume(upcoming)) ApplyNext(upcoming);
+    const unsigned cancelGen = cancelGen_.load(std::memory_order_acquire);
+    if (cancelGen != seenCancelGen_) {
+        seenCancelGen_ = cancelGen;
+        nextConfigured_ = false;
+        if (nextLive_) {
+            // Dropped mid-crossfade: the spare must not carry B's ramp/stretch history.
+            fronts_[1 - active_].Reset();
+            nextLive_ = false;
+        }
+    }
+    NextMsg upcoming;
+    if (pendingNext_.Consume(upcoming) && upcoming.gen == cancelGen) ApplyNext(upcoming.params);
     DspParams next;
     if (pending_.Consume(next)) {
         // Actual stream rate and fixed lookahead capacity are owned off callback.

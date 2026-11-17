@@ -317,6 +317,27 @@ void FlushClears() {
     CHECK(rv.IsActive());  // still enabled: new input reverberates again
 }
 
+/**
+ * A live size change fades, rebuilds the lengths and fades back in. The decay
+ * gain must land on the new loop time (RT60 held), not the old size's.
+ */
+void SizeChangeKeepsRt60() {
+    const int fs = 48000;
+    ReverbParams r = FromPreset(kPresets[3]);  // Plate, size 1.0
+    PlateReverb live;
+    live.Configure(r, fs);
+    std::vector<float> buf(512 * 2, 0.f);
+    for (int i = 0; i < 20; ++i) live.Process(buf.data(), 512, 2);
+    r.size = 1.5f;
+    live.Configure(r, fs);  // not idle: faded rebuild
+    for (int i = 0; i < 20; ++i) { std::fill(buf.begin(), buf.end(), 0.f); live.Process(buf.data(), 512, 2); }
+    PlateReverb fresh;
+    fresh.Configure(r, fs);
+    CHECK(live.TankLength(0, 1) == fresh.TankLength(0, 1));
+    std::printf("size change decay gain %.6f, fresh %.6f\n", live.DecayGain(), fresh.DecayGain());
+    CHECK(std::fabs(live.DecayGain() - fresh.DecayGain()) < 1e-6f);
+}
+
 void NoAllocation() {
     PlateReverb rv;
     ReverbParams r = FromPreset(kPresets[4]);
@@ -344,6 +365,7 @@ int main() {
     ToggleTailAndRestart();
     Smoothing();
     FlushClears();
+    SizeChangeKeepsRt60();
     NoAllocation();
     std::printf("reverb checks: failures=%d\n", failures);
     return failures ? 1 : 0;

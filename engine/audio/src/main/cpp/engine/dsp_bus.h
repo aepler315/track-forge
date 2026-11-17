@@ -190,9 +190,13 @@ public:
      * for the song that follows. Used by the next crossfade (front B) or stepped in
      * at the gapless boundary (R8.3-02). Shared-chain fields are ignored.
      */
-    void ConfigureNext(const DspParams& params) { pendingNext_.Publish(params); }
+    void ConfigureNext(const DspParams& params) {
+        // Stamped with the cancel generation it follows, so a ConfigureNext that a
+        // later CancelNext overtook (both pending at one buffer boundary) is dropped.
+        pendingNext_.Publish(NextMsg{params, cancelGen_.load(std::memory_order_acquire)});
+    }
     /** Host thread: the prepared next song was dropped; forget its parameters. */
-    void CancelNext() { cancelNext_.store(true, std::memory_order_release); }
+    void CancelNext() { cancelGen_.fetch_add(1u, std::memory_order_acq_rel); }
     /**
      * Callback: source frames front B needs for [outFrames]. Without a
      * ConfigureNext, front B inherits the current song's front-end parameters.
@@ -229,8 +233,10 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<int> deliveredBits_{0};
     LatestValue<DspParams> pending_;
-    LatestValue<DspParams> pendingNext_;
-    std::atomic<bool> cancelNext_{false};
+    struct NextMsg { DspParams params; unsigned gen; };
+    LatestValue<NextMsg> pendingNext_;
+    std::atomic<unsigned> cancelGen_{0};
+    unsigned seenCancelGen_ = 0;  // callback-owned
     LatestValue<Overlay> overlay_;
     std::atomic<bool> publishedUnity_{false}, publishedCountIn_{false}, publishedClick_{false};
     void ApplyPending();

@@ -359,10 +359,13 @@ private:
                                  lenA_[0], lenA_[0], lenAp2_[0], lenB_[0], lenA_[1], lenAp2_[1], lenB_[1]};
         for (int i = 0; i < 14; ++i) tap_[i] = std::min(Scaled(kTapsRef[i], size), lineFor[i] - 1);
         excursion_ = static_cast<float>(0.00054 * sampleRate_);
-        // Actual half-loop time at this rate, so RT60 holds across rates.
-        halfLoopSec_ = 0.5 * static_cast<double>(lenMod_[0] + lenA_[0] + lenAp2_[0] + lenB_[0] +
-                                                 lenMod_[1] + lenA_[1] + lenAp2_[1] + lenB_[1]) /
-                       static_cast<double>(sampleRate_);
+    }
+
+    /** Actual half-loop time for [size] at this rate, so RT60 holds across rates. */
+    double HalfLoopFor(float size) const {
+        const int sum = Scaled(672, size) + Scaled(4453, size) + Scaled(1800, size) + Scaled(3720, size) +
+                        Scaled(908, size) + Scaled(4217, size) + Scaled(2656, size) + Scaled(3163, size);
+        return 0.5 * static_cast<double>(sum) / static_cast<double>(sampleRate_);
     }
 
     void BeginFade(float ms, bool resize) {
@@ -373,7 +376,7 @@ private:
     }
 
     /** Decay gain for RT60 at 1 kHz, compensating the damping loss there. */
-    float DecayFor(float rt60, float dampCoeffA) const {
+    float DecayFor(float rt60, float dampCoeffA, double halfLoopSec) const {
         // A figure-8 tank with allpasses in the loop decays non-exponentially: the
         // modes with the most allpass group delay decay slowest and dominate the
         // late (T30) energy, and short decays are only a few tank passes long. The
@@ -384,10 +387,10 @@ private:
         // Solve RT60_design·(1 + err(x(RT60_design))) = RT60 by fixed-point iteration.
         double design = rt60;
         for (int it = 0; it < 8; ++it) {
-            const double x = 60.0 * halfLoopSec_ / design;
+            const double x = 60.0 * halfLoopSec / design;
             design = rt60 / (1.0 + 0.00259 * x + 0.000222 * x * x);
         }
-        const double gHalfSq = std::pow(10.0, -3.0 * halfLoopSec_ / design);
+        const double gHalfSq = std::pow(10.0, -3.0 * halfLoopSec / design);
         // One pole y = (1−a)x + a·y⁻¹: |H(1 kHz)|.
         const double w = 2.0 * 3.14159265358979323846 * 1000.0 / sampleRate_;
         const double a = dampCoeffA;
@@ -427,7 +430,9 @@ private:
         const float dampHz = std::min(p.dampingHz, 0.45f * fs);
         const float dampA = std::exp(-twoPi * dampHz / fs);
         const float dampK = 1.f - dampA;
-        const float g = DecayFor(p.decaySec, dampA);
+        // For the target size: a faded resize rebuilds the lengths later, but the
+        // decay ramp starts now and must land on the new loop time.
+        const float g = DecayFor(p.decaySec, dampA, HalfLoopFor(p.size));
         const float d1 = 0.75f * p.diffusion;
         const float d2 = 0.625f * p.diffusion;
 
@@ -507,7 +512,6 @@ private:
     int tap_[14] = {};
     float excursion_ = 0.f;
     float lfoSin_ = 0.f, lfoCos_ = 1.f;
-    double halfLoopSec_ = 0.36;
     float appliedSize_ = 1.f;
 
     int preCur_ = 1, preOld_ = 1, preXfade_ = 0, preXfadeLen_ = 1;

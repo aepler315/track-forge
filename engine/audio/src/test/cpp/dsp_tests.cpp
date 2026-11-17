@@ -475,6 +475,31 @@ void TestNextInheritsAndCancel() {
     CHECK(!bus.NextConfigured());
 }
 
+// ConfigureNext then CancelNext before any buffer boundary (paused, or a fast queue
+// edit): the cancel wins; the dropped song's trim must not step in at a later join.
+// Cancel then ConfigureNext keeps the new parameters.
+void TestCancelOvertakesPendingConfigureNext() {
+    DspBus bus;
+    bus.Configure(Plain());
+    bus.SourceFramesFor(kBlock);
+    DspParams dropped = Plain();
+    dropped.trimDb = -6.0206f;
+    bus.ConfigureNext(dropped);
+    bus.CancelNext();
+    bus.SourceFramesFor(kBlock);
+    CHECK(!bus.NextConfigured());
+    bus.PromoteNext(false, 0);
+    CHECK_NEAR(bus.FrontGain(0), 1.0, 1e-6);
+
+    bus.CancelNext();
+    DspParams kept = Plain();
+    kept.trimDb = -6.0206f;
+    bus.ConfigureNext(kept);
+    bus.SourceFramesFor(kBlock);
+    CHECK(bus.NextConfigured());
+    CHECK_NEAR(bus.FrontGain(1), 0.5, 1e-6);
+}
+
 }  // namespace
 
 int main() {
@@ -482,6 +507,7 @@ int main() {
     TestDualFrontEndsKeepPerSongGain();
     TestGaplessStepAtSplitFrame();
     TestNextInheritsAndCancel();
+    TestCancelOvertakesPendingConfigureNext();
     TestUnityIsBitExact();
     TestBalanceIsUnityAtCentreAndLinear();
     TestMonoKeepsCorrelatedLevel();
