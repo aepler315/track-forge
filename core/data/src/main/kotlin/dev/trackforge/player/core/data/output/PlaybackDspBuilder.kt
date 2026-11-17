@@ -81,7 +81,8 @@ class PlaybackDspBuilder @Inject constructor(
         return DspConfig(
             trimDb = practice?.trimDb?.coerceIn(-15f, 15f) ?: 0f,
             rgGainDb = rg.gainDb,
-            rgPeak = rg.peak?.takeIf { it > 0f } ?: 1f,
+            // 0 = unknown peak: native clip protection then relies on the limiter (R8.8-03).
+            rgPeak = rg.peak?.takeIf { it > 0f } ?: 0f,
             rgPreampDb = basePreamp + profileOffset,
             clipProtection = settings.observeValue("audio.clipProtection").first()
                 .toBooleanStrictOrNull() ?: true,

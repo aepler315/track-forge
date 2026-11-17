@@ -16,3 +16,11 @@ if(TF_SANITIZER)
   target_link_options(native_tests PRIVATE -fsanitize=${TF_SANITIZER})
 endif()
 add_test(NAME production_native COMMAND native_tests)
+
+# Deterministic DSP-bus checks (§8.1 order, pan law, clip protection, limiter
+# ceiling, smoothing). No threads or timing, so they are safe on any host.
+add_executable(dsp_tests dsp_tests.cpp ${ENGINE}/dsp_bus.cpp)
+target_include_directories(dsp_tests PRIVATE stubs ${ENGINE})
+target_compile_definitions(dsp_tests PRIVATE TF_HAVE_STRETCH=1)
+target_include_directories(dsp_tests PRIVATE ../../main/cpp/third_party/signalsmith-stretch ../../main/cpp/third_party/signalsmith-stretch/include)
+add_test(NAME dsp_bus COMMAND dsp_tests)

@@ -305,7 +305,8 @@ object NativeEngine {
 data class DspConfig(
     val trimDb: Float = 0f,
     val rgGainDb: Float = 0f,
-    val rgPeak: Float = 1f,
+    /** Linear peak for clip protection; 0 (or less) = unknown, the limiter then guards (R8.8-03). */
+    val rgPeak: Float = 0f,
     val rgPreampDb: Float = 0f,
     val clipProtection: Boolean = true,
     val eqEnabled: Boolean = false,
