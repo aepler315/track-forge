@@ -42,6 +42,7 @@ public:
         active_ = NeedsStretch(params_);
 #if defined(TF_HAVE_STRETCH)
         if (needCfg) {
+            EnsurePlanar(2048);
             stretch_.presetCheaper(channels_, static_cast<float>(sampleRate_), true);
             stretch_.reset();
             configured_ = true;
@@ -120,7 +121,7 @@ public:
         }
 
 #if defined(TF_HAVE_STRETCH)
-        EnsurePlanar(std::max(inFrames, outFrames));
+        if (std::max(inFrames, outFrames) > static_cast<int>(planarIn_[0].size())) { std::memset(out, 0, static_cast<size_t>(outFrames) * channels * sizeof(float)); return; }
         Deinterleave(in, inFrames, channels);
         float* inPtrs[2] = { planarIn_[0].data(), planarIn_[1].data() };
         float* outPtrs[2] = { planarOut_[0].data(), planarOut_[1].data() };

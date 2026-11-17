@@ -1,4 +1,5 @@
 #include "decode_lane.h"
+#include "dsd_conditioner.h"
 
 #include <android/log.h>
 
@@ -101,7 +102,16 @@ struct DecodeLane::FfmpegState {
     AVPacket* packet = nullptr;
     AVFrame* frame = nullptr;
     int stream_index = -1;
-    int src_rate = 0;
+    int src_rate = 0;        // reported source rate (PCM target rate for DSD)
+    int dec_rate = 0;        // decoder output rate (DSD/8 for DSD)
+    int factor = 1;          // dec_rate / src_rate
+    int64_t start_pts = 0;   // stream start_time in time_base units
+    int64_t next_sample = -1;  // decoder-rate index of the next decoded sample, −1 unknown
+    int64_t trim_to = -1;      // decoder-rate seek target still to reach, −1 none
+    bool reached_end = false;  // window end frame reached
+    bool dsd = false;
+    DsdConditioner dsd_cond;
+    std::vector<float> dsd_out;
     // Leftover interleaved float from last convert not yet pushed to the ring.
     std::vector<float> pending;
     size_t pending_off = 0;
@@ -110,6 +120,25 @@ struct DecodeLane::FfmpegState {
 // Complete type for unique_ptr when FFmpeg is not linked.
 struct DecodeLane::FfmpegState {};
 #endif
+
+size_t DecodeLane::RingSamplesFor(int rate) {
+    // Rates above the 192 kHz engine cap only occur before SetOutputRate (source
+    // rate); bound them so a DXD file cannot allocate an unbounded ring.
+    const int r = rate <= 0 ? 48000 : (rate > 384000 ? 384000 : rate);
+    const size_t want = static_cast<size_t>(r) * kEngineChannels * 3u / 4u;
+    size_t cap = 1u << 15;
+    while (cap < want) cap <<= 1;
+    return cap;
+}
+
+void DecodeLane::ResizeRingForRateUnlocked(int rate) {
+    const size_t want = RingSamplesFor(rate);
+    if (ring_ && ring_->capacity() == want) {
+        ring_->clear();
+        return;
+    }
+    ring_ = std::make_unique<SpscRing>(want);
+}
 
 DecodeLane::DecodeLane() {
     ring_ = std::make_unique<SpscRing>(kRingSamples);
@@ -122,6 +151,7 @@ DecodeLane::~DecodeLane() {
 }
 
 bool DecodeLane::Open(int fd, const char* uri, int64_t duration_ms, int64_t start_position_ms) {
+    NonRealtimeWork();
     Release();
     std::lock_guard<std::mutex> lock(open_mutex_);
     fd_ = fd;
@@ -131,6 +161,7 @@ bool DecodeLane::Open(int fd, const char* uri, int64_t duration_ms, int64_t star
     eos_.store(false, std::memory_order_release);
     consumed_frames_.store(0, std::memory_order_release);
     ring_->clear();
+    seek_generation_.store(0); seek_ack_.store(0);
 
     bool ok = false;
 #if defined(TF_HAVE_FFMPEG)
@@ -150,48 +181,67 @@ bool DecodeLane::Open(int fd, const char* uri, int64_t duration_ms, int64_t star
     }
 
     if (!ok) {
-        TF_LOGW("No decoder accepted fd for %s — lane will emit silence", uri_.c_str());
         decode_failed_.store(true, std::memory_order_release);
         backend_ = Backend::None;
-        open_.store(true, std::memory_order_release);
-        source_rate_.store(48000, std::memory_order_release);
-        sample_rate_.store(48000, std::memory_order_release);
-        channels_.store(kEngineChannels, std::memory_order_release);
-        ConfigureResamplerUnlocked();
-        if (start_position_ms > 0) {
-            const int64_t rate = sample_rate_.load(std::memory_order_relaxed);
-            consumed_frames_.store((start_position_ms * rate) / 1000, std::memory_order_release);
-        }
+        open_.store(false, std::memory_order_release);
+        if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
         return false;
     }
 
     ConfigureResamplerUnlocked();
+    {
+        RealtimeGate::Write reset(consume_gate_);
+        ResizeRingForRateUnlocked(sample_rate_.load(std::memory_order_relaxed));
+    }
     open_.store(true, std::memory_order_release);
     if (start_position_ms > 0) {
+        const int64_t frame = MsToSourceFrames(start_position_ms);
         if (backend_ == Backend::Wav) {
-            SeekWav(start_position_ms);
+            SeekWav(frame);
         }
 #if defined(TF_HAVE_FFMPEG)
         else if (backend_ == Backend::Ffmpeg) {
-            SeekFfmpeg(start_position_ms);
+            SeekFfmpeg(frame);
         }
 #endif
         resampler_.Reset();
         const int64_t rate = sample_rate_.load(std::memory_order_relaxed);
-        consumed_frames_.store((start_position_ms * rate) / 1000, std::memory_order_release);
+        const int64_t src = source_rate_.load(std::memory_order_relaxed);
+        consumed_frames_.store(src > 0 ? (frame * rate) / src : 0, std::memory_order_release);
     }
     return true;
 }
 
 void DecodeLane::SetOutputRate(int engine_rate_hz) {
+    NonRealtimeWork();
     if (engine_rate_hz <= 0) return;
-    std::lock_guard<std::mutex> lock(open_mutex_);
-    if (sample_rate_.load(std::memory_order_relaxed) == engine_rate_hz) return;
+    if (sample_rate_.load(std::memory_order_acquire) == engine_rate_hz) return;
+    const bool restart = worker_run_.load(std::memory_order_acquire);
+    const int64_t position = CurrentSourceFrame();
+    Stop();
+    std::unique_lock<std::mutex> lock(open_mutex_);
+    RealtimeGate::Write reset(consume_gate_);
     sample_rate_.store(engine_rate_hz, std::memory_order_release);
     ConfigureResamplerUnlocked();
-    // Drop any ring audio at the old rate; worker will refill.
-    if (ring_) ring_->clear();
+    // Drop any ring audio at the old rate and resize for the new one; worker refills.
+    ResizeRingForRateUnlocked(engine_rate_hz);
     resampler_.Reset();
+    if (backend_ == Backend::Wav) SeekWav(position);
+#if defined(TF_HAVE_FFMPEG)
+    else if (backend_ == Backend::Ffmpeg) {
+        if (ffmpeg_ && ffmpeg_->dsd) {
+            // R8.2-03: passband ≤ 24 kHz at engine rates ≤ 96 kHz, 50 kHz above.
+            ffmpeg_->dsd_cond.Configure(ffmpeg_->dec_rate, DsdConditioner::PassbandForEngineRate(engine_rate_hz));
+        }
+        SeekFfmpeg(position);
+    }
+#endif
+    {
+        const int64_t src = source_rate_.load(std::memory_order_relaxed);
+        consumed_frames_.store(src > 0 ? position * engine_rate_hz / src : 0, std::memory_order_release);
+    }
+    lock.unlock();
+    if (restart) Start();
 }
 
 void DecodeLane::SetResamplerQuality(LaneResampler::Quality quality) {
@@ -210,6 +260,7 @@ void DecodeLane::ConfigureResamplerUnlocked() {
 }
 
 void DecodeLane::Start() {
+    NonRealtimeWork();
     if (worker_run_.load(std::memory_order_acquire)) return;
     if (!open_.load(std::memory_order_acquire)) return;
     if (backend_ == Backend::None) return;  // silence path — nothing to decode
@@ -218,31 +269,51 @@ void DecodeLane::Start() {
 }
 
 void DecodeLane::Stop() {
+    NonRealtimeWork();
     worker_run_.store(false, std::memory_order_release);
     if (worker_.joinable()) {
         worker_.join();
     }
 }
 
+int64_t DecodeLane::MsToSourceFrames(int64_t ms) const {
+    const int64_t src = source_rate_.load(std::memory_order_acquire);
+    if (ms <= 0 || src <= 0) return 0;
+    return (ms * src + 500) / 1000;
+}
+
+int64_t DecodeLane::CurrentSourceFrame() const {
+    if (SeekPending()) return seek_frame_.load(std::memory_order_acquire);
+    const int64_t eng = sample_rate_.load(std::memory_order_acquire);
+    const int64_t src = source_rate_.load(std::memory_order_acquire);
+    if (eng <= 0 || src <= 0) return 0;
+    return consumed_frames_.load(std::memory_order_acquire) * src / eng;
+}
+
+void DecodeLane::SetEndFrame(int64_t source_frame) {
+    end_frame_.store(source_frame < 0 ? -1 : source_frame, std::memory_order_release);
+}
+
+void DecodeLane::SetEndMs(int64_t end_ms) {
+    SetEndFrame(end_ms <= 0 ? -1 : MsToSourceFrames(end_ms));
+}
+
+void DecodeLane::SeekFrame(int64_t source_frame) {
+    const int64_t frame = source_frame < 0 ? 0 : source_frame;
+    const int64_t src = source_rate_.load(std::memory_order_acquire);
+    seek_frame_.store(frame, std::memory_order_release);
+    seek_ms_.store(src > 0 ? frame * 1000 / src : 0, std::memory_order_release);
+    seek_generation_.fetch_add(1, std::memory_order_acq_rel);
+}
+
 void DecodeLane::Seek(int64_t position_ms) {
-    seek_ms_.store(position_ms < 0 ? 0 : position_ms, std::memory_order_release);
-    seek_pending_.store(true, std::memory_order_release);
-    // Apply immediately if worker is stopped so position is correct before next Start.
-    if (!worker_run_.load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> lock(open_mutex_);
-        if (seek_pending_.exchange(false, std::memory_order_acq_rel)) {
-            const int64_t ms = seek_ms_.load(std::memory_order_acquire);
-            ring_->clear();
-            eos_.store(false, std::memory_order_release);
-            if (backend_ == Backend::Wav) SeekWav(ms);
-#if defined(TF_HAVE_FFMPEG)
-            else if (backend_ == Backend::Ffmpeg) SeekFfmpeg(ms);
-#endif
-            resampler_.Reset();
-            const int64_t rate = sample_rate_.load(std::memory_order_relaxed);
-            consumed_frames_.store((ms * rate) / 1000, std::memory_order_release);
-        }
-    }
+    const int64_t ms = position_ms < 0 ? 0 : position_ms;
+    seek_frame_.store(MsToSourceFrames(ms), std::memory_order_release);
+    seek_ms_.store(ms, std::memory_order_release);
+    seek_generation_.fetch_add(1, std::memory_order_acq_rel);
+    // Only the decode worker acknowledges seeks. Even loop wraps are a bounded
+    // request: no callback decoder I/O and no consumer index reset here.
+
 }
 
 void DecodeLane::Release() {
@@ -266,13 +337,15 @@ void DecodeLane::Release() {
 size_t DecodeLane::PullInterleaved(float* out, int frames, int channels) {
     if (frames <= 0 || channels <= 0) return 0;
     const size_t want = static_cast<size_t>(frames) * static_cast<size_t>(channels);
+    RealtimeGate::Read read(consume_gate_);
+    if (!read || SeekPending()) { std::memset(out, 0, want * sizeof(float)); return 0; }
     const size_t got = ring_->pop(out, want);
     if (got < want) {
         std::memset(out + got, 0, (want - got) * sizeof(float));
     }
     const int eng_ch = channels_.load(std::memory_order_relaxed);
     if (eng_ch > 0 && got > 0) {
-        const int64_t frame_delta = static_cast<int64_t>(got / static_cast<size_t>(eng_ch));
+        const int64_t frame_delta = eos_.load(std::memory_order_acquire) && got < want ? frames : static_cast<int64_t>(got / static_cast<size_t>(eng_ch));
         consumed_frames_.fetch_add(frame_delta, std::memory_order_relaxed);
     } else if (got == 0 && backend_ == Backend::None) {
         consumed_frames_.fetch_add(frames, std::memory_order_relaxed);
@@ -283,6 +356,7 @@ size_t DecodeLane::PullInterleaved(float* out, int frames, int channels) {
 }
 
 int64_t DecodeLane::PositionMs() const {
+    if (SeekPending()) return seek_ms_.load(std::memory_order_acquire);
     const int rate = sample_rate_.load(std::memory_order_acquire);
     if (rate <= 0) return 0;
     return (consumed_frames_.load(std::memory_order_acquire) * 1000) / rate;
@@ -290,7 +364,7 @@ int64_t DecodeLane::PositionMs() const {
 
 bool DecodeLane::PushEngineInterleavedToRing(const float* samples, size_t sample_count) {
     size_t written = 0;
-    while (written < sample_count && worker_run_.load(std::memory_order_acquire)) {
+    while (written < sample_count && worker_run_.load(std::memory_order_acquire) && !SeekPending()) {
         written += ring_->push(samples + written, sample_count - written);
         if (written < sample_count) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -352,21 +426,26 @@ void DecodeLane::FlushResamplerToRing() {
 }
 
 void DecodeLane::WorkerMain() {
+    NonRealtimeWork();
     while (worker_run_.load(std::memory_order_acquire)) {
-        if (seek_pending_.load(std::memory_order_acquire)) {
+        if (SeekPending()) {
             std::lock_guard<std::mutex> lock(open_mutex_);
-            if (seek_pending_.exchange(false, std::memory_order_acq_rel)) {
-                const int64_t ms = seek_ms_.load(std::memory_order_acquire);
+            const auto generation = seek_generation_.load(std::memory_order_acquire);
+            {
+                RealtimeGate::Write reset(consume_gate_);
+                const int64_t frame = seek_frame_.load(std::memory_order_acquire);
                 ring_->clear();
                 eos_.store(false, std::memory_order_release);
-                if (backend_ == Backend::Wav) SeekWav(ms);
+                if (backend_ == Backend::Wav) SeekWav(frame);
 #if defined(TF_HAVE_FFMPEG)
-                else if (backend_ == Backend::Ffmpeg) SeekFfmpeg(ms);
+                else if (backend_ == Backend::Ffmpeg) SeekFfmpeg(frame);
 #endif
                 resampler_.Reset();
                 const int64_t rate = sample_rate_.load(std::memory_order_relaxed);
-                consumed_frames_.store((ms * rate) / 1000, std::memory_order_release);
+                const int64_t src = source_rate_.load(std::memory_order_relaxed);
+                consumed_frames_.store(src > 0 ? (frame * rate) / src : 0, std::memory_order_release);
             }
+            seek_ack_.store(generation, std::memory_order_release);
         }
 
         if (eos_.load(std::memory_order_acquire)) {
@@ -374,9 +453,10 @@ void DecodeLane::WorkerMain() {
             continue;
         }
 
+        // Refill once a quarter of the ring is free: the ring then holds ≥ 75 % of
+        // its rate-scaled capacity (≥ 560 ms) in steady state (§8.3).
         const size_t avail = ring_->available_write();
-        const int rate = sample_rate_.load(std::memory_order_relaxed);
-        const size_t low_water = static_cast<size_t>(rate) * kEngineChannels / 5;  // 200 ms
+        const size_t low_water = ring_->capacity() / 4;
         if (avail < low_water) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
@@ -469,9 +549,9 @@ bool DecodeLane::OpenWav(int fd) {
     return true;
 }
 
-void DecodeLane::SeekWav(int64_t position_ms) {
+void DecodeLane::SeekWav(int64_t source_frame) {
     if (wav_.file_rate <= 0 || wav_.bytes_per_frame <= 0) return;
-    int64_t frame = (position_ms * wav_.file_rate) / 1000;
+    int64_t frame = source_frame;
     if (frame < 0) frame = 0;
     if (frame > wav_.frame_count) frame = wav_.frame_count;
     wav_.frame_pos = frame;
@@ -480,18 +560,22 @@ void DecodeLane::SeekWav(int64_t position_ms) {
     if (fd_ >= 0) {
         lseek(fd_, off, SEEK_SET);
     }
-    eos_.store(frame >= wav_.frame_count, std::memory_order_release);
+    const int64_t end = end_frame_.load(std::memory_order_acquire);
+    const int64_t last = end >= 0 && end < wav_.frame_count ? end : wav_.frame_count;
+    eos_.store(frame >= last, std::memory_order_release);
 }
 
 void DecodeLane::DecodeWavChunk() {
-    if (fd_ < 0 || wav_.frame_pos >= wav_.frame_count) {
+    const int64_t end = end_frame_.load(std::memory_order_acquire);
+    const int64_t last = end >= 0 && end < wav_.frame_count ? end : wav_.frame_count;
+    if (fd_ < 0 || wav_.frame_pos >= last) {
         FlushResamplerToRing();
         eos_.store(true, std::memory_order_release);
         return;
     }
 
     const size_t max_frames = 1024;
-    const int64_t remaining = wav_.frame_count - wav_.frame_pos;
+    const int64_t remaining = last - wav_.frame_pos;
     const size_t frames = static_cast<size_t>(
         remaining < static_cast<int64_t>(max_frames) ? remaining : static_cast<int64_t>(max_frames));
     const size_t bytes = frames * static_cast<size_t>(wav_.bytes_per_frame);
@@ -546,7 +630,7 @@ void DecodeLane::DecodeWavChunk() {
 
     PushSourceInterleaved(out, frames * kEngineChannels);
     wav_.frame_pos += static_cast<int64_t>(frames);
-    if (wav_.frame_pos >= wav_.frame_count) {
+    if (wav_.frame_pos >= last) {
         FlushResamplerToRing();
         eos_.store(true, std::memory_order_release);
     }
@@ -647,7 +731,18 @@ bool DecodeLane::OpenFfmpeg(int fd) {
         return false;
     }
 
-    state->src_rate = state->codec->sample_rate > 0 ? state->codec->sample_rate : 48000;
+    state->dec_rate = state->codec->sample_rate > 0 ? state->codec->sample_rate : 48000;
+    const AVCodecID codec_id = stream->codecpar->codec_id;
+    state->dsd = codec_id == AV_CODEC_ID_DSD_LSBF || codec_id == AV_CODEC_ID_DSD_MSBF ||
+                 codec_id == AV_CODEC_ID_DSD_LSBF_PLANAR || codec_id == AV_CODEC_ID_DSD_MSBF_PLANAR;
+    // §8.2 R8.2-03: DSD/8 float from FFmpeg → low-pass + decimate to 176.4 kHz PCM.
+    state->src_rate = state->dsd ? DsdConditioner::OutputRateFor(state->dec_rate) : state->dec_rate;
+    state->factor = state->dec_rate / state->src_rate > 0 ? state->dec_rate / state->src_rate : 1;
+    if (state->dsd) {
+        state->dsd_cond.Configure(state->dec_rate, DsdConditioner::PassbandForEngineRate(state->src_rate));
+        TF_LOGI("DSD source: decoder %d Hz -> PCM %d Hz", state->dec_rate, state->src_rate);
+    }
+    state->start_pts = stream->start_time != AV_NOPTS_VALUE ? stream->start_time : 0;
     AVChannelLayout out_layout = AV_CHANNEL_LAYOUT_STEREO;
     AVChannelLayout in_layout {};
     if (state->codec->ch_layout.nb_channels > 0) {
@@ -663,8 +758,8 @@ bool DecodeLane::OpenFfmpeg(int fd) {
 
     err = swr_alloc_set_opts2(
         &state->swr,
-        &out_layout, AV_SAMPLE_FMT_FLT, state->src_rate,
-        &in_layout, state->codec->sample_fmt, state->src_rate,
+        &out_layout, AV_SAMPLE_FMT_FLT, state->dec_rate,
+        &in_layout, state->codec->sample_fmt, state->dec_rate,
         0, nullptr);
     av_channel_layout_uninit(&in_layout);
     if (err < 0 || !state->swr) {
@@ -692,6 +787,7 @@ bool DecodeLane::OpenFfmpeg(int fd) {
     source_rate_.store(state->src_rate, std::memory_order_release);
     sample_rate_.store(state->src_rate, std::memory_order_release);
     channels_.store(kEngineChannels, std::memory_order_release);
+    dsd_.store(state->dsd, std::memory_order_release);
 
     if (duration_ms_.load(std::memory_order_relaxed) <= 0) {
         int64_t ms = 0;
@@ -720,14 +816,28 @@ bool DecodeLane::OpenFfmpeg(int fd) {
 #endif
 }
 
-void DecodeLane::SeekFfmpeg(int64_t position_ms) {
+void DecodeLane::SeekFfmpeg(int64_t source_frame) {
 #if !defined(TF_HAVE_FFMPEG)
-    (void)position_ms;
+    (void)source_frame;
 #else
     if (!ffmpeg_ || !ffmpeg_->fmt || ffmpeg_->stream_index < 0) return;
     AVStream* stream = ffmpeg_->fmt->streams[ffmpeg_->stream_index];
-    const int64_t ts = static_cast<int64_t>(
-        (static_cast<double>(position_ms) / 1000.0) / av_q2d(stream->time_base));
+    const int dec_rate = ffmpeg_->dec_rate > 0 ? ffmpeg_->dec_rate : 48000;
+    const int64_t target = (source_frame < 0 ? 0 : source_frame) * ffmpeg_->factor;
+    // §8.4 R8.4-05: land at or before target − codec pre-roll, then discard by pts.
+    int64_t preroll = 0;
+    if (ffmpeg_->codec) {
+        switch (ffmpeg_->codec->codec_id) {
+            case AV_CODEC_ID_OPUS: preroll = 3840LL * dec_rate / 48000; break;  // 80 ms
+            case AV_CODEC_ID_MP3:
+            case AV_CODEC_ID_MP2: preroll = 2 * 1152; break;
+            default:
+                preroll = ffmpeg_->codec->frame_size > 0 ? ffmpeg_->codec->frame_size : 4096;
+                break;
+        }
+    }
+    const int64_t land = target - preroll > 0 ? target - preroll : 0;
+    const int64_t ts = av_rescale_q(land, AVRational{1, dec_rate}, stream->time_base) + ffmpeg_->start_pts;
     const int err = av_seek_frame(ffmpeg_->fmt, ffmpeg_->stream_index, ts, AVSEEK_FLAG_BACKWARD);
     if (err < 0) {
         TF_LOGW("av_seek_frame: %s", AvErr(err));
@@ -736,6 +846,10 @@ void DecodeLane::SeekFfmpeg(int64_t position_ms) {
     if (ffmpeg_->swr) swr_convert(ffmpeg_->swr, nullptr, 0, nullptr, 0);
     ffmpeg_->pending.clear();
     ffmpeg_->pending_off = 0;
+    ffmpeg_->next_sample = -1;
+    ffmpeg_->trim_to = target;
+    ffmpeg_->reached_end = false;
+    if (ffmpeg_->dsd) ffmpeg_->dsd_cond.Reset();
     eos_.store(false, std::memory_order_release);
 #endif
 }
@@ -764,30 +878,95 @@ void DecodeLane::DecodeFfmpegChunk() {
         return;
     }
 
+    AVStream* const stream = ffmpeg_->fmt->streams[ffmpeg_->stream_index];
+    const int64_t end_frame = end_frame_.load(std::memory_order_acquire);
+    const int64_t end_dec = end_frame >= 0 ? end_frame * ffmpeg_->factor : -1;
+
+    auto push_pcm = [&](const float* samples, size_t sample_count) -> bool {
+        if (!ffmpeg_->dsd) return PushSourceInterleaved(samples, sample_count);
+        ffmpeg_->dsd_out.clear();
+        ffmpeg_->dsd_cond.Process(samples, sample_count / kEngineChannels, ffmpeg_->dsd_out);
+        return ffmpeg_->dsd_out.empty() || PushSourceInterleaved(ffmpeg_->dsd_out.data(), ffmpeg_->dsd_out.size());
+    };
+
+    auto flush_dsd_tail = [&]() {
+        if (!ffmpeg_->dsd) return;
+        ffmpeg_->dsd_out.clear();
+        ffmpeg_->dsd_cond.Flush(ffmpeg_->dsd_out);
+        if (!ffmpeg_->dsd_out.empty()) PushSourceInterleaved(ffmpeg_->dsd_out.data(), ffmpeg_->dsd_out.size());
+    };
+
     auto convert_frame = [&](AVFrame* frame) -> bool {
-        const int out_samples = swr_get_out_samples(ffmpeg_->swr, frame->nb_samples);
+        if (ffmpeg_->reached_end || frame->nb_samples <= 0) return true;
+        const int dec_rate = ffmpeg_->dec_rate > 0 ? ffmpeg_->dec_rate : 48000;
+        // First sample index of this frame: from its timestamp when present,
+        // else counted forward from the previous frame (or the seek landing).
+        int64_t first = ffmpeg_->next_sample;
+        if (frame->best_effort_timestamp != AV_NOPTS_VALUE) {
+            first = av_rescale_q(frame->best_effort_timestamp - ffmpeg_->start_pts, stream->time_base,
+                                 AVRational{1, dec_rate});
+        } else if (first < 0) {
+            first = ffmpeg_->trim_to >= 0 ? ffmpeg_->trim_to : 0;
+        }
+        const int nb = frame->nb_samples;
+        ffmpeg_->next_sample = first + nb;
+        int skip = 0;
+        if (ffmpeg_->trim_to >= 0) {
+            if (first < ffmpeg_->trim_to) {
+                const int64_t need = ffmpeg_->trim_to - first;
+                skip = need >= nb ? nb : static_cast<int>(need);
+            }
+            if (first + nb >= ffmpeg_->trim_to) ffmpeg_->trim_to = -1;
+        }
+        if (skip >= nb) return true;  // entirely before the seek target
+        int count = nb - skip;
+        if (end_dec >= 0) {
+            const int64_t out_first = first + skip;
+            if (out_first >= end_dec) {
+                ffmpeg_->reached_end = true;
+                return true;
+            }
+            if (out_first + count >= end_dec) {
+                count = static_cast<int>(end_dec - out_first);
+                ffmpeg_->reached_end = true;
+            }
+        }
+
+        // Offset the input planes by [skip] samples (sample-accurate trim).
+        const AVSampleFormat fmt = static_cast<AVSampleFormat>(frame->format);
+        const int bps = av_get_bytes_per_sample(fmt);
+        const int channels = frame->ch_layout.nb_channels > 0 ? frame->ch_layout.nb_channels : 1;
+        constexpr int kMaxPlanes = 64;
+        const uint8_t* in_planes[kMaxPlanes] = {};
+        if (av_sample_fmt_is_planar(fmt)) {
+            const int planes = channels < kMaxPlanes ? channels : kMaxPlanes;
+            for (int p = 0; p < planes; ++p) in_planes[p] = frame->extended_data[p] + static_cast<size_t>(skip) * bps;
+        } else {
+            in_planes[0] = frame->extended_data[0] + static_cast<size_t>(skip) * bps * channels;
+        }
+
+        const int out_samples = swr_get_out_samples(ffmpeg_->swr, count);
         if (out_samples <= 0) return true;
         if (decode_scratch_.size() < static_cast<size_t>(out_samples) * kEngineChannels + 64) {
             decode_scratch_.resize(static_cast<size_t>(out_samples) * kEngineChannels + 64);
         }
         uint8_t* out_planes[1] = {
             reinterpret_cast<uint8_t*>(decode_scratch_.data())};
-        const int converted = swr_convert(
-            ffmpeg_->swr,
-            out_planes,
-            out_samples,
-            const_cast<const uint8_t**>(frame->extended_data),
-            frame->nb_samples);
+        const int converted = swr_convert(ffmpeg_->swr, out_planes, out_samples, in_planes, count);
         if (converted < 0) {
             TF_LOGW("swr_convert: %s", AvErr(converted));
             decode_failed_.store(true, std::memory_order_release);
             return false;
         }
         if (converted == 0) return true;
-        const size_t samples = static_cast<size_t>(converted) * kEngineChannels;
-        if (!PushSourceInterleaved(decode_scratch_.data(), samples)) {
-            return false;
-        }
+        return push_pcm(decode_scratch_.data(), static_cast<size_t>(converted) * kEngineChannels);
+    };
+
+    auto finish_at_window_end = [&]() -> bool {
+        if (!ffmpeg_->reached_end) return false;
+        flush_dsd_tail();
+        FlushResamplerToRing();
+        eos_.store(true, std::memory_order_release);
         return true;
     };
 
@@ -819,11 +998,10 @@ void DecodeLane::DecodeFfmpegChunk() {
                 decode_scratch_.resize(4096 * kEngineChannels);
             }
             const int flushed = swr_convert(ffmpeg_->swr, out_planes, 4096, nullptr, 0);
-            if (flushed > 0) {
-                PushSourceInterleaved(
-                    decode_scratch_.data(),
-                    static_cast<size_t>(flushed) * kEngineChannels);
+            if (flushed > 0 && !ffmpeg_->reached_end) {
+                push_pcm(decode_scratch_.data(), static_cast<size_t>(flushed) * kEngineChannels);
             }
+            flush_dsd_tail();
             FlushResamplerToRing();
             eos_.store(true, std::memory_order_release);
             return;
@@ -844,7 +1022,9 @@ void DecodeLane::DecodeFfmpegChunk() {
         av_packet_unref(ffmpeg_->packet);
         if (err < 0) {
             TF_LOGW("avcodec_send_packet: %s", AvErr(err));
-            continue;
+            decode_failed_.store(true, std::memory_order_release);
+            eos_.store(true, std::memory_order_release);
+            return;
         }
 
         bool produced = false;
@@ -853,6 +1033,7 @@ void DecodeLane::DecodeFfmpegChunk() {
             if (err == AVERROR(EAGAIN) || err == AVERROR_EOF) break;
             if (err < 0) {
                 TF_LOGW("avcodec_receive_frame: %s", AvErr(err));
+                decode_failed_.store(true, std::memory_order_release);
                 break;
             }
             if (!convert_frame(ffmpeg_->frame)) {
@@ -861,7 +1042,9 @@ void DecodeLane::DecodeFfmpegChunk() {
             }
             av_frame_unref(ffmpeg_->frame);
             produced = true;
+            if (ffmpeg_->reached_end) break;
         }
+        if (finish_at_window_end()) return;
         if (produced) return;
     }
 #endif

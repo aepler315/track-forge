@@ -1,15 +1,13 @@
 package dev.trackforge.player.core.data.stats
 
+import com.google.common.truth.Truth.assertThat
 import dev.trackforge.player.core.data.LibraryRepository
 import dev.trackforge.player.core.data.privacy.PrivacyController
-import dev.trackforge.player.core.data.privacy.PrivacyState
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.FolderFlag
-import dev.trackforge.player.core.model.VariantMode
-import io.mockk.coEvery
-import io.mockk.coVerify
-import io.mockk.every
-import io.mockk.mockk
+import dev.trackforge.player.core.settings.SettingsRepository
+import io.mockk.*
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -19,162 +17,79 @@ import org.junit.jupiter.api.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ListenRecorderTest {
-
-    private fun recorder(
-        stats: StatsRepository = mockk(relaxed = true),
-        privacy: PrivacyController = mockk(relaxed = true),
-        library: LibraryRepository = mockk(relaxed = true),
-        scope: kotlinx.coroutines.CoroutineScope,
-        folders: List<Folder> = emptyList(),
-        privacyState: PrivacyState = PrivacyState(),
-    ): Pair<ListenRecorder, StatsRepository> {
-        every { privacy.state } returns MutableStateFlow(privacyState)
-        every { library.observeAllFolders() } returns flowOf(folders)
-        coEvery { stats.recordPlayEvent(any()) } returns Unit
-        return ListenRecorder(stats, privacy, library, scope) to stats
-    }
-
-    @Test
-    fun `skip logs position and does not mark skippedAtMs on stop`() = runTest {
-        val (recorder, stats) = recorder(scope = this)
-        recorder.begin(songId = 1, folderId = 1, durationMs = 10_000, startedAt = 1_000)
-        recorder.finish(ListenEndReason.SKIP, positionMs = 3_000)
-        runCurrent()
-        coVerify {
-            stats.recordPlayEvent(
-                match {
-                    it.songId == 1L &&
-                        it.startedAt == 1_000L &&
-                        it.msListened == 3_000L &&
-                        it.skippedAtMs == 3_000L &&
-                        it.sessionId != null
-                },
-            )
+    private class Fixture(scope: CoroutineScope, privateFolder: Boolean = false) {
+        var elapsed = 0L
+        val requests = mutableListOf<PlayEventRequest>()
+        val stats = mockk<StatsRepository>()
+        val values = mutableMapOf<String, MutableStateFlow<String>>()
+        val settings = mockk<SettingsRepository> {
+            every { observeValue(any()) } answers { values.getOrPut(firstArg()) { MutableStateFlow("") } }
+            coEvery { setValue(any(), any()) } answers { values.getOrPut(firstArg()) { MutableStateFlow("") }.value = secondArg() }
         }
-
-        recorder.begin(songId = 2, folderId = 1, durationMs = 10_000, startedAt = 2_000)
-        recorder.finish(ListenEndReason.STOP, positionMs = 4_000)
-        runCurrent()
-        coVerify {
-            stats.recordPlayEvent(
-                match {
-                    it.songId == 2L && it.msListened == 4_000L && it.skippedAtMs == null
-                },
-            )
+        val library = mockk<LibraryRepository> {
+            every { observeAllFolders() } returns flowOf(listOf(Folder(id=1, rootId=1, relPath="test", flags=if(privateFolder) FolderFlag.PRIVATE.bit else 0)))
         }
+        val privacy = PrivacyController(settings, library, scope)
+        val clock = mockk<ListeningClock> { every { nowMs() } answers { elapsed } }
+        val recorder = ListenRecorder(stats, privacy, library, scope, clock)
+        init { coEvery { stats.recordPlayEvent(any()) } answers { requests += firstArg<PlayEventRequest>() } }
+        fun begin(id: Long = 1) { recorder.begin(id,1,600_000,123);recorder.onTransport(true) }
     }
-
-    @Test
-    fun `natural end uses duration even if engine position has already moved`() = runTest {
-        val (recorder, stats) = recorder(scope = this)
-        recorder.begin(songId = 1, folderId = 1, durationMs = 10_000, startedAt = 1_000)
-        recorder.finish(ListenEndReason.NATURAL, positionMs = 0)
-        runCurrent()
-        coVerify {
-            stats.recordPlayEvent(
-                match {
-                    it.songId == 1L && it.msListened == 10_000L && it.skippedAtMs == null
-                },
-            )
+    @Test fun `seek near EOF records elapsed and separate skip position`() = runTest {
+        val f=Fixture(backgroundScope);runCurrent();f.begin();f.elapsed=2_000
+        f.recorder.finish(ListenEndReason.SKIP,599_000);runCurrent()
+        assertThat(f.requests.single().msListened).isEqualTo(2_000)
+        assertThat(f.requests.single().skippedAtMs).isEqualTo(599_000)
+    }
+    @Test fun `resume halfway and natural end do not imply full duration`() = runTest {
+        val f=Fixture(backgroundScope);runCurrent();f.begin();f.elapsed=3_000
+        f.recorder.finish(ListenEndReason.NATURAL,0);runCurrent()
+        assertThat(f.requests.single().msListened).isEqualTo(3_000)
+        assertThat(f.requests.single().skippedAtMs).isNull()
+    }
+    @Test fun `pause buffering and failure intervals are excluded`() = runTest {
+        val f=Fixture(backgroundScope);runCurrent();f.begin();f.elapsed=2_000;f.recorder.onTransport(false)
+        f.elapsed=200_000;f.recorder.onTransport(true);f.elapsed=201_000
+        f.recorder.onTransport(false);f.elapsed=300_000;f.recorder.finish(ListenEndReason.STOP,500_000);runCurrent()
+        assertThat(f.requests.single().msListened).isEqualTo(3_000)
+    }
+    @Test fun `half and double tempo plus repeated loops count wall time`() = runTest {
+        val f=Fixture(backgroundScope);runCurrent()
+        for (tempo in listOf(0.5f,1f,2f)) {
+            f.begin();f.elapsed+=10_000
+            f.recorder.finish(ListenEndReason.STOP,500,tempoAtPlay=tempo);runCurrent()
         }
+        assertThat(f.requests.map { it.msListened }).containsExactly(10_000L,10_000L,10_000L)
+        assertThat(f.requests.map { it.tempoAtPlay }).containsExactly(0.5f,1f,2f)
     }
-
-    @Test
-    fun `zero-ms skip writes nothing`() = runTest {
-        val (recorder, stats) = recorder(scope = this)
-        recorder.begin(songId = 1, folderId = 1, durationMs = 10_000, startedAt = 1_000)
-        recorder.finish(ListenEndReason.SKIP, positionMs = 0)
-        runCurrent()
-        coVerify(exactly = 0) { stats.recordPlayEvent(any()) }
+    @Test fun `same song variants preserve attribution and finish is idempotent`() = runTest {
+        val f=Fixture(backgroundScope);runCurrent();f.begin();f.elapsed=1_000;f.recorder.begin(1,1,600_000,999)
+        f.elapsed=2_000;f.recorder.finish(ListenEndReason.NATURAL,0);f.recorder.finish(ListenEndReason.SKIP,99);runCurrent()
+        assertThat(f.requests.single().startedAt).isEqualTo(123)
+        assertThat(f.requests.single().msListened).isEqualTo(2_000)
     }
-
-    @Test
-    fun `second finish is a no-op so natural-then-skipToNext stays NATURAL`() = runTest {
-        val (recorder, stats) = recorder(scope = this)
-        recorder.begin(songId = 1, folderId = 1, durationMs = 8_000, startedAt = 1_000)
-        recorder.finish(ListenEndReason.NATURAL, positionMs = 8_000)
-        recorder.finish(ListenEndReason.SKIP, positionMs = 8_000)
-        runCurrent()
-        coVerify(exactly = 1) {
-            stats.recordPlayEvent(match { it.skippedAtMs == null && it.msListened == 8_000L })
-        }
+    @Test fun `track transition starts a fresh elapsed interval`() = runTest {
+        val f=Fixture(backgroundScope);runCurrent();f.begin();f.elapsed=1_000;f.recorder.finish(ListenEndReason.NATURAL,0)
+        f.begin(2);f.elapsed=4_000;f.recorder.finish(ListenEndReason.STOP,800);runCurrent()
+        assertThat(f.requests.map { it.msListened }).containsExactly(1_000L,3_000L).inOrder()
     }
-
-    @Test
-    fun `begin of the same song does not restart the listen`() = runTest {
-        val (recorder, stats) = recorder(scope = this)
-        recorder.begin(songId = 1, folderId = 1, durationMs = 10_000, startedAt = 1_000)
-        recorder.begin(songId = 1, folderId = 1, durationMs = 10_000, startedAt = 9_999)
-        recorder.finish(ListenEndReason.STOP, positionMs = 2_000)
-        runCurrent()
-        coVerify {
-            stats.recordPlayEvent(match { it.startedAt == 1_000L })
-        }
+    @Test fun `production incognito on off between transport ticks permanently suppresses listen`() = runTest {
+        val f=Fixture(backgroundScope);runCurrent();f.begin();f.elapsed=1_000
+        f.privacy.setManualIncognito(true);f.privacy.setManualIncognito(false);runCurrent()
+        f.elapsed=2_000;f.recorder.finish(ListenEndReason.STOP,2000);runCurrent()
+        assertThat(f.requests).isEmpty()
+        f.begin(2);f.elapsed=3_000;f.recorder.finish(ListenEndReason.STOP,1000);runCurrent()
+        assertThat(f.requests.single().songId).isEqualTo(2)
     }
-
-    @Test
-    fun `incognito and unrevealed PRIVATE write nothing`() = runTest {
-        val privateFolder = Folder(id = 7, rootId = 1, relPath = "Secret", flags = FolderFlag.PRIVATE.bit)
-
-        val (incognito, incognitoStats) = recorder(
-            scope = this,
-            privacyState = PrivacyState(manualIncognito = true),
-        )
-        incognito.begin(songId = 1, folderId = 1, durationMs = 10_000, startedAt = 1_000)
-        incognito.finish(ListenEndReason.NATURAL, positionMs = 10_000)
-        runCurrent()
-        coVerify(exactly = 0) { incognitoStats.recordPlayEvent(any()) }
-
-        val (hidden, hiddenStats) = recorder(
-            scope = this,
-            folders = listOf(privateFolder),
-            privacyState = PrivacyState(revealed = false),
-        )
-        hidden.begin(songId = 2, folderId = 7, durationMs = 10_000, startedAt = 2_000)
-        hidden.finish(ListenEndReason.NATURAL, positionMs = 10_000)
-        runCurrent()
-        coVerify(exactly = 0) { hiddenStats.recordPlayEvent(any()) }
+    @Test fun `incognito at begin remains suppressed after it is disabled`() = runTest {
+        val f=Fixture(backgroundScope);f.privacy.setManualIncognito(true);runCurrent();f.begin()
+        f.privacy.setManualIncognito(false);runCurrent();f.elapsed=1_000;f.recorder.finish(ListenEndReason.STOP,1000);runCurrent()
+        assertThat(f.requests).isEmpty()
     }
-
-    @Test
-    fun `metadata at finish is forwarded onto the request`() = runTest {
-        val (recorder, stats) = recorder(scope = this)
-        recorder.begin(songId = 3, folderId = 1, durationMs = 5_000, startedAt = 50)
-        recorder.finish(
-            reason = ListenEndReason.SKIP,
-            positionMs = 1_500,
-            variantMode = VariantMode.STEMS,
-            stemsAltered = true,
-            tempoAtPlay = 0.8f,
-            pitchAtPlay = -2f,
-            outputDeviceKey = "bt:aabb",
-            contextType = "playlist",
-            contextId = "9",
-        )
-        runCurrent()
-        coVerify {
-            stats.recordPlayEvent(
-                match { req ->
-                    req.variantMode == VariantMode.STEMS &&
-                        req.stemsAltered &&
-                        req.tempoAtPlay == 0.8f &&
-                        req.pitchAtPlay == -2f &&
-                        req.outputDeviceKey == "bt:aabb" &&
-                        req.contextType == "playlist" &&
-                        req.contextId == "9"
-                },
-            )
-        }
-    }
-
-    @Test
-    fun `skip position is clamped to duration`() = runTest {
-        val (recorder, stats) = recorder(scope = this)
-        recorder.begin(songId = 1, folderId = 1, durationMs = 5_000, startedAt = 1)
-        recorder.finish(ListenEndReason.SKIP, positionMs = 99_000)
-        runCurrent()
-        coVerify {
-            stats.recordPlayEvent(match { it.msListened == 5_000L && it.skippedAtMs == 5_000L })
-        }
+    @Test fun `unrevealed private and zero elapsed listens write nothing`() = runTest {
+        val f=Fixture(backgroundScope,true);runCurrent();f.begin();f.elapsed=1_000;f.recorder.finish(ListenEndReason.STOP,1000);runCurrent()
+        assertThat(f.requests).isEmpty()
+        val public=Fixture(backgroundScope);runCurrent();public.begin();public.recorder.finish(ListenEndReason.SKIP,500_000);runCurrent()
+        assertThat(public.requests).isEmpty()
     }
 }

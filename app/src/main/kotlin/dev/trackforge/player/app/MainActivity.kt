@@ -7,9 +7,23 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -21,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -28,6 +43,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navigation
+import androidx.navigation.NavDestination.Companion.hierarchy
 import dagger.hilt.android.AndroidEntryPoint
 import dev.trackforge.player.app.shortcuts.LauncherShortcuts
 import dev.trackforge.player.core.data.privacy.PrivacyController
@@ -37,7 +54,8 @@ import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
 import dev.trackforge.player.feature.browse.AlbumsScreen
 import dev.trackforge.player.feature.browse.ArtistsScreen
-import dev.trackforge.player.feature.folders.RootsScreen
+import dev.trackforge.player.feature.folders.FolderBrowseScreen
+import dev.trackforge.player.feature.folders.MusicRootsScreen
 import dev.trackforge.player.feature.nowplaying.MiniPlayerBar
 import dev.trackforge.player.feature.nowplaying.NowPlayingScreen
 import dev.trackforge.player.feature.playlists.PlaylistsScreen
@@ -72,6 +90,7 @@ class MainActivity : FragmentActivity() {
             }
             LaunchedEffect(shortcutId) {
                 val id = shortcutId ?: return@LaunchedEffect
+                launcherShortcuts.reportUsed(id)
                 if (id != LauncherShortcuts.ID_SEARCH) {
                     launcherShortcuts.handle(id)
                     incomingShortcut.value = null
@@ -99,18 +118,22 @@ class MainActivity : FragmentActivity() {
 private fun Intent.shortcutId(): String? =
     getStringExtra(LauncherShortcuts.EXTRA_ID)?.takeIf { it.isNotBlank() }
 
-/** §18.1 library tab strip (Artists · Albums · Songs · Folders · Playlists · Queue) plus Settings. NP is a sheet, not a tab. */
-private enum class TopLevelDestination(val route: String, val label: String, val inTabStrip: Boolean = true) {
+/** Stable primary destinations; player, queue and configuration open above the browse context. */
+private enum class TopLevelDestination(val route: String, val label: String) {
+    Library("library", "Library"),
     Artists("artists", "Artists"),
     Albums("albums", "Albums"),
     Songs("songs", "Songs"),
     Folders("folders", "Folders"),
     Playlists("playlists", "Playlists"),
     Queue("queue", "Queue"),
-    NowPlaying("nowplaying", "Now Playing", inTabStrip = false),
+    Search("search", "Search"),
+    MusicFolders("music-folders", "Music folders"),
+    NowPlaying("nowplaying", "Now Playing"),
     Settings("settings", "Settings"),
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TrackForgeNavHost(
     settings: SettingsRepository,
@@ -120,32 +143,29 @@ private fun TrackForgeNavHost(
     val navController = rememberNavController()
     val tabsJson by settings.observeValue(SettingsKeys.LIBRARY_TABS).collectAsState(initial = "")
     val visible = remember(tabsJson) {
-        val library = LibraryTabs.parse(tabsJson).filter { it.enabled }.mapNotNull { tab ->
+        LibraryTabs.libraryViews(LibraryTabs.parse(tabsJson)).mapNotNull { tab ->
             TopLevelDestination.entries.firstOrNull { it.route == tab.id }
         }
-        library + TopLevelDestination.entries.filter { extra ->
-            extra.inTabStrip && library.none { it.route == extra.route }
-        }
     }
-    val fallbackRoute = visible.firstOrNull {
-        it != TopLevelDestination.Settings
-    }?.route ?: TopLevelDestination.Artists.route
-    var lastLibraryRoute by remember { mutableStateOf(fallbackRoute) }
+    val fallbackRoute = visible.first().route
+    var lastLibraryRoute by rememberSaveable { mutableStateOf(fallbackRoute) }
+    val primary = listOf(TopLevelDestination.Library, TopLevelDestination.Folders,
+        TopLevelDestination.Playlists, TopLevelDestination.Search)
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val onNowPlaying = currentRoute == TopLevelDestination.NowPlaying.route
+    val onNowPlaying = currentRoute == TopLevelDestination.NowPlaying.route || currentRoute == "practice-player"
+    val inLibrary = backStackEntry?.destination?.hierarchy?.any { it.route == "library" } == true
     LaunchedEffect(openSearch) {
         if (openSearch) {
-            navController.navigate(TopLevelDestination.Songs.route) {
+            navController.navigate(TopLevelDestination.Search.route) {
                 launchSingleTop = true
             }
             onSearchOpened()
         }
     }
     LaunchedEffect(currentRoute, visible) {
-        if (currentRoute != null &&
-            currentRoute != TopLevelDestination.NowPlaying.route &&
+        if (inLibrary && currentRoute != null &&
             visible.none { it.route == currentRoute }
         ) {
             navController.navigate(fallbackRoute) {
@@ -157,7 +177,7 @@ private fun TrackForgeNavHost(
     }
     LaunchedEffect(currentRoute) {
         val route = currentRoute ?: return@LaunchedEffect
-        if (visible.any { it.route == route && it != TopLevelDestination.Settings }) {
+        if (primary.any { it.route == route } || inLibrary) {
             lastLibraryRoute = route
         }
     }
@@ -170,23 +190,58 @@ private fun TrackForgeNavHost(
         }
     }
 
+    fun open(route: String) { navController.navigate(route) { launchSingleTop = true } }
+    fun close() { navController.popBackStack() }
+    val onAddMusic = { open(TopLevelDestination.MusicFolders.route) }
+
     val selectedRoute = if (onNowPlaying) lastLibraryRoute else currentRoute
     val selected = visible.indexOfFirst { it.route == selectedRoute }.coerceAtLeast(0)
 
     Scaffold(
+        topBar = {
+            if (!onNowPlaying && (inLibrary || primary.any { it.route == currentRoute })) {
+                Column {
+                    TopAppBar(
+                        title = { Text(if (inLibrary) "Library" else primary.firstOrNull { it.route == currentRoute }?.label.orEmpty()) },
+                        actions = {
+                            IconButton(onClick = { open(TopLevelDestination.Queue.route) }) {
+                                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Queue")
+                            }
+                            IconButton(onClick = { open(TopLevelDestination.Settings.route) }) {
+                                Icon(Icons.Filled.Settings, contentDescription = "Settings")
+                            }
+                        },
+                    )
+                    if (inLibrary) {
+                        TabRow(selectedTabIndex = selected) {
+                            visible.forEach { destination ->
+                                Tab(selected = currentRoute == destination.route,
+                                    onClick = { go(destination.route) }, text = { Text(destination.label) })
+                            }
+                        }
+                    }
+                }
+            }
+        },
         bottomBar = {
-            if (!onNowPlaying) {
+            if (!onNowPlaying && (inLibrary || primary.any { it.route == currentRoute })) {
                 Column {
                     MiniPlayerBar(
-                        onExpand = { go(TopLevelDestination.NowPlaying.route) },
+                        onExpand = { open(TopLevelDestination.NowPlaying.route) },
                         currentRoute = currentRoute,
                     )
-                    ScrollableTabRow(selectedTabIndex = selected) {
-                        visible.forEach { destination ->
-                            Tab(
-                                selected = selectedRoute == destination.route,
+                    NavigationBar {
+                        primary.forEach { destination ->
+                            NavigationBarItem(
+                                selected = if (destination == TopLevelDestination.Library) inLibrary else currentRoute == destination.route,
                                 onClick = { go(destination.route) },
-                                text = { Text(destination.label) },
+                                icon = { Icon(when (destination) {
+                                    TopLevelDestination.Library -> Icons.Filled.LibraryMusic
+                                    TopLevelDestination.Folders -> Icons.Filled.Folder
+                                    TopLevelDestination.Playlists -> Icons.AutoMirrored.Filled.PlaylistPlay
+                                    else -> Icons.Filled.Search
+                                }, contentDescription = null) },
+                                label = { Text(destination.label) },
                             )
                         }
                     }
@@ -196,22 +251,33 @@ private fun TrackForgeNavHost(
     ) { padding ->
         NavHost(
             navController = navController,
-            startDestination = TopLevelDestination.Artists.route,
+            startDestination = TopLevelDestination.Library.route,
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
-            composable(TopLevelDestination.Artists.route) { ArtistsScreen() }
-            composable(TopLevelDestination.Albums.route) { AlbumsScreen() }
-            composable(TopLevelDestination.Songs.route) { SongsScreen() }
-            composable(TopLevelDestination.Folders.route) { RootsScreen() }
+            navigation(startDestination = fallbackRoute, route = TopLevelDestination.Library.route) {
+                composable(TopLevelDestination.Artists.route) { ArtistsScreen(onAddMusic = onAddMusic) }
+                composable(TopLevelDestination.Albums.route) { AlbumsScreen(onAddMusic = onAddMusic) }
+                composable(TopLevelDestination.Songs.route) {
+                    SongsScreen(onAddMusic = onAddMusic, onPractice = { open("practice-player") }, showSearch = false)
+                }
+            }
+            composable(TopLevelDestination.Search.route) {
+                SongsScreen(onAddMusic = onAddMusic, onPractice = { open("practice-player") }, focusSearch = true)
+            }
+            composable(TopLevelDestination.Folders.route) { FolderBrowseScreen(onManageFolders = onAddMusic) }
+            composable(TopLevelDestination.MusicFolders.route) { MusicRootsScreen(onBack = ::close) }
             composable(TopLevelDestination.Playlists.route) { PlaylistsScreen() }
-            composable(TopLevelDestination.Queue.route) { QueueScreen() }
+            composable(TopLevelDestination.Queue.route) { QueueScreen(onBack = ::close) }
             composable(TopLevelDestination.NowPlaying.route) {
                 NowPlayingScreen(
                     onOpenContext = { route -> go(route) },
-                    onMinimize = { go(lastLibraryRoute) },
+                    onMinimize = ::close,
                 )
             }
-            composable(TopLevelDestination.Settings.route) { SettingsScreen() }
+            composable("practice-player") {
+                NowPlayingScreen(onOpenContext = { go(it) }, onMinimize = ::close, openPractice = true)
+            }
+            composable(TopLevelDestination.Settings.route) { SettingsScreen(onBack = ::close) }
         }
     }
 }

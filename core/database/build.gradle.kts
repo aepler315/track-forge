@@ -42,6 +42,7 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.room.testing)
     testImplementation(libs.truth)
     testImplementation(libs.kotlinx.coroutines.test)

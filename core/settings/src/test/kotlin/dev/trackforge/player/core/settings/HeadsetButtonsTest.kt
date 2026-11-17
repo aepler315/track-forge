@@ -49,4 +49,40 @@ class HeadsetButtonsTest {
             .isEqualTo(HeadsetAction.FAVORITE)
         assertThat(HeadsetAction.parse("jump_back", HeadsetAction.NONE)).isEqualTo(HeadsetAction.JUMP_BACK)
     }
+
+    @Test
+    fun `no deadline while idle so nothing is scheduled`() {
+        val d = HeadsetClickDecoder()
+        assertThat(d.nextDeadline()).isNull()
+    }
+
+    @Test
+    fun `deadline is the long-press threshold while held, then the click window, then none`() {
+        val d = HeadsetClickDecoder(multiClickWindowMs = 400, longPressMs = 500)
+        d.onKey(down = true, nowMs = 1_000)
+        assertThat(d.nextDeadline()).isEqualTo(1_500)
+        d.onKey(down = false, nowMs = 1_080)
+        assertThat(d.nextDeadline()).isEqualTo(1_480)
+        assertThat(d.onWindowTick(d.nextDeadline()!!)).isEqualTo(HeadsetGesture.SINGLE)
+        assertThat(d.nextDeadline()).isNull()
+    }
+
+    @Test
+    fun `deadline clears after a long press fires and after a triple click`() {
+        val d = HeadsetClickDecoder(multiClickWindowMs = 400, longPressMs = 500)
+        d.onKey(true, 0)
+        assertThat(d.onLongTick(d.nextDeadline()!!)).isEqualTo(HeadsetGesture.LONG)
+        assertThat(d.nextDeadline()).isNull()
+        d.onKey(false, 700)
+        assertThat(d.nextDeadline()).isNull()
+
+        d.onKey(true, 1_000); d.onKey(false, 1_040)
+        d.onKey(true, 1_080)
+        // Second press is held: earliest of window (1_440) and long-press (1_580).
+        assertThat(d.nextDeadline()).isEqualTo(1_440)
+        d.onKey(false, 1_120)
+        d.onKey(true, 1_160)
+        assertThat(d.onKey(false, 1_200)).isEqualTo(HeadsetGesture.TRIPLE)
+        assertThat(d.nextDeadline()).isNull()
+    }
 }

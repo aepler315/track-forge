@@ -68,6 +68,10 @@ class ArtistsViewModel @Inject constructor(
         sort.value = sort.value.next()
     }
 
+    fun setSort(value: ArtistSort) {
+        sort.value = value
+    }
+
     fun openArtist(name: String) {
         selectedArtist.value = name
         selectedAlbum.value = null

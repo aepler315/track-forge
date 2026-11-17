@@ -19,7 +19,7 @@ android {
         versionCode = 1
         versionName = "0.1.0-m1"
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "dev.trackforge.player.app.IsolatedTestRunner"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -41,6 +41,8 @@ android {
             versionNameSuffix = "-debug"
         }
     }
+
+    testOptions { unitTests.isIncludeAndroidResources = true; unitTests.all { it.useJUnitPlatform() } }
 
     buildFeatures {
         compose = true
@@ -137,7 +139,9 @@ dependencies {
     debugImplementation(libs.leakcanary)
 
     // Testing
+    testImplementation(libs.junit.vintage.engine)
     testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.truth)
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
@@ -155,5 +159,6 @@ dependencies {
     androidTestImplementation(libs.test.rules)
     androidTestImplementation(libs.test.espresso.core)
     androidTestImplementation(libs.truth)
+    androidTestImplementation(libs.room.runtime)
     androidTestImplementation(libs.mockk)
 }

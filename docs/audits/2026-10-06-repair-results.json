@@ -1,0 +1,1186 @@
+{
+  "date": "2026-10-06",
+  "timezone": "America/Los_Angeles",
+  "branch": "fix/audit-six-repairs",
+  "head": "13a7452decc639d6cd943e414c6d9264845261af",
+  "committed": false,
+  "published": false,
+  "task_status": {
+    "1": "implemented",
+    "2": "implemented",
+    "3": "implemented",
+    "4": "implemented",
+    "5": "implemented",
+    "6": "implemented"
+  },
+  "unit_test_tasks": {
+    "app/build/test-results/testDebugUnitTest": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.app.playback.RemotePlaybackRepairTest",
+          "tests": 2,
+          "xml": "app/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.app.playback.RemotePlaybackRepairTest.xml"
+        }
+      ]
+    },
+    "app/build/test-results/testReleaseUnitTest": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.app.playback.RemotePlaybackRepairTest",
+          "tests": 2,
+          "xml": "app/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.app.playback.RemotePlaybackRepairTest.xml"
+        }
+      ]
+    },
+    "core/common/build/test-results/testDebugUnitTest": {
+      "tests": 138,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.core.common.ArtResolverTest",
+          "tests": 7,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.ArtResolverTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.CueSheetParserTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.CueSheetParserTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.EditDistanceTest",
+          "tests": 6,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.EditDistanceTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.LoopEditTest",
+          "tests": 6,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.LoopEditTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.LoopPlayTest",
+          "tests": 4,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.LoopPlayTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.LoopXfadeTest",
+          "tests": 5,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.LoopXfadeTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.LrclibParserTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.LrclibParserTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.LrcParserTest",
+          "tests": 5,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.LrcParserTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.M3u8FormatTest",
+          "tests": 7,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.M3u8FormatTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.MetronomeTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.MetronomeTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.MiniPlayerTest",
+          "tests": 4,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.MiniPlayerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.MusicBrainzRecordingParserTest",
+          "tests": 2,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.MusicBrainzRecordingParserTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.PlayWindowResolverTest",
+          "tests": 7,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.PlayWindowResolverTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.PracticeNameTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.PracticeNameTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.QueueTabTest",
+          "tests": 2,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.QueueTabTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.ReplayGainTest",
+          "tests": 5,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.ReplayGainTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.SleepTimerTest",
+          "tests": 5,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.SleepTimerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.SongRatingTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.SongRatingTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.SpeedTrainerTest",
+          "tests": 7,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.SpeedTrainerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.StemMixTest",
+          "tests": 10,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.StemMixTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.StemPackDetectorTest",
+          "tests": 4,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.StemPackDetectorTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.StemSilenceEstimatorTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.StemSilenceEstimatorTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.TagFieldsTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.TagFieldsTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.TapTempoTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.TapTempoTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.TechReadoutTest",
+          "tests": 4,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.TechReadoutTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.TransitionPolicyTest",
+          "tests": 6,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.TransitionPolicyTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.VariantMatchingTest",
+          "tests": 11,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.VariantMatchingTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.WaveformPeaksTest",
+          "tests": 4,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.WaveformPeaksTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.WaveformSeekTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.common.WaveformSeekTest.xml"
+        }
+      ]
+    },
+    "core/common/build/test-results/testReleaseUnitTest": {
+      "tests": 138,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.core.common.ArtResolverTest",
+          "tests": 7,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.ArtResolverTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.CueSheetParserTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.CueSheetParserTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.EditDistanceTest",
+          "tests": 6,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.EditDistanceTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.LoopEditTest",
+          "tests": 6,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.LoopEditTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.LoopPlayTest",
+          "tests": 4,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.LoopPlayTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.LoopXfadeTest",
+          "tests": 5,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.LoopXfadeTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.LrclibParserTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.LrclibParserTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.LrcParserTest",
+          "tests": 5,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.LrcParserTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.M3u8FormatTest",
+          "tests": 7,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.M3u8FormatTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.MetronomeTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.MetronomeTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.MiniPlayerTest",
+          "tests": 4,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.MiniPlayerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.MusicBrainzRecordingParserTest",
+          "tests": 2,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.MusicBrainzRecordingParserTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.PlayWindowResolverTest",
+          "tests": 7,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.PlayWindowResolverTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.PracticeNameTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.PracticeNameTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.QueueTabTest",
+          "tests": 2,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.QueueTabTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.ReplayGainTest",
+          "tests": 5,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.ReplayGainTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.SleepTimerTest",
+          "tests": 5,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.SleepTimerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.SongRatingTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.SongRatingTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.SpeedTrainerTest",
+          "tests": 7,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.SpeedTrainerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.StemMixTest",
+          "tests": 10,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.StemMixTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.StemPackDetectorTest",
+          "tests": 4,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.StemPackDetectorTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.StemSilenceEstimatorTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.StemSilenceEstimatorTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.TagFieldsTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.TagFieldsTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.TapTempoTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.TapTempoTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.TechReadoutTest",
+          "tests": 4,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.TechReadoutTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.TransitionPolicyTest",
+          "tests": 6,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.TransitionPolicyTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.VariantMatchingTest",
+          "tests": 11,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.VariantMatchingTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.WaveformPeaksTest",
+          "tests": 4,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.WaveformPeaksTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.common.WaveformSeekTest",
+          "tests": 3,
+          "xml": "core/common/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.common.WaveformSeekTest.xml"
+        }
+      ]
+    },
+    "core/data/build/test-results/testDebugUnitTest": {
+      "tests": 269,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.core.data.auto.AutoBrowseTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.auto.AutoBrowseTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.browse.LibraryBrowseTest",
+          "tests": 14,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.browse.LibraryBrowseTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.browse.SongDeleteRoomIntegrationTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.browse.SongDeleteRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.browse.SongDeleteTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.browse.SongDeleteTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.browse.SongInfoTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.browse.SongInfoTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.browse.SongStatsTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.browse.SongStatsTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.eq.AutoEqImporterTest",
+          "tests": 2,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.eq.AutoEqImporterTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.eq.EqPresetStoreTest",
+          "tests": 4,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.eq.EqPresetStoreTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.folders.FolderRulesTest",
+          "tests": 8,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.folders.FolderRulesTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.folders.MusicRootsRoomIntegrationTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.folders.MusicRootsRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.folders.MusicRootsTest",
+          "tests": 9,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.folders.MusicRootsTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.folders.VariantMappingTest",
+          "tests": 7,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.folders.VariantMappingTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.health.LibraryHealthRoomIntegrationTest",
+          "tests": 12,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.health.LibraryHealthRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.health.LibraryHealthTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.health.LibraryHealthTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.lyrics.LyricsRepositoryRoomIntegrationTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.lyrics.LyricsRepositoryRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.output.OutputProfileStoreTest",
+          "tests": 4,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.output.OutputProfileStoreTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.LongTrackMemoryTest",
+          "tests": 5,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.playback.LongTrackMemoryTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.MissingVariantTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.playback.MissingVariantTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.NativeAudioEngineTest",
+          "tests": 7,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.playback.NativeAudioEngineTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.PlaybackContextTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.playback.PlaybackContextTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.PlaybackControllerTest",
+          "tests": 44,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.playback.PlaybackControllerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.PlaybackPresentationTest",
+          "tests": 1,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.playback.PlaybackPresentationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.ShuffleOrderTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.playback.ShuffleOrderTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.SimulatedAudioEngineTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.playback.SimulatedAudioEngineTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.SpscRingLogicTest",
+          "tests": 1,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.playback.SpscRingLogicTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.VariantCycleTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.playback.VariantCycleTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.PlaylistRepositoryRoomIntegrationTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.PlaylistRepositoryRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.PracticeMemoryTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.PracticeMemoryTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.PracticeRepositoryRoomIntegrationTest",
+          "tests": 8,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.PracticeRepositoryRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.PrivacyFilterTest",
+          "tests": 7,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.PrivacyFilterTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.QueueRepositoryRoomIntegrationTest",
+          "tests": 12,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.QueueRepositoryRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.scan.CueSheetScannerTest",
+          "tests": 1,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.scan.CueSheetScannerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.scan.FolderScannerRoomIntegrationTest",
+          "tests": 4,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.scan.FolderScannerRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.scan.FolderScannerTest",
+          "tests": 4,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.scan.FolderScannerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.scan.LibraryWatchCoordinatorTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.scan.LibraryWatchCoordinatorTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.scan.TagMaskDerivationTest",
+          "tests": 13,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.scan.TagMaskDerivationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.scan.WatchPolicyTest",
+          "tests": 7,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.scan.WatchPolicyTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.search.SearchRepositoryRoomIntegrationTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.search.SearchRepositoryRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.stats.ListenRecorderTest",
+          "tests": 9,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.stats.ListenRecorderTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.stats.StatsRepositoryRoomIntegrationTest",
+          "tests": 4,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.stats.StatsRepositoryRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.stats.StatsSchedulerTest",
+          "tests": 1,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.stats.StatsSchedulerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.tags.TagEditorRoomIntegrationTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.tags.TagEditorRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.tags.TagEditorTest",
+          "tests": 2,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.tags.TagEditorTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.waveform.WaveformCacheTest",
+          "tests": 1,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.waveform.WaveformCacheTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.waveform.WaveformPregeneratorTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.data.waveform.WaveformPregeneratorTest.xml"
+        }
+      ]
+    },
+    "core/data/build/test-results/testReleaseUnitTest": {
+      "tests": 269,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.core.data.auto.AutoBrowseTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.auto.AutoBrowseTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.browse.LibraryBrowseTest",
+          "tests": 14,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.browse.LibraryBrowseTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.browse.SongDeleteRoomIntegrationTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.browse.SongDeleteRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.browse.SongDeleteTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.browse.SongDeleteTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.browse.SongInfoTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.browse.SongInfoTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.browse.SongStatsTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.browse.SongStatsTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.eq.AutoEqImporterTest",
+          "tests": 2,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.eq.AutoEqImporterTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.eq.EqPresetStoreTest",
+          "tests": 4,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.eq.EqPresetStoreTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.folders.FolderRulesTest",
+          "tests": 8,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.folders.FolderRulesTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.folders.MusicRootsRoomIntegrationTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.folders.MusicRootsRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.folders.MusicRootsTest",
+          "tests": 9,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.folders.MusicRootsTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.folders.VariantMappingTest",
+          "tests": 7,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.folders.VariantMappingTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.health.LibraryHealthRoomIntegrationTest",
+          "tests": 12,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.health.LibraryHealthRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.health.LibraryHealthTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.health.LibraryHealthTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.lyrics.LyricsRepositoryRoomIntegrationTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.lyrics.LyricsRepositoryRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.output.OutputProfileStoreTest",
+          "tests": 4,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.output.OutputProfileStoreTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.LongTrackMemoryTest",
+          "tests": 5,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.playback.LongTrackMemoryTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.MissingVariantTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.playback.MissingVariantTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.NativeAudioEngineTest",
+          "tests": 7,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.playback.NativeAudioEngineTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.PlaybackContextTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.playback.PlaybackContextTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.PlaybackControllerTest",
+          "tests": 44,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.playback.PlaybackControllerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.PlaybackPresentationTest",
+          "tests": 1,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.playback.PlaybackPresentationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.ShuffleOrderTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.playback.ShuffleOrderTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.SimulatedAudioEngineTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.playback.SimulatedAudioEngineTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.SpscRingLogicTest",
+          "tests": 1,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.playback.SpscRingLogicTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.playback.VariantCycleTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.playback.VariantCycleTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.PlaylistRepositoryRoomIntegrationTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.PlaylistRepositoryRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.PracticeMemoryTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.PracticeMemoryTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.PracticeRepositoryRoomIntegrationTest",
+          "tests": 8,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.PracticeRepositoryRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.PrivacyFilterTest",
+          "tests": 7,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.PrivacyFilterTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.QueueRepositoryRoomIntegrationTest",
+          "tests": 12,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.QueueRepositoryRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.scan.CueSheetScannerTest",
+          "tests": 1,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.scan.CueSheetScannerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.scan.FolderScannerRoomIntegrationTest",
+          "tests": 4,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.scan.FolderScannerRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.scan.FolderScannerTest",
+          "tests": 4,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.scan.FolderScannerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.scan.LibraryWatchCoordinatorTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.scan.LibraryWatchCoordinatorTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.scan.TagMaskDerivationTest",
+          "tests": 13,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.scan.TagMaskDerivationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.scan.WatchPolicyTest",
+          "tests": 7,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.scan.WatchPolicyTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.search.SearchRepositoryRoomIntegrationTest",
+          "tests": 6,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.search.SearchRepositoryRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.stats.ListenRecorderTest",
+          "tests": 9,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.stats.ListenRecorderTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.stats.StatsRepositoryRoomIntegrationTest",
+          "tests": 4,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.stats.StatsRepositoryRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.stats.StatsSchedulerTest",
+          "tests": 1,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.stats.StatsSchedulerTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.tags.TagEditorRoomIntegrationTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.tags.TagEditorRoomIntegrationTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.tags.TagEditorTest",
+          "tests": 2,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.tags.TagEditorTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.waveform.WaveformCacheTest",
+          "tests": 1,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.waveform.WaveformCacheTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.data.waveform.WaveformPregeneratorTest",
+          "tests": 3,
+          "xml": "core/data/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.data.waveform.WaveformPregeneratorTest.xml"
+        }
+      ]
+    },
+    "core/database/build/test-results/testDebugUnitTest": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.core.database.AppMigrationsTest",
+          "tests": 2,
+          "xml": "core/database/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.database.AppMigrationsTest.xml"
+        }
+      ]
+    },
+    "core/database/build/test-results/testReleaseUnitTest": {
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.core.database.AppMigrationsTest",
+          "tests": 2,
+          "xml": "core/database/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.database.AppMigrationsTest.xml"
+        }
+      ]
+    },
+    "core/settings/build/test-results/testDebugUnitTest": {
+      "tests": 39,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.core.settings.AndroidAutoTabsTest",
+          "tests": 3,
+          "xml": "core/settings/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.settings.AndroidAutoTabsTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.DefaultSettingsRepositoryTest",
+          "tests": 4,
+          "xml": "core/settings/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.settings.DefaultSettingsRepositoryTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.DeviceRulesTest",
+          "tests": 5,
+          "xml": "core/settings/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.settings.DeviceRulesTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.HeadsetButtonsTest",
+          "tests": 5,
+          "xml": "core/settings/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.settings.HeadsetButtonsTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.LibraryTabsTest",
+          "tests": 5,
+          "xml": "core/settings/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.settings.LibraryTabsTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.NotificationSlotTest",
+          "tests": 3,
+          "xml": "core/settings/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.settings.NotificationSlotTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.SettingsRegistryTest",
+          "tests": 5,
+          "xml": "core/settings/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.settings.SettingsRegistryTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.SettingsSearchTest",
+          "tests": 5,
+          "xml": "core/settings/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.settings.SettingsSearchTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.WidgetOptionsTest",
+          "tests": 4,
+          "xml": "core/settings/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.core.settings.WidgetOptionsTest.xml"
+        }
+      ]
+    },
+    "core/settings/build/test-results/testReleaseUnitTest": {
+      "tests": 39,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.core.settings.AndroidAutoTabsTest",
+          "tests": 3,
+          "xml": "core/settings/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.settings.AndroidAutoTabsTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.DefaultSettingsRepositoryTest",
+          "tests": 4,
+          "xml": "core/settings/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.settings.DefaultSettingsRepositoryTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.DeviceRulesTest",
+          "tests": 5,
+          "xml": "core/settings/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.settings.DeviceRulesTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.HeadsetButtonsTest",
+          "tests": 5,
+          "xml": "core/settings/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.settings.HeadsetButtonsTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.LibraryTabsTest",
+          "tests": 5,
+          "xml": "core/settings/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.settings.LibraryTabsTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.NotificationSlotTest",
+          "tests": 3,
+          "xml": "core/settings/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.settings.NotificationSlotTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.SettingsRegistryTest",
+          "tests": 5,
+          "xml": "core/settings/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.settings.SettingsRegistryTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.SettingsSearchTest",
+          "tests": 5,
+          "xml": "core/settings/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.settings.SettingsSearchTest.xml"
+        },
+        {
+          "class": "dev.trackforge.player.core.settings.WidgetOptionsTest",
+          "tests": 4,
+          "xml": "core/settings/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.core.settings.WidgetOptionsTest.xml"
+        }
+      ]
+    },
+    "feature/nowplaying/build/test-results/testDebugUnitTest": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.feature.nowplaying.PlaybackPrivacyViewModelTest",
+          "tests": 1,
+          "xml": "feature/nowplaying/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.feature.nowplaying.PlaybackPrivacyViewModelTest.xml"
+        }
+      ]
+    },
+    "feature/nowplaying/build/test-results/testReleaseUnitTest": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.feature.nowplaying.PlaybackPrivacyViewModelTest",
+          "tests": 1,
+          "xml": "feature/nowplaying/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.feature.nowplaying.PlaybackPrivacyViewModelTest.xml"
+        }
+      ]
+    },
+    "feature/queue/build/test-results/testDebugUnitTest": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.feature.queue.QueuePrivacyViewModelTest",
+          "tests": 1,
+          "xml": "feature/queue/build/test-results/testDebugUnitTest/TEST-dev.trackforge.player.feature.queue.QueuePrivacyViewModelTest.xml"
+        }
+      ]
+    },
+    "feature/queue/build/test-results/testReleaseUnitTest": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "classes": [
+        {
+          "class": "dev.trackforge.player.feature.queue.QueuePrivacyViewModelTest",
+          "tests": 1,
+          "xml": "feature/queue/build/test-results/testReleaseUnitTest/TEST-dev.trackforge.player.feature.queue.QueuePrivacyViewModelTest.xml"
+        }
+      ]
+    }
+  },
+  "preserved_user_files": [
+    "app/src/androidTest/kotlin/dev/trackforge/player/app/MainActivitySmokeTest.kt",
+    "app/src/androidTest/kotlin/dev/trackforge/player/app/LibraryPlaybackFlowTest.kt",
+    "app/src/androidTest/kotlin/dev/trackforge/player/app/sed3MIfhp",
+    ".tmp-dumpxml.ps1",
+    ".tmp-practice.txt",
+    ".tmp-scrollto.txt",
+    "build-conn2.log"
+  ],
+  "implementation_files": [
+    "app/build.gradle.kts",
+    "app/src/main/AndroidManifest.xml",
+    "app/src/main/kotlin/dev/trackforge/player/app/playback/PlaybackService.kt",
+    "app/src/main/kotlin/dev/trackforge/player/app/playback/PlaybackServiceConnector.kt",
+    "app/src/main/kotlin/dev/trackforge/player/app/playback/TrackForgePlayer.kt",
+    "app/src/main/kotlin/dev/trackforge/player/app/widget/WidgetUpdater.kt",
+    "app/src/test/kotlin/dev/trackforge/player/app/playback/RemotePlaybackRepairTest.kt",
+    "core/data/build.gradle.kts",
+    "core/data/src/main/kotlin/dev/trackforge/player/core/data/DefaultPlaylistRepository.kt",
+    "core/data/src/main/kotlin/dev/trackforge/player/core/data/DefaultQueueRepository.kt",
+    "core/data/src/main/kotlin/dev/trackforge/player/core/data/PrivacyFilter.kt",
+    "core/data/src/main/kotlin/dev/trackforge/player/core/data/QueueRepository.kt",
+    "core/data/src/main/kotlin/dev/trackforge/player/core/data/auto/AutoBrowse.kt",
+    "core/data/src/main/kotlin/dev/trackforge/player/core/data/playback/AudioEngine.kt",
+    "core/data/src/main/kotlin/dev/trackforge/player/core/data/playback/NativeAudioEngine.kt",
+    "core/data/src/main/kotlin/dev/trackforge/player/core/data/playback/PlaybackController.kt",
+    "core/data/src/main/kotlin/dev/trackforge/player/core/data/playback/PlaybackPresentation.kt",
+    "core/data/src/main/kotlin/dev/trackforge/player/core/data/privacy/PrivacyController.kt",
+    "core/data/src/main/kotlin/dev/trackforge/player/core/data/stats/ListenRecorder.kt",
+    "core/data/src/test/kotlin/dev/trackforge/player/core/data/PlaylistRepositoryRoomIntegrationTest.kt",
+    "core/data/src/test/kotlin/dev/trackforge/player/core/data/QueueRepositoryRoomIntegrationTest.kt",
+    "core/data/src/test/kotlin/dev/trackforge/player/core/data/playback/NativeAudioEngineTest.kt",
+    "core/data/src/test/kotlin/dev/trackforge/player/core/data/playback/PlaybackControllerTest.kt",
+    "core/data/src/test/kotlin/dev/trackforge/player/core/data/playback/PlaybackPresentationTest.kt",
+    "core/data/src/test/kotlin/dev/trackforge/player/core/data/stats/ListenRecorderTest.kt",
+    "core/database/build.gradle.kts",
+    "core/database/src/main/kotlin/dev/trackforge/player/core/database/dao/PlaybackStateDao.kt",
+    "core/database/src/test/kotlin/dev/trackforge/player/core/database/AppMigrationsTest.kt",
+    "docs/audits/2026-10-06-repair-results.json",
+    "docs/audits/2026-10-06-repair-verification.txt",
+    "engine/audio/build.gradle.kts",
+    "engine/audio/src/androidTest/kotlin/dev/trackforge/player/engine/audio/NativePlaybackRepairTest.kt",
+    "engine/audio/src/main/cpp/engine/decode_lane.cpp",
+    "engine/audio/src/main/cpp/engine/decode_lane.h",
+    "engine/audio/src/main/cpp/engine/dsp_bus.cpp",
+    "engine/audio/src/main/cpp/engine/dsp_bus.h",
+    "engine/audio/src/main/cpp/engine/dsp_stretch.h",
+    "engine/audio/src/main/cpp/engine/engine.cpp",
+    "engine/audio/src/main/cpp/engine/realtime_handoff.h",
+    "engine/audio/src/main/cpp/engine/trackforge_engine.h",
+    "engine/audio/src/main/cpp/jni/jni_bridge.cpp",
+    "engine/audio/src/main/kotlin/dev/trackforge/player/engine/audio/NativeEngine.kt",
+    "engine/audio/src/test/cpp/CMakeLists.txt",
+    "engine/audio/src/test/cpp/native_tests.cpp",
+    "engine/audio/src/test/cpp/stubs/android/log.h",
+    "engine/audio/src/test/cpp/stubs/oboe/Oboe.h",
+    "feature/nowplaying/build.gradle.kts",
+    "feature/nowplaying/src/main/kotlin/dev/trackforge/player/feature/nowplaying/MiniPlayerViewModel.kt",
+    "feature/nowplaying/src/main/kotlin/dev/trackforge/player/feature/nowplaying/NowPlayingScreen.kt",
+    "feature/nowplaying/src/main/kotlin/dev/trackforge/player/feature/nowplaying/NowPlayingViewModel.kt",
+    "feature/nowplaying/src/test/kotlin/dev/trackforge/player/feature/nowplaying/PlaybackPrivacyViewModelTest.kt",
+    "feature/queue/build.gradle.kts",
+    "feature/queue/src/main/kotlin/dev/trackforge/player/feature/queue/QueueViewModel.kt",
+    "feature/queue/src/test/kotlin/dev/trackforge/player/feature/queue/QueuePrivacyViewModelTest.kt"
+  ],
+  "unit_test_totals": {
+    "tests": 904,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "lint_counts": [
+    {
+      "severity": "Information",
+      "id": "ReportShortcutUsage",
+      "count": 1
+    },
+    {
+      "severity": "Warning",
+      "id": "AndroidGradlePluginVersion",
+      "count": 6
+    },
+    {
+      "severity": "Warning",
+      "id": "ExportedService",
+      "count": 1
+    },
+    {
+      "severity": "Warning",
+      "id": "GradleDependency",
+      "count": 75
+    },
+    {
+      "severity": "Warning",
+      "id": "MissingApplicationIcon",
+      "count": 1
+    },
+    {
+      "severity": "Warning",
+      "id": "OldTargetApi",
+      "count": 1
+    },
+    {
+      "severity": "Warning",
+      "id": "UnusedAttribute",
+      "count": 9
+    }
+  ],
+  "commands": [
+    {
+      "command": ".\\gradlew.bat :core:database:testDebugUnitTest :core:database:testReleaseUnitTest --tests \"*AppMigrationsTest\" --console=plain",
+      "exit_code": 0,
+      "log": ".superpowers/audit-six-repairs/migrations-final.log"
+    },
+    {
+      "command": ".\\gradlew.bat test :app:assembleDebug :app:lintDebug --console=plain",
+      "exit_code": 0,
+      "log": ".superpowers/audit-six-repairs/final-gates.log"
+    },
+    {
+      "command": ".\\gradlew.bat :feature:nowplaying:testDebugUnitTest :engine:audio:connectedDebugAndroidTest :app:assembleDebug :app:lintDebug --console=plain",
+      "exit_code": 0,
+      "log": ".superpowers/audit-six-repairs/device-final.log"
+    }
+  ],
+  "native_host_runs": [
+    {
+      "name": "Windows C++ production native checks",
+      "passed": true,
+      "ctest_tests": 1,
+      "log": ".superpowers/audit-six-repairs/native/Testing/Temporary/LastTest.log",
+      "diagnostics": [
+        "callback blocking work=0 max ns=1555600 underrun blocks=81",
+        "native production checks: failures=0 callback allocations=0 frees=0"
+      ]
+    },
+    {
+      "name": "WSL Ubuntu AddressSanitizer",
+      "passed": true,
+      "ctest_tests": 1,
+      "log": ".superpowers/audit-six-repairs/linux-asan/Testing/Temporary/LastTest.log",
+      "diagnostics": [
+        "callback blocking work=0 max ns=2784474 underrun blocks=28",
+        "native production checks: failures=0 callback allocations=0 frees=0"
+      ]
+    },
+    {
+      "name": "WSL Ubuntu ThreadSanitizer",
+      "passed": true,
+      "ctest_tests": 1,
+      "log": ".superpowers/audit-six-repairs/linux-tsan/Testing/Temporary/LastTest.log",
+      "diagnostics": [
+        "callback blocking work=0 max ns=15593390 underrun blocks=243",
+        "native production checks: failures=0 callback allocations=0 frees=0"
+      ]
+    }
+  ],
+  "device": {
+    "model": "SM-S948U1",
+    "android": "17",
+    "abi": "arm64-v8a",
+    "tests": 2,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "fixture": "WAV PCM16 stereo 48000Hz, 3 seconds, low amplitude synthetic sine",
+    "observed_route": "Galaxy Buds4 Pro Bluetooth A2DP; AAudio legacy device 1467, burst 1920; Android route log reports 96000Hz stereo",
+    "callbacks": 114,
+    "max_callback_ns": 10888646,
+    "underrun_blocks": 42,
+    "forbidden_work": 0,
+    "fd_count_before": 121,
+    "fd_count_after": 121,
+    "evidence_directory": "engine/audio/build/outputs/androidTest-results/connected/debug",
+    "audible_or_output_capture_verified": false
+  },
+  "remaining_validation": [
+    "No listening or device output capture; underruns disclosed, no dropout-free claim.",
+    "No physical route-switch while playing or USB route driven; current-route rebuild tested.",
+    "No physical Android Auto head unit or remote Bluetooth-controller interaction.",
+    "Phone privacy and Play Next are tested in production ViewModel/controller/Room/Media3 paths, not a combined physical app flow.",
+    "Host sanitizers exclude Android Oboe/vendor drivers and optional FFmpeg/soxr backend.",
+    "Callback hooks do not intercept every libc/vendor allocation."
+  ],
+  "separate_product_gap": "Tag editor writes Room only, not reversible source-file tags; original full tag-block backup is not implemented.",
+  "review": "Fresh focused reviewer found no remaining must-fix among its original eight findings; final paused-variant rejection regression passes (PlaybackControllerTest 44 tests per variant)."
+}

@@ -17,14 +17,31 @@ data class SettingDefinition(
     val options: List<SettingOption> = emptyList(),
     /** Inclusive integer range for sliders stored as ints. */
     val intRange: IntRange? = null,
+    /** Step for integer sliders (values snap to `range.first + k × intStep`). */
+    val intStep: Int = 1,
     /** Inclusive float range for sliders stored as floats (e.g. dB). */
     val floatRange: ClosedFloatingPointRange<Float>? = null,
     val floatStep: Float = 0.5f,
-    /** When false the control is visible but disabled (e.g. MIDI deferred §19.15). */
-    val enabled: Boolean = true,
+    /**
+     * §19 [R19-03] availability. Non-available keys render disabled with their milestone or
+     * "Deferred" label for every control type, so nothing silently does nothing.
+     */
+    val availability: SettingAvailability = SettingAvailability.Available,
     /** Mask text input (API tokens). */
     val masked: Boolean = false,
+    /**
+     * Legacy stored values that map onto the current encoding (R19-06 "migrate its value"):
+     * applied on read and on write, e.g. lyrics font size `m` → `16`.
+     */
+    val legacyValues: Map<String, String> = emptyMap(),
 ) {
+    /** True when the control is interactive (availability = available). */
+    val enabled: Boolean
+        get() = availability == SettingAvailability.Available
+
+    /** Maps a stored legacy value onto the current encoding; other values pass through. */
+    fun migrateValue(raw: String): String = legacyValues[raw] ?: raw
+
     val searchCorpus: String
         get() = buildString {
             append(title)
@@ -34,6 +51,26 @@ data class SettingDefinition(
             summary?.let { append(' '); append(it) }
             options.forEach { append(' '); append(it.label) }
         }
+}
+
+/** §19 [R19-03] availability state of a registry key. */
+sealed interface SettingAvailability {
+    /** Short user-facing label for a disabled row; null when available. */
+    val label: String?
+
+    data object Available : SettingAvailability {
+        override val label: String? = null
+    }
+
+    /** Arrives with a later internal milestone (§3), e.g. `Planned("M4")`. */
+    data class Planned(val milestone: String) : SettingAvailability {
+        override val label: String = "Arrives in $milestone"
+    }
+
+    /** Post-M4 deferred backlog (§0 DEFERRED, §22). */
+    data object Deferred : SettingAvailability {
+        override val label: String = "Deferred"
+    }
 }
 
 data class SettingOption(val value: String, val label: String)
@@ -52,7 +89,7 @@ enum class SettingControlType {
 }
 
 /**
- * Root settings categories in ratified order (§19): Library … Advanced.
+ * Root settings entries in plan order (§19 root): Library … Advanced, About & licenses.
  */
 enum class SettingsSection(val route: String, val title: String, val order: Int) {
     LIBRARY("library", "Library", 0),
@@ -70,6 +107,7 @@ enum class SettingsSection(val route: String, val title: String, val order: Int)
     PRIVACY("privacy", "Privacy", 12),
     BACKUP("backup", "Backup", 13),
     ADVANCED("advanced", "Advanced", 14),
+    ABOUT("about", "About & licenses", 15),
     ;
 
     companion object {

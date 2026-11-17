@@ -1,0 +1,44 @@
+cmake_minimum_required(VERSION 3.22)
+project(trackforge_native_tests LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+enable_testing()
+set(ENGINE ../../main/cpp/engine)
+add_executable(native_tests native_tests.cpp ${ENGINE}/engine.cpp ${ENGINE}/decode_lane.cpp ${ENGINE}/lane_resampler.cpp ${ENGINE}/dsp_bus.cpp)
+target_include_directories(native_tests PRIVATE stubs ${ENGINE})
+target_compile_definitions(native_tests PRIVATE TF_HAVE_STRETCH=1)
+target_include_directories(native_tests PRIVATE ../../main/cpp/third_party/signalsmith-stretch ../../main/cpp/third_party/signalsmith-stretch/include)
+if(UNIX)
+  target_link_libraries(native_tests PRIVATE pthread)
+endif()
+set(TF_SANITIZER "" CACHE STRING "address or thread")
+if(TF_SANITIZER)
+  target_compile_options(native_tests PRIVATE -g -fno-omit-frame-pointer -fsanitize=${TF_SANITIZER})
+  target_link_options(native_tests PRIVATE -fsanitize=${TF_SANITIZER})
+endif()
+add_test(NAME production_native COMMAND native_tests)
+
+# Deterministic DSP-bus checks (§8.1 order, pan law, clip protection, limiter
+# ceiling, smoothing). No threads or timing, so they are safe on any host.
+add_executable(dsp_tests dsp_tests.cpp ${ENGINE}/dsp_bus.cpp)
+target_include_directories(dsp_tests PRIVATE stubs ${ENGINE})
+target_compile_definitions(dsp_tests PRIVATE TF_HAVE_STRETCH=1)
+target_include_directories(dsp_tests PRIVATE ../../main/cpp/third_party/signalsmith-stretch ../../main/cpp/third_party/signalsmith-stretch/include)
+add_test(NAME dsp_bus COMMAND dsp_tests)
+
+# DecodeLane buffering (§8.3 rate-scaled rings) on WAV fixtures.
+add_executable(lane_tests lane_tests.cpp ${ENGINE}/decode_lane.cpp ${ENGINE}/lane_resampler.cpp)
+target_include_directories(lane_tests PRIVATE stubs ${ENGINE})
+if(UNIX)
+  target_link_libraries(lane_tests PRIVATE pthread)
+endif()
+add_test(NAME decode_lane COMMAND lane_tests)
+
+# §8.6 output policy helpers (pure functions).
+add_executable(output_tests output_tests.cpp)
+target_include_directories(output_tests PRIVATE ${ENGINE})
+add_test(NAME output_policy COMMAND output_tests)
+
+# §8.2 DSD → PCM conditioning (decimating FIR + fixed gain).
+add_executable(dsd_tests dsd_tests.cpp)
+target_include_directories(dsd_tests PRIVATE ${ENGINE})
+add_test(NAME dsd_conditioner COMMAND dsd_tests)

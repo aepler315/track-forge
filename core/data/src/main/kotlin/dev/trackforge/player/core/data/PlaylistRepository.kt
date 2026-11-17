@@ -22,6 +22,8 @@ interface PlaylistRepository {
     suspend fun deletePlaylist(playlistId: Long)
 
     suspend fun addSong(playlistId: Long, songId: Long?, relPath: String)
+    /** Adds a picker selection atomically, so retrying after a failure cannot duplicate a partial batch. */
+    suspend fun addSongs(playlistId: Long, songs: List<Song>)
     suspend fun removeItem(playlistId: Long, itemId: Long)
     suspend fun move(playlistId: Long, fromPosition: Int, toPosition: Int)
 

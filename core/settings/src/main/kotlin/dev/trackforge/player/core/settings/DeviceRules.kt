@@ -23,6 +23,8 @@ data class DeviceRule(
 )
 
 object DeviceRules {
+    private val decoder = Json { ignoreUnknownKeys = true }
+    private val encoder = Json { encodeDefaults = true }
     const val KEY = "devices.perDeviceRules"
     const val SOURCE_LAST_CONTEXT = "last_context"
     const val SOURCE_PLAYLIST = "playlist"
@@ -40,16 +42,16 @@ object DeviceRules {
     fun parse(raw: String): List<DeviceRule> {
         if (raw.isBlank()) return defaults()
         val parsed = runCatching {
-            Json { ignoreUnknownKeys = true }.decodeFromString<List<DeviceRule>>(raw)
+            decoder.decodeFromString<List<DeviceRule>>(raw)
         }.getOrNull() ?: runCatching {
-            Json { ignoreUnknownKeys = true }.decodeFromString<Map<String, DeviceRule>>(raw)
+            decoder.decodeFromString<Map<String, DeviceRule>>(raw)
                 .values.toList()
         }.getOrNull() ?: return defaults()
         return mergeDefaults(parsed)
     }
 
     fun encode(rules: List<DeviceRule>): String =
-        Json { encodeDefaults = true }.encodeToString(mergeDefaults(rules))
+        encoder.encodeToString(mergeDefaults(rules))
 
     fun ruleFor(rules: List<DeviceRule>, deviceKey: String): DeviceRule {
         rules.firstOrNull { it.deviceKey.equals(deviceKey, ignoreCase = true) }?.let { return it }

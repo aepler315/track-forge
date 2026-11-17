@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.data.playback.PlaybackController
+import dev.trackforge.player.core.data.playback.PlaybackPresentation
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.model.VariantMode
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,10 +26,11 @@ data class MiniPlayerUiState(
 @HiltViewModel
 class MiniPlayerViewModel @Inject constructor(
     private val playbackController: PlaybackController,
+    presentation: PlaybackPresentation,
 ) : ViewModel() {
 
     val uiState: StateFlow<MiniPlayerUiState> = combine(
-        playbackController.session,
+        presentation.phone,
         playbackController.stemMix,
     ) { session, mix ->
         MiniPlayerUiState(
@@ -39,7 +41,7 @@ class MiniPlayerViewModel @Inject constructor(
             variantMode = session.playbackState.variantMode,
             stemsAltered = mix.altered,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MiniPlayerUiState())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, MiniPlayerUiState())
 
     fun togglePlayPause() = playbackController.togglePlayPause()
     fun skipToNext() = playbackController.skipToNext()

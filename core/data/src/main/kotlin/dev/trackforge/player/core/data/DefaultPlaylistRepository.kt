@@ -1,5 +1,7 @@
 package dev.trackforge.player.core.data
 
+import androidx.room.withTransaction
+import dev.trackforge.player.core.database.AppDatabase
 import dev.trackforge.player.core.common.M3u8Entry
 import dev.trackforge.player.core.common.PracticeName
 import dev.trackforge.player.core.common.M3u8Format
@@ -9,6 +11,7 @@ import dev.trackforge.player.core.database.dao.PlaylistItemDao
 import dev.trackforge.player.core.database.dao.SongDao
 import dev.trackforge.player.core.model.Playlist
 import dev.trackforge.player.core.model.PlaylistItem
+import dev.trackforge.player.core.model.Song
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import javax.inject.Inject
@@ -16,10 +19,11 @@ import javax.inject.Singleton
 
 @Singleton
 class DefaultPlaylistRepository @Inject constructor(
-    private val playlistDao: PlaylistDao,
-    private val playlistItemDao: PlaylistItemDao,
-    private val songDao: SongDao,
+    private val db: AppDatabase,
 ) : PlaylistRepository {
+    private val playlistDao = db.playlistDao()
+    private val playlistItemDao = db.playlistItemDao()
+    private val songDao = db.songDao()
 
     override fun observePlaylists(): Flow<List<Playlist>> = playlistDao.observeAll()
 
@@ -38,8 +42,8 @@ class DefaultPlaylistRepository @Inject constructor(
         )
     }
 
-    override suspend fun renamePlaylist(playlistId: Long, name: String) {
-        val existing = playlistDao.getById(playlistId) ?: return
+    override suspend fun renamePlaylist(playlistId: Long, name: String) = db.withTransaction {
+        val existing = playlistDao.getById(playlistId) ?: return@withTransaction
         playlistDao.upsert(
             existing.copy(
                 name = PracticeName.normalize(name, existing.name),
@@ -48,29 +52,37 @@ class DefaultPlaylistRepository @Inject constructor(
         )
     }
 
-    override suspend fun deletePlaylist(playlistId: Long) {
+    override suspend fun deletePlaylist(playlistId: Long) = db.withTransaction {
         playlistItemDao.deleteByPlaylist(playlistId)
         playlistDao.delete(playlistId)
     }
 
-    override suspend fun addSong(playlistId: Long, songId: Long?, relPath: String) {
+    override suspend fun addSong(playlistId: Long, songId: Long?, relPath: String) = db.withTransaction {
         val current = playlistItemDao.getByPlaylist(playlistId)
         val newItem = PlaylistItem(playlistId = playlistId, songId = songId, relPath = relPath, position = current.size)
         playlistItemDao.upsertAll(listOf(newItem))
     }
 
-    override suspend fun removeItem(playlistId: Long, itemId: Long) {
+    override suspend fun addSongs(playlistId: Long, songs: List<Song>) = db.withTransaction {
+        checkNotNull(playlistDao.getById(playlistId)) { "Playlist no longer exists" }
+        val start = playlistItemDao.getByPlaylist(playlistId).size
+        playlistItemDao.upsertAll(songs.distinctBy { it.id }.mapIndexed { index, song ->
+            PlaylistItem(playlistId = playlistId, songId = song.id, relPath = song.fileName, position = start + index)
+        })
+    }
+
+    override suspend fun removeItem(playlistId: Long, itemId: Long) = db.withTransaction {
         persistReordered(playlistId, playlistItemDao.getByPlaylist(playlistId).filterNot { it.id == itemId })
     }
 
-    override suspend fun move(playlistId: Long, fromPosition: Int, toPosition: Int) {
+    override suspend fun move(playlistId: Long, fromPosition: Int, toPosition: Int) = db.withTransaction {
         val current = playlistItemDao.getByPlaylist(playlistId).toMutableList()
-        if (fromPosition !in current.indices || toPosition !in current.indices) return
+        if (fromPosition !in current.indices || toPosition !in current.indices) return@withTransaction
         current.add(toPosition, current.removeAt(fromPosition))
         persistReordered(playlistId, current)
     }
 
-    override suspend fun importM3u8(playlistName: String, content: String): Long {
+    override suspend fun importM3u8(playlistName: String, content: String): Long = db.withTransaction {
         val playlistId = createPlaylist(playlistName)
         val entries = M3u8Format.parse(content)
         val items = entries.mapIndexed { index, entry ->
@@ -81,7 +93,7 @@ class DefaultPlaylistRepository @Inject constructor(
             PlaylistItem(playlistId = playlistId, songId = song?.id, relPath = entry.relPath, position = index)
         }
         playlistItemDao.upsertAll(items)
-        return playlistId
+        playlistId
     }
 
     override suspend fun exportM3u8(playlistId: Long): String {

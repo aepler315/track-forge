@@ -12,6 +12,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -123,13 +127,14 @@ fun NowPlayingScreen(
     onOpenContext: (String) -> Unit = {},
     onMinimize: () -> Unit = {},
     viewModel: NowPlayingViewModel = hiltViewModel(),
+    openPractice: Boolean = false,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val sleepRunning by viewModel.sleepRunning.collectAsState()
     val sleepRemainingMs by viewModel.sleepRemainingMs.collectAsState()
     val song = uiState.currentSong
     var showMixer by remember { mutableStateOf(false) }
-    var showPractice by remember { mutableStateOf(false) }
+    var showPractice by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(openPractice) }
     var showLyrics by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
 
@@ -182,7 +187,7 @@ fun NowPlayingScreen(
         if (song == null) {
             Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
                 Text(
-                    text = "Nothing playing — tap a song in Songs or Queue to start.",
+                    text = uiState.playbackError ?: "Nothing playing — tap a song in Songs or Queue to start.",
                     style = MaterialTheme.typography.bodyLarge,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(32.dp),
@@ -195,9 +200,13 @@ fun NowPlayingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            uiState.playbackError?.let { message ->
+                Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
+            }
             // Art Zone (§18.4)
             Spacer(modifier = Modifier.height(16.dp))
             Card(
@@ -364,7 +373,7 @@ fun NowPlayingScreen(
             }
 
             // Practice Tools (Expanding or bottom section)
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(16.dp))
             PracticeToolsSection(uiState, song, viewModel, showPractice) { showPractice = it }
             Spacer(modifier = Modifier.height(16.dp))
         }
@@ -604,6 +613,7 @@ private fun StemRow(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun PracticeToolsSection(
     uiState: NowPlayingUiState,
     song: dev.trackforge.player.core.model.Song,
@@ -621,7 +631,7 @@ private fun PracticeToolsSection(
         }
 
         if (showPractice) {
-            LazyColumn(modifier = Modifier.height(300.dp)) {
+            LazyColumn(modifier = Modifier.height(300.dp).testTag("practice-tools")) {
                 item { SectionHeader("Metronome") }
                 item {
                     MetronomePanel(uiState = uiState, songId = song.id, viewModel = viewModel)
@@ -634,7 +644,7 @@ private fun PracticeToolsSection(
 
                 item { SectionHeader("Speed (pitch-locked)") }
                 item {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -649,7 +659,7 @@ private fun PracticeToolsSection(
                 }
                 item { SectionHeader("Pitch") }
                 item {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {

@@ -17,6 +17,7 @@ import dev.trackforge.player.core.data.stats.ListenEndReason
 import dev.trackforge.player.core.data.stats.ListenRecorder
 import dev.trackforge.player.core.data.output.OutputProfileStore
 import dev.trackforge.player.core.data.output.PlaybackDspBuilder
+import dev.trackforge.player.engine.audio.DspConfig
 import dev.trackforge.player.core.model.PlaybackState
 import dev.trackforge.player.core.model.PracticeLoop
 import dev.trackforge.player.core.model.PracticeState
@@ -28,6 +29,7 @@ import dev.trackforge.player.core.model.StemMixRule
 import dev.trackforge.player.core.model.VariantMode
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -78,6 +80,7 @@ class PlaybackController @Inject constructor(
     private var lastPersistedPositionMs: Long = -1L
     /** URI we last asked the engine to pre-open (avoid thrashing prepareNext). */
     private var prefetchedNextUri: String? = null
+    private var prefetchedNextItemId: Long? = null
     /** When true, the currentId collector must not re-prepare (gapless adopt). */
     private var suppressPrepareForUri: String? = null
 
@@ -148,6 +151,7 @@ class PlaybackController @Inject constructor(
     }.stateIn(scope, SharingStarted.Eagerly, PlaybackSession())
 
     init {
+        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
         scope.launch {
             session.map { it.currentSong?.id }.distinctUntilChanged()
                 .flatMapLatest { id ->
@@ -182,9 +186,10 @@ class PlaybackController @Inject constructor(
                 .distinctUntilChanged()
                 .collect { currentId ->
                     if (currentId == null) {
+                        playWhenReady.value = false;
                         finishListen(ListenEndReason.STOP)
                         audioEngine.release()
-                        prefetchedNextUri = null
+                        prefetchedNextUri = null; prefetchedNextItemId = null
                         activeWindow = PlayWindow.full(0)
                         nextWindow = null
                         clearStemSession()
@@ -224,6 +229,12 @@ class PlaybackController @Inject constructor(
                         audioEngine.play()
                     }
                 }
+        }
+
+        scope.launch {
+            audioEngine.state.collect { engine ->
+                listenRecorder.onTransport(engine.isPlaying && !engine.isBuffering && engine.error == null)
+            }
         }
 
         // Natural end → advance (or engine already transitioned).
@@ -270,7 +281,7 @@ class PlaybackController @Inject constructor(
                     val currentId = queueRepository.observePlaybackState().first().currentQueueItemId
                         ?: return@collect
                     lastPersistedPositionMs = displayPos
-                    queueRepository.setCurrentItem(currentId, displayPos)
+                    queueRepository.updatePosition(currentId, displayPos)
                 }
         }
     }
@@ -285,7 +296,7 @@ class PlaybackController @Inject constructor(
             holdPrepare = false
             finishListen(ListenEndReason.SKIP)
             playWhenReady.value = true
-            prefetchedNextUri = null
+            prefetchedNextUri = null; prefetchedNextItemId = null
             audioEngine.cancelNext()
             if (variantMode != null) queueRepository.setVariantMode(variantMode)
             queueRepository.setContext(contextType, contextId)
@@ -311,7 +322,7 @@ class PlaybackController @Inject constructor(
             holdPrepare = false
             finishListen(ListenEndReason.SKIP)
             playWhenReady.value = true
-            prefetchedNextUri = null
+            prefetchedNextUri = null; prefetchedNextItemId = null
             audioEngine.cancelNext()
             val ordered = if (shuffle) {
                 val mode = ShuffleOrder.parseMode(settings.observeValue(SettingsKeys.SHUFFLE_MODE).first())
@@ -321,14 +332,12 @@ class PlaybackController @Inject constructor(
                 ids
             }
             if (ordered.isEmpty()) return@launch
-            queueRepository.setContext(
+            queueRepository.replaceQueue(
+                ordered,
                 contextType ?: PlaybackContext.LIST,
                 contextId ?: PlaybackContext.encodeList(ordered),
             )
-            queueRepository.clear()
-            ordered.forEach { queueRepository.addToQueue(it) }
-            val first = queueRepository.observeQueue().first().firstOrNull() ?: return@launch
-            queueRepository.setCurrentItem(first.id, 0L)
+
         }
     }
 
@@ -375,7 +384,7 @@ class PlaybackController @Inject constructor(
                 audioEngine.play()
             } else {
                 finishListen(ListenEndReason.SKIP)
-                prefetchedNextUri = null
+                prefetchedNextUri = null; prefetchedNextItemId = null
                 audioEngine.cancelNext()
                 queueRepository.setCurrentItem(queueItemId, positionMs = 0L)
             }
@@ -411,7 +420,7 @@ class PlaybackController @Inject constructor(
     }
 
     fun seekTo(positionMs: Long) {
-        prefetchedNextUri = null
+        prefetchedNextUri = null; prefetchedNextItemId = null
         audioEngine.cancelNext()
         val absolute = activeWindow.toAbsolute(positionMs)
         audioEngine.seekTo(absolute)
@@ -433,10 +442,7 @@ class PlaybackController @Inject constructor(
                 val ids = entries.map { it.song.id }
                 val ordered = shuffleIds(ids, honorShuffleExclusions = false, state.shuffleMode, recent = ids)
                 if (ordered.isEmpty()) return@launch
-                queueRepository.clear()
-                ordered.forEach { queueRepository.addToQueue(it) }
-                val first = queueRepository.observeQueue().first().firstOrNull() ?: return@launch
-                queueRepository.setCurrentItem(first.id, 0L)
+                queueRepository.replaceQueue(ordered, state.contextType, state.contextId)
                 return@launch
             }
             val nextIndex = when {
@@ -486,7 +492,7 @@ class PlaybackController @Inject constructor(
         scope.launch {
             finishListen(ListenEndReason.STOP)
             persistPositionNow()
-            prefetchedNextUri = null
+            prefetchedNextUri = null; prefetchedNextItemId = null
             audioEngine.release()
             activeWindow = PlayWindow.full(0)
             nextWindow = null
@@ -640,7 +646,7 @@ class PlaybackController @Inject constructor(
             queueRepository.setVariantMode(mode)
             if (previous == mode) return@launch
             if (skipMissingVariantIfNeeded(current)) return@launch
-            swapOrPrepareVariant(current, session.value.positionMs, mode)
+            if (!swapOrPrepareVariant(current, session.value.positionMs, mode)) queueRepository.setVariantMode(previous)
         }
     }
 
@@ -665,7 +671,7 @@ class PlaybackController @Inject constructor(
         entry: QueueEntry,
         displayStartMs: Long,
         mode: VariantMode,
-    ) {
+    ): Boolean {
         val song = entry.song
         val engine = audioEngine.state.value
         val playing = engine.isPlaying || playWhenReady.value
@@ -690,33 +696,27 @@ class PlaybackController @Inject constructor(
                 activeStems = emptyList()
             }
             if (playWhenReady.value && !engine.isPlaying) audioEngine.play()
-            return
+            return true
         }
 
         // Drop a queued gapless prefetch — this is a same-song graph swap.
-        prefetchedNextUri = null
+        prefetchedNextUri = null; prefetchedNextItemId = null
         audioEngine.cancelNext()
 
-        if (!playing) {
-            prepareEntry(entry, displayStartMs)
-            return
-        }
+        val fadeMs = if (playing) swapMs else 0
 
         val swapped = if (mode == VariantMode.STEMS) {
             val stems = libraryRepository.stemsForSong(song.id)
             if (stems.isEmpty()) {
-                swapToFile(song, expected, displayStartMs, swapMs)
+                swapToFile(song, expected, displayStartMs, fadeMs)
             } else {
-                swapToStems(song, stems, displayStartMs, swapMs)
+                swapToStems(song, stems, displayStartMs, fadeMs)
             }
         } else {
-            swapToFile(song, expected, displayStartMs, swapMs)
+            swapToFile(song, expected, displayStartMs, fadeMs)
         }
 
-        if (!swapped) {
-            prepareEntry(entry, displayStartMs)
-            if (playWhenReady.value) audioEngine.play()
-        }
+        return swapped
     }
 
     private suspend fun swapToFile(
@@ -728,6 +728,7 @@ class PlaybackController @Inject constructor(
         val resolved = resolvePlayWindow(song, displayStartMs, overrideUri = uri)
         try {
             audioEngine.prepareNext(uri, resolved.window.endMs, resolved.absoluteStartMs)
+        } catch (cancelled: CancellationException) { throw cancelled
         } catch (t: Throwable) {
             Timber.e(t, "variant swap prepareNext failed")
             return false
@@ -760,6 +761,7 @@ class PlaybackController @Inject constructor(
                 startPositionMs = start,
                 logicalUri = identity,
             )
+        } catch (cancelled: CancellationException) { throw cancelled
         } catch (t: Throwable) {
             Timber.e(t, "variant swap prepareIncomingStems failed")
             false
@@ -856,7 +858,7 @@ class PlaybackController @Inject constructor(
             return
         }
 
-        prefetchedNextUri = null
+        prefetchedNextUri = null; prefetchedNextItemId = null
         audioEngine.cancelNext()
         queueRepository.setCurrentItem(target.queueItem.id, positionMs = 0L)
     }
@@ -1048,6 +1050,7 @@ class PlaybackController @Inject constructor(
         val lead = TransitionPolicy.prepareLeadMs(xf)
         if (remaining <= lead && prefetchedNextUri != variantUri) {
             prefetchedNextUri = variantUri
+            prefetchedNextItemId = next.queueItem.id
             try {
                 val resolved = resolvePlayWindow(next.song, displayStartMs = 0L, overrideUri = variantUri)
                 nextWindow = resolved.window
@@ -1056,9 +1059,10 @@ class PlaybackController @Inject constructor(
                     resolved.window.endMs,
                     resolved.absoluteStartMs,
                 )
-            } catch (t: Throwable) {
+            } catch (cancelled: CancellationException) { throw cancelled
+        } catch (t: Throwable) {
                 Timber.e(t, "prepareNext failed")
-                prefetchedNextUri = null
+                prefetchedNextUri = null; prefetchedNextItemId = null
                 nextWindow = null
             }
         }
@@ -1083,11 +1087,10 @@ class PlaybackController @Inject constructor(
         if (!eng.transitionComplete) return
         val uri = eng.preparedUri ?: return
         val entries = queueRepository.observeQueueWithSongs().first()
-        // Match by docUri (which might be the variant URI)
-        val entry = entries.firstOrNull { 
-            val state = queueRepository.observePlaybackState().first()
-            resolveVariantUri(it.song, state.variantMode) == uri 
-        } ?: return
+        val stateBeforeAdoption = queueRepository.observePlaybackState().first()
+        val targetId = prefetchedNextItemId ?: stateBeforeAdoption.currentQueueItemId
+        val entry = entries.firstOrNull { it.queueItem.id == targetId && resolveVariantUri(it.song, stateBeforeAdoption.variantMode) == uri }
+            ?: run { audioEngine.clearTransitionComplete(); return }
         suppressPrepareForUri = uri
         nextWindow?.let {
             activeWindow = it
@@ -1099,7 +1102,7 @@ class PlaybackController @Inject constructor(
             queueRepository.setCurrentItem(entry.queueItem.id, positionMs = display)
         }
         audioEngine.clearTransitionComplete()
-        prefetchedNextUri = null
+        prefetchedNextUri = null; prefetchedNextItemId = null
         if (kind == TransitionPolicy.Kind.NaturalEnd) {
             finishListen(ListenEndReason.NATURAL)
         }
@@ -1111,7 +1114,8 @@ class PlaybackController @Inject constructor(
         val song = entry.song
         stopTrainerIfSongChanged(song.id)
         if (song.missing) {
-            Timber.w("Skipping missing song id=%s uri=%s", song.id, song.docUri)
+            playWhenReady.value = false
+            audioEngine.rejectPreparation(song.docUri, "Audio document is missing")
             return
         }
         if (skipMissingVariantIfNeeded(entry)) return
@@ -1146,7 +1150,7 @@ class PlaybackController @Inject constructor(
             return
         }
         lastPersistedPositionMs = -1L
-        prefetchedNextUri = null
+        prefetchedNextUri = null; prefetchedNextItemId = null
         nextWindow = null
         applyDspForSong(song)
         activeWindow = resolved.window
@@ -1177,7 +1181,7 @@ class PlaybackController @Inject constructor(
             return
         }
         lastPersistedPositionMs = -1L
-        prefetchedNextUri = null
+        prefetchedNextUri = null; prefetchedNextItemId = null
         nextWindow = null
         applyDspForSong(song)
         activeWindow = window
@@ -1349,15 +1353,47 @@ class PlaybackController @Inject constructor(
         )
     }
 
+    /**
+     * Re-applies DSP for the current song with its live practice state (route change and
+     * live settings changes, §12 R12-24 / §19.4). No-op when nothing is loaded.
+     */
+    suspend fun reapplyDsp() {
+        // The song DSP was last applied for, not session.currentSong: the session is derived
+        // from the queue DB flow and can lag a prepare that already applied the next song.
+        val song = lastDspSong ?: session.value.currentSong ?: return
+        val ticket = ++dspReapplyTicket
+        val generation = dspApplyGeneration
+        val config = buildDspFor(song)
+        // Superseded while the build was suspended: a prepare / swap applied DSP (its config is
+        // for the newer song), or a later re-apply started (it read newer settings).
+        if (generation != dspApplyGeneration || ticket != dspReapplyTicket) return
+        audioEngine.configureDsp(config)
+    }
+
+    /** Ticket of the most recently started [reapplyDsp]; only the newest one may apply. */
+    private var dspReapplyTicket = 0L
+
+    /** Song of the most recent [applyDspForSong]; target of [reapplyDsp]. Main-thread only. */
+    private var lastDspSong: Song? = null
+
+    /** Incremented by every DSP apply so a suspended [reapplyDsp] can detect it was superseded. */
+    private var dspApplyGeneration = 0L
+
     private suspend fun applyDspForSong(song: Song) {
+        lastDspSong = song
+        dspApplyGeneration++
+        audioEngine.configureDsp(buildDspFor(song))
+    }
+
+    private suspend fun buildDspFor(song: Song): DspConfig {
         val profile = try {
-            profileStore.resolve(routeMonitor.deviceKey.value)
+            profileStore.resolveActive(routeMonitor.deviceKey.value)
         } catch (_: Throwable) {
             null
         }
         val practice = practiceStore.effective.value?.takeIf { it.songId == song.id }
             ?: currentPractice(song.id)
-        audioEngine.configureDsp(dspBuilder.build(song, profile, practice))
+        return dspBuilder.build(song, profile, practice)
     }
 
     private suspend fun memoryOn(): Boolean = practiceStore.memoryOn()
@@ -1447,7 +1483,7 @@ class PlaybackController @Inject constructor(
         val currentId = queueRepository.observePlaybackState().first().currentQueueItemId ?: return
         val displayPos = activeWindow.toDisplay(audioEngine.state.value.positionMs)
         lastPersistedPositionMs = displayPos
-        queueRepository.setCurrentItem(currentId, displayPos)
+        queueRepository.updatePosition(currentId, displayPos)
         session.value.currentSong?.let { persistLongTrack(it, displayPos) }
     }
 
@@ -1476,6 +1512,8 @@ class PlaybackController @Inject constructor(
     private fun beginListen(song: Song) {
         val duration = activeWindow.displayDurationMs.takeIf { it > 0L } ?: song.durationMs
         listenRecorder.begin(song.id, song.folderId, duration, System.currentTimeMillis())
+        val engine = audioEngine.state.value
+        listenRecorder.onTransport(engine.isPlaying && !engine.isBuffering && engine.error == null)
     }
 
     private suspend fun applyLaunchPolicy() {

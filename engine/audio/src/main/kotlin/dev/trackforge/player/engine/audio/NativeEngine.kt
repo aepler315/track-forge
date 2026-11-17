@@ -32,11 +32,10 @@ object NativeEngine {
     }
 
     /**
-     * Prepare with a seekable FD. Takes ownership of [fd] — do not close it after
-     * calling; pass [ParcelFileDescriptor.detachFd] or a dup.
+     * Borrows the seekable FD during this call. Native owns a duplicate; caller closes its FD.
      */
-    fun prepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long = 0L) {
-        nativePrepareFd(fd, uri, durationMs, startPositionMs)
+    fun prepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long = 0L): Boolean {
+        return nativePrepareFd(fd, uri, durationMs, startPositionMs)
     }
 
     fun play() = nativePlay()
@@ -49,12 +48,19 @@ object NativeEngine {
     fun preparedUri(): String = nativeGetPreparedUri() ?: ""
     fun isPlaying(): Boolean = nativeIsPlaying()
     fun isEnded(): Boolean = nativeIsEnded()
+    /** Callback count, maximum duration ns, underrun blocks, forbidden work calls. */
+    fun callbackDiagnostics(): LongArray = nativeCallbackDiagnostics()
+    private external fun nativeCallbackDiagnostics(): LongArray
+    fun failureCode(): Int = nativeFailureCode()
+    fun isBuffering(): Boolean = nativeIsBuffering()
+    private external fun nativeFailureCode(): Int
+    private external fun nativeIsBuffering(): Boolean
 
     /**
-     * Pre-open the next track (gapless / crossfade). Takes ownership of [fd].
+     * Pre-open the next track (gapless / crossfade). Borrows [fd] during this call.
      */
-    fun prepareNextFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long = 0L) {
-        nativePrepareNextFd(fd, uri, durationMs, startPositionMs)
+    fun prepareNextFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long = 0L): Boolean {
+        return nativePrepareNextFd(fd, uri, durationMs, startPositionMs)
     }
 
     /**
@@ -62,6 +68,45 @@ object NativeEngine {
      * [crossfadeMs] 0 = gapless cut at current EOS; >0 = equal-power fade starting now.
      */
     fun beginTransition(crossfadeMs: Long) = nativeBeginTransition(crossfadeMs)
+
+    /**
+     * Manual skip with a 0 ms crossfade: promote the prepared next lane now, whatever the
+     * current position (hard-skip discontinuity, §8.10). Raises [transitionComplete].
+     * Returns false when no healthy next lane is prepared — callers then hard-prepare.
+     */
+    fun promoteNextNow(): Boolean = nativePromoteNextNow()
+
+    /**
+     * §19.4 / §8.6 output configuration (performance mode, bit depth, buffer size,
+     * resampler quality, resolved forced rate and the routed sink's rates). Stream-shape
+     * changes are adopted at the next prepare or start from pause, never mid-play (BN-036).
+     */
+    fun configureOutput(config: OutputConfig) = nativeConfigureOutput(
+        config.performanceMode.ordinal,
+        config.bitDepth,
+        config.bufferFrames,
+        config.resamplerQuality.ordinal,
+        config.forcedRateHz,
+        config.supportedRates.toIntArray(),
+    )
+
+    /** Negotiated stream parameters for the tech readout (R8.6-10). */
+    fun outputInfo(): OutputStreamInfo = OutputStreamInfo.fromNative(nativeOutputInfo())
+
+    /**
+     * True once after the output route was lost: the stream disconnected and the engine
+     * rebuilt it with the current policy. The host should re-resolve the output profile.
+     */
+    fun takeRouteLost(): Boolean = nativeTakeRouteLost()
+
+    /**
+     * Sample-accurate end of the current play window (cue end / play-window end), in
+     * source-time ms. The lane drains exactly there, so a gapless join is exact. ≤0 clears.
+     */
+    fun setWindowEnd(endMs: Long) = nativeSetWindowEnd(endMs, false)
+
+    /** Window end for the pre-opened next lane(s). ≤0 clears. */
+    fun setNextWindowEnd(endMs: Long) = nativeSetWindowEnd(endMs, true)
 
     fun cancelNext() = nativeCancelNext()
     fun hasNextPrepared(): Boolean = nativeHasNextPrepared()
@@ -137,7 +182,7 @@ object NativeEngine {
     }
 
     /**
-     * Open N stem lanes in sample-sync (§8.4). Takes ownership of each fd.
+     * Open N stem lanes in sample-sync (§8.4). Borrows each fd during this call.
      * [logicalUri] is the host identity used for prepared-URI matching.
      */
     fun prepareStems(
@@ -146,13 +191,13 @@ object NativeEngine {
         durationsMs: LongArray,
         startPositionMs: Long,
         logicalUri: String,
-    ) {
-        nativePrepareStems(fds, uris, durationsMs, startPositionMs, logicalUri)
+    ): Boolean {
+        return nativePrepareStems(fds, uris, durationsMs, startPositionMs, logicalUri)
     }
 
     /**
      * Pre-open stem lanes for a same-song variant swap. Does not stop the current graph.
-     * Takes ownership of each fd.
+     * Borrows each fd during this call.
      */
     fun prepareIncomingStems(
         fds: IntArray,
@@ -160,8 +205,8 @@ object NativeEngine {
         durationsMs: LongArray,
         startPositionMs: Long,
         logicalUri: String,
-    ) {
-        nativePrepareIncomingStems(fds, uris, durationsMs, startPositionMs, logicalUri)
+    ): Boolean {
+        return nativePrepareIncomingStems(fds, uris, durationsMs, startPositionMs, logicalUri)
     }
 
     /** Equal-power swap into the pre-opened next/incoming graph at the current source-time. */
@@ -205,9 +250,21 @@ object NativeEngine {
 
     private external fun nativeGetVersion(): String
     private external fun nativePrepare(uri: String, durationMs: Long, startPositionMs: Long)
-    private external fun nativePrepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long)
-    private external fun nativePrepareNextFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long)
+    private external fun nativePrepareFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long): Boolean
+    private external fun nativePrepareNextFd(fd: Int, uri: String, durationMs: Long, startPositionMs: Long): Boolean
     private external fun nativeBeginTransition(crossfadeMs: Long)
+    private external fun nativePromoteNextNow(): Boolean
+    private external fun nativeConfigureOutput(
+        perfMode: Int,
+        bitDepth: Int,
+        bufferFrames: Int,
+        resamplerQuality: Int,
+        forcedRateHz: Int,
+        supportedRates: IntArray,
+    )
+    private external fun nativeOutputInfo(): IntArray
+    private external fun nativeTakeRouteLost(): Boolean
+    private external fun nativeSetWindowEnd(endMs: Long, nextLane: Boolean)
     private external fun nativeCancelNext()
     private external fun nativeHasNextPrepared(): Boolean
     private external fun nativeGetNextUri(): String?
@@ -267,14 +324,14 @@ object NativeEngine {
         durationsMs: LongArray,
         startPositionMs: Long,
         logicalUri: String,
-    )
+    ): Boolean
     private external fun nativePrepareIncomingStems(
         fds: IntArray,
         uris: Array<String>,
         durationsMs: LongArray,
         startPositionMs: Long,
         logicalUri: String,
-    )
+    ): Boolean
     private external fun nativeBeginVariantSwap(crossfadeMs: Long)
     private external fun nativeSetStemGains(linearGains: FloatArray)
     private external fun nativeStemCount(): Int
@@ -295,11 +352,120 @@ object NativeEngine {
     private external fun nativeLoopWrapCount(): Long
 }
 
+/** §19.4 AAudio performance mode (ordinal = native value). */
+enum class PerformanceMode {
+    /** PowerSaving normally; LowLatency while the metronome/count-in is active (R8.6-02). */
+    Auto,
+    LowLatency,
+    PowerSaving,
+    ;
+
+    companion object {
+        fun fromSetting(raw: String?): PerformanceMode = when (raw) {
+            "low_latency" -> LowLatency
+            "power_saving" -> PowerSaving
+            else -> Auto
+        }
+    }
+}
+
+/** §19.4 resampler quality = soxr LQ/HQ/VHQ (R8.6-08). Ordinal = native value. */
+enum class ResamplerQuality {
+    Fast,
+    Balanced,
+    Audiophile,
+    ;
+
+    companion object {
+        fun fromSetting(raw: String?): ResamplerQuality = when (raw) {
+            "fast" -> Fast
+            "audiophile" -> Audiophile
+            else -> Balanced
+        }
+    }
+}
+
+/** Mirrors native `OutputConfig` (§8.6 output policy) for JNI. */
+data class OutputConfig(
+    val performanceMode: PerformanceMode = PerformanceMode.Auto,
+    /** 0 = auto (float32), 16, 24 (integer, API 31+), 32 = 32-bit float (BN-032). */
+    val bitDepth: Int = 0,
+    /** 0 = auto (2× burst in low-latency mode, framework default otherwise); else frames. */
+    val bufferFrames: Int = 0,
+    val resamplerQuality: ResamplerQuality = ResamplerQuality.Balanced,
+    /** Resolved forced rate: profile override > global forced rate (R8.6-05). 0 = match source. */
+    val forcedRateHz: Int = 0,
+    /** Rates the routed sink lists (AudioDeviceInfo.getSampleRates); empty = any. */
+    val supportedRates: List<Int> = emptyList(),
+) {
+    companion object {
+        /**
+         * Map the §19.4 settings values (`audio.aaudioPerfMode`, `audio.bitDepth`,
+         * `audio.bufferSize`, `audio.resamplerQuality`) onto an engine config.
+         * [bufferSize] accepts "auto" or a frame count.
+         */
+        fun fromSettings(
+            performanceMode: String?,
+            bitDepth: String?,
+            bufferSize: String?,
+            resamplerQuality: String?,
+            forcedRateHz: Int = 0,
+            supportedRates: List<Int> = emptyList(),
+        ): OutputConfig = OutputConfig(
+            performanceMode = PerformanceMode.fromSetting(performanceMode),
+            bitDepth = when (bitDepth) {
+                "16" -> 16
+                "24" -> 24
+                "32f", "32" -> 32
+                else -> 0
+            },
+            bufferFrames = bufferSize?.toIntOrNull()?.coerceIn(0, 16384) ?: 0,
+            resamplerQuality = ResamplerQuality.fromSetting(resamplerQuality),
+            forcedRateHz = forcedRateHz.coerceAtLeast(0),
+            supportedRates = supportedRates.filter { it > 0 }.distinct().take(16),
+        )
+    }
+}
+
+/** Negotiated output stream parameters (R8.6-10 tech readout). */
+data class OutputStreamInfo(
+    val sampleRate: Int = 0,
+    /** Delivered integer bits (16/24/32), or 0 for float32. */
+    val integerBits: Int = 0,
+    val framesPerBurst: Int = 0,
+    val bufferFrames: Int = 0,
+    val bufferCapacityFrames: Int = 0,
+    val performanceMode: PerformanceMode? = null,
+) {
+    /** Short format label, e.g. "float32" or "PCM 24-bit". */
+    val formatLabel: String
+        get() = if (integerBits > 0) "PCM $integerBits-bit" else "float32"
+
+    companion object {
+        fun fromNative(values: IntArray?): OutputStreamInfo {
+            if (values == null || values.size < 6) return OutputStreamInfo()
+            return OutputStreamInfo(
+                sampleRate = values[0],
+                integerBits = values[1],
+                framesPerBurst = values[2],
+                bufferFrames = values[3],
+                bufferCapacityFrames = values[4],
+                performanceMode = when (values[5]) {
+                    1 -> PerformanceMode.LowLatency
+                    2 -> PerformanceMode.PowerSaving
+                    else -> null
+                },
+            )
+        }
+    }
+}
+
 /** Mirrors native [DspParams] for JNI. */
 data class DspConfig(
     val trimDb: Float = 0f,
     val rgGainDb: Float = 0f,
-    val rgPeak: Float = 1f,
+    /** Linear peak for clip protection; 0 (or less) = unknown, the limiter then guards (R8.8-03). */
+    val rgPeak: Float = 0f,
     val rgPreampDb: Float = 0f,
     val clipProtection: Boolean = true,
     val eqEnabled: Boolean = false,
