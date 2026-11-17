@@ -153,6 +153,18 @@ fun SongsScreen(
             }
         }
     }
+    val askId by viewModel.askSongId.collectAsState()
+    askId?.let { id ->
+        val song = uiState.songs.firstOrNull { it.id == id }
+        TapChooserSheet(
+            title = song?.title ?: song?.fileName ?: "Play",
+            onPlayInContext = { viewModel.playInContext(id) },
+            onPlayOnly = { viewModel.playOnly(id) },
+            onPlayNext = { viewModel.playNext(id) },
+            onAddToQueue = { viewModel.addToQueue(id) },
+            onDismiss = viewModel::dismissAsk,
+        )
+    }
     menuSong?.let { song ->
         var artistPage by remember(song.id) { mutableStateOf<ArtistPage?>(null) }
         var albumPage by remember(song.id) { mutableStateOf<AlbumPage?>(null) }
@@ -180,7 +192,7 @@ fun SongsScreen(
                 menuSong = null
                 editingSongId = song.id
             },
-            onPractice = { viewModel.play(song.id); menuSong = null; onPractice() },
+            onPractice = { viewModel.playInContext(song.id); menuSong = null; onPractice() },
             onTrim = { viewModel.setTrim(song.id, it) },
             onPlaySong = viewModel::play,
             onPlayIds = viewModel::playIds,

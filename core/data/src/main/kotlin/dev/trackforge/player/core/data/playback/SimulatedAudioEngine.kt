@@ -39,6 +39,14 @@ class SimulatedAudioEngine @Inject constructor(
     private var pendingIncomingLogicalUri: String? = null
     private var armedCrossfadeMs: Long = -1L
 
+    /** Count of next-lane promotions (gapless/crossfade) — test inspection only. */
+    var promotions: Int = 0
+        private set
+
+    /** Count of natural ends latched by the ticker (no promotion) — test inspection only. */
+    var endedCount: Int = 0
+        private set
+
     /** Last stem URIs prepared via [prepareStems] — test inspection only. */
     var lastStemUris: List<String> = emptyList()
         private set
@@ -102,8 +110,12 @@ class SimulatedAudioEngine @Inject constructor(
         if (pendingNextUri == null) return
         armedCrossfadeMs = crossfadeMs.coerceAtLeast(0L)
         // For crossfade > 0, promote immediately after "fade" (simulated as instant promote).
-        // For 0, promote on natural end in the ticker.
-        if (armedCrossfadeMs > 0L) {
+        // For 0, mirror native BeginTransition(0): arm only, promote when the primary drains —
+        // or right now when it already has (armed after EOS).
+        val snapshot = _state.value
+        val drained = snapshot.ended ||
+            (snapshot.durationMs > 0 && snapshot.positionMs >= snapshot.durationMs)
+        if (armedCrossfadeMs > 0L || drained) {
             promoteNext()
         }
     }
@@ -314,7 +326,8 @@ class SimulatedAudioEngine @Inject constructor(
                     promoteNext()
                     continue
                 }
-                val ended = atEnd && pendingNextUri == null
+                // Like native: a prepared-but-unarmed next lane does not promote; the primary ends.
+                val ended = atEnd
                 _state.update {
                     it.copy(
                         positionMs = next,
@@ -322,7 +335,10 @@ class SimulatedAudioEngine @Inject constructor(
                         ended = ended,
                     )
                 }
-                if (ended) break
+                if (ended) {
+                    endedCount += 1
+                    break
+                }
             }
         }
     }
@@ -330,11 +346,13 @@ class SimulatedAudioEngine @Inject constructor(
     private fun promoteNext() {
         val uri = pendingNextUri ?: return
         val dur = pendingNextDurationMs
+        val start = pendingNextStartMs.coerceIn(0L, max(0L, dur))
         pendingNextUri = null
         armedCrossfadeMs = -1L
+        promotions += 1
         _state.value = EnginePlaybackState(
             isPlaying = true,
-            positionMs = 0L,
+            positionMs = start,
             durationMs = dur,
             preparedUri = uri,
             ended = false,

@@ -41,4 +41,10 @@ class LongTrackMemoryTest {
             LongTrackMemory.storePositionMs(15 * 60_000L, 120_000, tenMin, enabled = true),
         ).isEqualTo(120_000L)
     }
+
+    @Test
+    fun `threshold is strict - exactly the threshold does not qualify`() {
+        assertThat(LongTrackMemory.applies(tenMin, tenMin, enabled = true)).isFalse()
+        assertThat(LongTrackMemory.applies(tenMin + 1, tenMin, enabled = true)).isTrue()
+    }
 }

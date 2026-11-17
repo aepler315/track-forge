@@ -120,11 +120,8 @@ class PlaylistsViewModel @Inject constructor(
 
     fun playItem(songId: Long) {
         val ids = uiState.value.items.mapNotNull { it.song?.id }
-        playbackController.playSong(
-            songId,
-            contextType = PlaybackContext.PLAYLIST,
-            contextId = PlaybackContext.encodeList(ids),
-        )
+        // §19.3 Tap action (Ask falls back to Play in context here; chooser lives on Songs).
+        playbackController.tapSong(songId, PlaybackContext.PLAYLIST, PlaybackContext.encodeList(ids))
     }
 
     fun playAll(shuffled: Boolean = false) {

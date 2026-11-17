@@ -16,6 +16,7 @@ import dev.trackforge.player.core.data.browse.LibraryBrowse
 import dev.trackforge.player.core.data.browse.SongStats
 import dev.trackforge.player.core.data.playback.PlaybackContext
 import dev.trackforge.player.core.data.playback.PlaybackController
+import dev.trackforge.player.core.data.playback.TapOutcome
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.data.search.SearchRepository
 import dev.trackforge.player.core.data.search.LibraryGroupSearch
@@ -142,31 +143,46 @@ class SongsViewModel @Inject constructor(
         savedState["searchAlbumTitle"] = null
     }
 
-    /** Tap-to-play: front of queue + start transport (§18.1). */
+    /** Song id awaiting the §19.3 "Ask" chooser (Play in context · Play only · Play next · Add to queue). */
+    private val _askSongId = MutableStateFlow<Long?>(null)
+    val askSongId: StateFlow<Long?> = _askSongId
+
+    /** Tap on a song row: applies the §19.3 Tap action (R19.3-01). */
     fun play(songId: Long) {
-        val state = uiState.value
-        if (state.isSearching) {
-            playbackController.playSong(
-                songId,
-                contextType = PlaybackContext.SEARCH,
-                contextId = PlaybackContext.encodeList(state.songs.map { it.id }),
-            )
-        } else {
-            playbackController.playSong(songId)
-        }
-    }
-
-    fun playNext(songId: Long) {
+        val (type, id) = tapContext()
         viewModelScope.launch {
-            val current = queueRepository.observePlaybackState().first().currentQueueItemId
-            if (current == null) playbackController.playSong(songId)
-            else queueRepository.playNext(songId)
+            if (playbackController.onSongTapped(songId, type, id) == TapOutcome.ASK) {
+                _askSongId.value = songId
+            }
         }
     }
 
-    fun addToQueue(songId: Long) {
-        viewModelScope.launch { queueRepository.addToQueue(songId) }
+    /** Play in context regardless of the tap setting (chooser, Practice). */
+    fun playInContext(songId: Long) {
+        val (type, id) = tapContext()
+        playbackController.playSong(songId, contextType = type, contextId = id)
     }
+
+    fun playOnly(songId: Long) = playbackController.playOnly(songId)
+
+    fun dismissAsk() {
+        _askSongId.value = null
+    }
+
+    /** The list containing the tapped song: search results, else all songs. */
+    private fun tapContext(): Pair<String, String> {
+        val state = uiState.value
+        return if (state.isSearching) {
+            PlaybackContext.SEARCH to PlaybackContext.encodeList(state.songs.map { it.id })
+        } else {
+            PlaybackContext.ALL_SONGS to ""
+        }
+    }
+
+    /** §19.3 Play-next insertion is applied by the controller (plays when nothing is current). */
+    fun playNext(songId: Long) = playbackController.playNext(songId)
+
+    fun addToQueue(songId: Long) = playbackController.addToQueue(songId)
 
     fun addToPlaylist(playlistId: Long, song: Song) {
         viewModelScope.launch { playlistRepository.addSong(playlistId, song.id, song.fileName) }

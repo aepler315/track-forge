@@ -102,10 +102,11 @@ class ArtistsViewModel @Inject constructor(
 
     fun playSong(songId: Long) {
         val artist = uiState.value.page?.name
+        // §19.3 Tap action (Ask falls back to Play in context here; chooser lives on Songs).
         if (artist != null) {
-            playbackController.playSong(songId, contextType = PlaybackContext.ARTIST, contextId = artist)
+            playbackController.tapSong(songId, PlaybackContext.ARTIST, artist)
         } else {
-            playbackController.playSong(songId)
+            playbackController.tapSong(songId, PlaybackContext.ALL_SONGS)
         }
     }
 }

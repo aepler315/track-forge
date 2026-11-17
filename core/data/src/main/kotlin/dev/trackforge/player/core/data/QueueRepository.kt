@@ -15,21 +15,45 @@ data class RemovedQueueItem(val item: QueueItem, val revision: Long)
 
 /**
  * The explicit queue (§9) — Play Next / Add to Queue on top of a playback context.
- * Context type/id live on the singleton [PlaybackState] row.
+ * Context type/id live on the singleton [PlaybackState] row. Insert rules live in [QueueOps].
  */
 interface QueueRepository {
     fun observeQueue(): Flow<List<QueueItem>>
     fun observeQueueWithSongs(): Flow<List<QueueEntry>>
     fun observePlaybackState(): Flow<PlaybackState>
 
-    /** Inserts after current and its pending PLAY_NEXT block; front if no current item. */
-    suspend fun playNext(songId: Long)
+    /**
+     * R9-02 Play Next. Default: after the current item and its pending Play-Next block
+     * (front if there is no current item).
+     * [immediate] = §19.3 "Immediately next": directly after the current item.
+     */
+    suspend fun playNext(songId: Long, immediate: Boolean = false)
 
-    /** Appends to the end of the queue — §9. */
+    /** Add to Queue — appends to Up next, ahead of the context continuation (§9). */
     suspend fun addToQueue(songId: Long)
 
-    /** Inserts at the very front of the queue and makes it the current item — tap-to-play (§18.1). */
+    /**
+     * Play in context (R9-05): drops upcoming CONTEXT rows, inserts [songId] as a CONTEXT row right
+     * after the current item (or at the front when nothing is current), makes it current at 0 and
+     * keeps pending user Up-next rows behind it.
+     */
     suspend fun playNow(songId: Long)
+
+    /**
+     * Start a new context from [songIds] (play-all / shuffle-all): same transaction as [playNow] for
+     * the first id, with the remaining ids appended as CONTEXT rows after Up next. Returns the new
+     * current queue item id, or null when [songIds] is empty.
+     */
+    suspend fun startContext(songIds: List<Long>): Long?
+
+    /** Auto-continue: append one CONTEXT row at the very end; returns its queue item id. */
+    suspend fun appendContext(songId: Long): Long
+
+    /** Replace the order of the rows after the current item (shuffle on/off). */
+    suspend fun reorderUpcoming(orderedItemIds: List<Long>)
+
+    /** Replace the order of the whole queue (reshuffle-on-wrap). */
+    suspend fun reorderAll(orderedItemIds: List<Long>)
 
     suspend fun remove(queueItemId: Long)
     suspend fun removeForUndo(queueItemId: Long): RemovedQueueItem?
@@ -48,5 +72,11 @@ interface QueueRepository {
     suspend fun setVariantMode(mode: dev.trackforge.player.core.model.VariantMode)
     suspend fun updatePosition(expectedItemId: Long, positionMs: Long)
     suspend fun setCurrentItem(queueItemId: Long?, positionMs: Long)
+
+    /**
+     * Position checkpoint (§9.4) for [queueItemId]; a no-op when another item became current
+     * meanwhile, so a late checkpoint can never revert an adoption.
+     */
+    suspend fun setPosition(queueItemId: Long, positionMs: Long)
     suspend fun setContext(contextType: String?, contextId: String?)
 }

@@ -21,6 +21,7 @@ import dev.trackforge.player.core.data.playback.PlaybackPresentation
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.RepeatMode
+import dev.trackforge.player.core.model.ShuffleMode
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
@@ -130,6 +131,8 @@ class TrackForgePlayer(
                     .add(Player.COMMAND_SET_MEDIA_ITEM)
                     .add(Player.COMMAND_CHANGE_MEDIA_ITEMS)
                     .add(Player.COMMAND_PREPARE)
+                    .add(Player.COMMAND_SET_REPEAT_MODE)
+                    .add(Player.COMMAND_SET_SHUFFLE_MODE)
                     .build(),
             )
             .setPlayWhenReady(session.playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
@@ -142,6 +145,8 @@ class TrackForgePlayer(
                     RepeatMode.QUEUE -> Player.REPEAT_MODE_ALL
                 },
             )
+            // R9.1-07: shuffleModeEnabled = shuffle ≠ off (Kotlin owns the play order).
+            .setShuffleModeEnabled(session.playbackState.shuffleMode != ShuffleMode.OFF)
 
         if (mediaItem != null) {
             builder
@@ -197,6 +202,25 @@ class TrackForgePlayer(
                 }
             }
         }
+        return Futures.immediateVoidFuture()
+    }
+
+    /** R9.1-07 repeat OFF/ONE/ALL ↔ off/one/queue; written through the §19.3 Repeat setting. */
+    override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> {
+        controller.setRepeatMode(
+            when (repeatMode) {
+                Player.REPEAT_MODE_ONE -> RepeatMode.ONE
+                Player.REPEAT_MODE_ALL -> RepeatMode.QUEUE
+                else -> RepeatMode.OFF
+            },
+        )
+        return Futures.immediateVoidFuture()
+    }
+
+    /** R9.1-07: remote shuffle-on applies the §19.3 Shuffle mode default; off restores context order. */
+    override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean): ListenableFuture<*> {
+        val on = latestSession.playbackState.shuffleMode != ShuffleMode.OFF
+        if (on != shuffleModeEnabled) controller.toggleShuffle()
         return Futures.immediateVoidFuture()
     }
 

@@ -224,6 +224,66 @@ class QueueRepositoryRoomIntegrationTest {
     }
 
     @Test
+    fun `play next is relative to the current item and immediate mode jumps the block`() = runBlocking {
+        repository.addToQueue(songId = 1)
+        repository.addToQueue(songId = 2)
+        repository.playNext(songId = 3) // [P3, A1, A2]
+        val items = repository.observeQueue().first()
+        // Make A1 current: the earlier P3 is history and must not anchor new Play Next inserts.
+        repository.setCurrentItem(items[1].id, 0L)
+
+        repository.playNext(songId = 4) // [P3, A1*, P4, A2]
+        repository.playNext(songId = 5) // [P3, A1*, P4, P5, A2] — after the pending block, in order
+        repository.playNext(songId = 6, immediate = true) // [P3, A1*, P6, P4, P5, A2]
+
+        assertThat(repository.observeQueue().first().map { it.songId })
+            .containsExactly(3L, 1L, 6L, 4L, 5L, 2L).inOrder()
+    }
+
+    @Test
+    fun `play in context drops upcoming context rows and keeps up next`() = runBlocking {
+        repository.startContext(listOf(1L, 2L, 3L)) // [C1*, C2, C3]
+        repository.addToQueue(songId = 9) // Up next sits ahead of the context: [C1*, A9, C2, C3]
+        assertThat(repository.observeQueue().first().map { it.songId })
+            .containsExactly(1L, 9L, 2L, 3L).inOrder()
+
+        repository.playNow(songId = 7) // [C1, C7*, A9]
+        val queue = repository.observeQueue().first()
+        assertThat(queue.map { it.songId }).containsExactly(1L, 7L, 9L).inOrder()
+        assertThat(queue.map { it.source }).containsExactly(
+            QueueItemSource.CONTEXT, QueueItemSource.CONTEXT, QueueItemSource.APPEND,
+        ).inOrder()
+        assertThat(repository.observePlaybackState().first().currentQueueItemId).isEqualTo(queue[1].id)
+        assertThat(queue.map { it.position }).containsExactly(0, 1, 2).inOrder()
+    }
+
+    @Test
+    fun `append context and reorders keep row identity`() = runBlocking {
+        val first = repository.startContext(listOf(1L, 2L, 3L))!!
+        val appended = repository.appendContext(songId = 4)
+        val ids = repository.observeQueue().first().map { it.id }
+        assertThat(ids.last()).isEqualTo(appended)
+
+        repository.reorderUpcoming(listOf(ids[3], ids[1], ids[2]))
+        assertThat(repository.observeQueue().first().map { it.songId }).containsExactly(1L, 4L, 2L, 3L).inOrder()
+        assertThat(repository.observeQueue().first().first().id).isEqualTo(first)
+
+        repository.reorderAll(listOf(ids[2], ids[0]))
+        assertThat(repository.observeQueue().first().map { it.songId }).containsExactly(3L, 1L, 4L, 2L).inOrder()
+    }
+
+    @Test
+    fun `position checkpoint never moves the current item`() = runBlocking {
+        repository.setCurrentItem(queueItemId = 5L, positionMs = 0L)
+        repository.setPosition(queueItemId = 4L, positionMs = 9_000L)
+        assertThat(repository.observePlaybackState().first().positionMs).isEqualTo(0L)
+        repository.setPosition(queueItemId = 5L, positionMs = 9_000L)
+        val state = repository.observePlaybackState().first()
+        assertThat(state.currentQueueItemId).isEqualTo(5L)
+        assertThat(state.positionMs).isEqualTo(9_000L)
+    }
+
+    @Test
     fun `playback state persists shuffle, repeat, and current position independently`() = runBlocking {
         repository.setShuffleMode(ShuffleMode.ALBUM_BLOCKS)
         repository.setRepeatMode(RepeatMode.ONE)
