@@ -30,11 +30,11 @@ data class SongKeyRow(
 @Dao
 interface SongDao {
     /** Browsable library: present, not a hidden cue source, root enabled. */
-    @Query("SELECT * FROM songs WHERE missing = 0 AND isCueSource = 0 AND $SONG_ROOT_ENABLED ORDER BY title")
+    @Query("SELECT * FROM songs WHERE missing = 0 AND excluded = 0 AND isCueSource = 0 AND $SONG_ROOT_ENABLED ORDER BY title")
     fun observeAll(): Flow<List<Song>>
 
     @Query(
-        "SELECT * FROM songs WHERE folderId = :folderId AND missing = 0 AND isCueSource = 0 " +
+        "SELECT * FROM songs WHERE folderId = :folderId AND missing = 0 AND excluded = 0 AND isCueSource = 0 " +
             "AND $SONG_ROOT_ENABLED",
     )
     fun observeByFolder(folderId: Long): Flow<List<Song>>
@@ -82,9 +82,10 @@ interface SongDao {
     /**
      * Songs of soft-disabled roots (R5-21: kept and hidden) are left out, so they never win a
      * duplicate-main collision against, or capture variants/stems of, an enabled root (BN-075).
+     * Rule-excluded rows (R5-19) count as not present, like missing ones.
      */
     @Query(
-        "SELECT id, normKey, missing, " +
+        "SELECT id, normKey, (missing = 1 OR excluded = 1) AS missing, " +
             "COALESCE(rootId, (SELECT f.rootId FROM folders f WHERE f.id = songs.folderId)) AS rootId " +
             "FROM songs WHERE $SONG_ROOT_ENABLED ORDER BY id",
     )
@@ -97,8 +98,8 @@ interface SongDao {
     )
     suspend fun repointCueChildren(rootId: Long, oldRelPath: String, newRelPath: String, folderId: Long)
 
-    /** Quick-scan fast path for an unchanged file: refresh the docUri cache and clear missing. */
-    @Query("UPDATE songs SET docUri = :docUri, missing = 0 WHERE id = :id")
+    /** Quick-scan fast path for an unchanged file: refresh the docUri cache, clear missing/excluded. */
+    @Query("UPDATE songs SET docUri = :docUri, missing = 0, excluded = 0 WHERE id = :id")
     suspend fun refreshPresent(id: Long, docUri: String)
 
     @Query("UPDATE songs SET isCueSource = :isCueSource WHERE id = :id")
@@ -107,27 +108,32 @@ interface SongDao {
     @Query("SELECT DISTINCT folderId FROM songs WHERE folderId IN (SELECT id FROM folders WHERE rootId = :rootId)")
     suspend fun folderIdsInRoot(rootId: Long): List<Long>
 
-    @Query("SELECT * FROM songs WHERE missing = 1 ORDER BY fileName")
+    /** Health "Missing files" bucket; rule-excluded rows are never in it (R5-19). */
+    @Query("SELECT * FROM songs WHERE missing = 1 AND excluded = 0 ORDER BY fileName")
     fun observeMissing(): Flow<List<Song>>
 
     /** §5/§15: resolved-empty art. Null artSource is "not scanned yet" and is not this bucket. */
-    @Query("SELECT * FROM songs WHERE missing = 0 AND isCueSource = 0 AND artSource = 'none' ORDER BY fileName")
+    @Query("SELECT * FROM songs WHERE missing = 0 AND excluded = 0 AND isCueSource = 0 AND artSource = 'none' ORDER BY fileName")
     fun observeNoArt(): Flow<List<Song>>
 
     /**
      * Every browsable song (same filter as [observeAll]): search's fuzzy fallback and other
      * one-shot reads must not surface hidden cue sources or songs of disabled roots.
      */
-    @Query("SELECT * FROM songs WHERE missing = 0 AND isCueSource = 0 AND $SONG_ROOT_ENABLED")
+    @Query("SELECT * FROM songs WHERE missing = 0 AND excluded = 0 AND isCueSource = 0 AND $SONG_ROOT_ENABLED")
     suspend fun getAllActive(): List<Song>
 
     @Upsert
     suspend fun upsert(song: Song): Long
 
-    @Query("UPDATE songs SET missing = 1 WHERE id IN (:ids)")
+    @Query("UPDATE songs SET missing = 1, excluded = 0 WHERE id IN (:ids)")
     suspend fun markMissing(ids: List<Long>)
 
-    @Query("UPDATE songs SET missing = 0 WHERE id IN (:ids)")
+    /** §5 [R5-19]: dropped by a scanner rule — hidden, but not missing (absent from Health). */
+    @Query("UPDATE songs SET excluded = 1, missing = 0 WHERE id IN (:ids)")
+    suspend fun markExcluded(ids: List<Long>)
+
+    @Query("UPDATE songs SET missing = 0, excluded = 0 WHERE id IN (:ids)")
     suspend fun markPresent(ids: List<Long>)
 
     @Query("DELETE FROM songs WHERE id IN (:ids)")
@@ -136,6 +142,7 @@ interface SongDao {
     @Query("UPDATE songs SET favorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: Long, favorite: Boolean)
 
-    @Query("UPDATE songs SET rating = :rating WHERE id = :id")
-    suspend fun setRating(id: Long, rating: Int)
+    /** §5 [R5-31]: an in-app edit makes the rating USER-owned (scans stop overwriting it). */
+    @Query("UPDATE songs SET rating = :rating, ratingSource = 'USER', ratingUpdatedAt = :updatedAt WHERE id = :id")
+    suspend fun setRating(id: Long, rating: Int, updatedAt: Long)
 }

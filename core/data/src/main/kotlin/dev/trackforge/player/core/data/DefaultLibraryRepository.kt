@@ -159,7 +159,7 @@ class DefaultLibraryRepository @Inject constructor(
         songDao.setFavorite(songId, favorite)
 
     override suspend fun setRating(songId: Long, rating: Int) =
-        songDao.setRating(songId, SongRating.clamp(rating))
+        songDao.setRating(songId, SongRating.clamp(rating), System.currentTimeMillis())
 
     private suspend fun ensureStemProfiles() {
         if (stemProfileDao.getAll().isEmpty()) {

@@ -16,4 +16,7 @@ data class Stem(
     val fileOrder: Int = 0,
     /** §4 [R4-01] root-relative path of this stem file (the set's root); [docUri] is a cache. Null = not resolved yet. */
     val relPath: String? = null,
+    /** §5 [R5-10] quick-diff identity at the last tag read; null = not recorded (pre-v11 row). */
+    val fileSize: Long? = null,
+    val fileMtime: Long? = null,
 )

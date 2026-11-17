@@ -30,4 +30,11 @@ data class Root(
     val availability: RootAvailability = RootAvailability.OK,
     /** Epoch ms of the last successful enumeration of this tree; null = never. */
     val lastSeenAt: Long? = null,
+    /**
+     * §5 [R5-21] Remove: the row is soft-disabled (`enabled = false`), hidden from the Music
+     * roots list and its persisted grant released. Re-adding a tree with the same [rootKey]
+     * clears it and re-enables the row with the same ids. A merely disabled root keeps
+     * `removed = false` and stays listed with its Enabled switch off.
+     */
+    val removed: Boolean = false,
 )

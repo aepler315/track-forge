@@ -212,4 +212,30 @@ class DatabaseOpenGuardTest {
         val copy = File(sets.single(), DatabaseModule.DATABASE_NAME)
         assertThat(DatabaseOpenGuard.readUserVersion(copy)).isEqualTo(AppMigrations.FIRST_SHIPPED_SCHEMA_VERSION)
     }
+
+    @Test
+    fun `production open backs up v10 before the v11 migration and keeps the user data`() {
+        helper.createDatabase(DatabaseModule.DATABASE_NAME, 10).use { db ->
+            db.execSQL(
+                "INSERT INTO play_events (songId, startedAt, msListened, completed, variantMode, stemsAltered, " +
+                    "tempoAtPlay, pitchAtPlay) VALUES (1, 1, 1, 1, 'MAIN', 0, 1, 0)",
+            )
+        }
+
+        val db = provide()
+        try {
+            assertThat(db.openHelper.writableDatabase.version).isEqualTo(11)
+            db.openHelper.writableDatabase.query("SELECT eventUuid FROM play_events").use {
+                assertThat(it.moveToFirst()).isTrue()
+                assertThat(it.getString(0)).isNotEmpty()
+            }
+        } finally {
+            db.close()
+        }
+
+        val sets = File(context.noBackupFilesDir, DatabaseOpenGuard.BACKUP_DIR_NAME).listFiles().orEmpty()
+        assertThat(sets.map { it.name }.single()).endsWith("-v10-to-v11")
+        val copy = File(sets.single(), DatabaseModule.DATABASE_NAME)
+        assertThat(DatabaseOpenGuard.readUserVersion(copy)).isEqualTo(10)
+    }
 }

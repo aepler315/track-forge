@@ -327,6 +327,202 @@ class AppMigrationsRoomTest {
         }
     }
 
+    // --- 10 -> 11 ------------------------------------------------------------------------
+
+    @Test
+    fun `v10 migrates to v11 with rules, ratings, event uuids, tag values, ignores and cue keys`() {
+        helper.createDatabase(dbName, 10).use { db ->
+            db.execSQL(
+                "INSERT INTO roots (id, type, treeUri, enabled, sortOrder, watch, rootKey, volumeUuid, availability) " +
+                    "VALUES (1, 'MAIN', '$MAIN_TREE', 1, 0, 1, 'primary:Music', 'primary', 'OK')",
+            )
+            // Never keyed: its folder flags have nowhere portable to go.
+            db.execSQL(
+                "INSERT INTO roots (id, type, treeUri, enabled, sortOrder, watch, rootKey, volumeUuid, availability) " +
+                    "VALUES (2, 'MAIN', 'content://x/tree/y', 0, 1, 1, NULL, NULL, 'OK')",
+            )
+            insertFolder(db, id = 1, rootId = 1, relPath = "", flags = 0)
+            insertFolder(db, id = 2, rootId = 1, relPath = "Private", flags = 16, disabledTagFields = "GENRE,YEAR")
+            db.execSQL("UPDATE folders SET flagsRecursive = 16, compilationMode = 'ALWAYS' WHERE id = 2")
+            insertFolder(db, id = 3, rootId = 1, relPath = "Comp", flags = 0)
+            db.execSQL("UPDATE folders SET compilationMode = 'AUTO' WHERE id = 3")
+            insertFolder(db, id = 4, rootId = 2, relPath = "Lost", flags = 1)
+
+            insertSong(db, id = 1, folderId = 2, fileName = "Rated.flac", docUri = doc("Private/Rated.flac"), cueTrackNo = 0)
+            db.execSQL(
+                "UPDATE songs SET rating = 8, artist = 'A1', albumArtist = 'AA', genre = '  ', composer = 'C', " +
+                    "rootId = 1, relPath = 'Private/Rated.flac' WHERE id = 1",
+            )
+            insertSong(db, id = 2, folderId = 1, fileName = "Album.flac", docUri = doc("Album.flac"), cueTrackNo = 0)
+            db.execSQL("UPDATE songs SET normKey = 'artist/album/album', rootId = 1, relPath = 'Album.flac' WHERE id = 2")
+            insertSong(db, id = 3, folderId = 1, fileName = "Album.flac", docUri = doc("Album.flac") + "#cue=3", isCueChild = true, cueTrackNo = 0)
+            db.execSQL("UPDATE songs SET normKey = 'artist/album/album/cue/3' WHERE id = 3")
+            insertSong(db, id = 4, folderId = 1, fileName = "Album.flac", docUri = doc("Album.flac") + "#cue=12", isCueChild = true, cueTrackNo = 0)
+            db.execSQL("UPDATE songs SET normKey = 'artist/album/album/cue/12' WHERE id = 4")
+            // A path segment named "cue" that is not the legacy suffix stays untouched.
+            insertSong(db, id = 5, folderId = 1, fileName = "x.flac", docUri = doc("cue/x.flac"), cueTrackNo = 0)
+            db.execSQL("UPDATE songs SET normKey = 'cue/x' WHERE id = 5")
+
+            db.execSQL(
+                "INSERT INTO variants (songId, type, docUri, status, rootId, relPath) VALUES (1, 'INSTRUMENTAL', 'v', 'OK', 1, 'v.flac')",
+            )
+            db.execSQL("INSERT INTO stem_sets (id, songId, dirDocUri, dirRelPath) VALUES (1, 1, 'd', 'd')")
+            db.execSQL(
+                "INSERT INTO stems (id, stemSetId, rawName, docUri, fileOrder, relPath) VALUES (1, 1, 'Bass', 's', 0, 'd/Bass.flac')",
+            )
+            for (startedAt in listOf(1_000L, 2_000L)) {
+                db.execSQL(
+                    "INSERT INTO play_events (songId, startedAt, msListened, completed, skippedAtMs, variantMode, " +
+                        "stemsAltered, tempoAtPlay, pitchAtPlay) VALUES (1, $startedAt, 5000, 1, " +
+                        (if (startedAt == 2_000L) "1200" else "NULL") + ", 'MAIN', 0, 1, 0)",
+                )
+            }
+            db.execSQL(
+                "INSERT INTO library_health_issues (type, docUri, relPath, rootId, songId, ignored, createdAt) " +
+                    "VALUES ('ORPHAN_INSTRUMENTAL', 'o1', 'Inst/Orphan.flac', 1, NULL, 1, 0)",
+            )
+            db.execSQL(
+                "INSERT INTO library_health_issues (type, docUri, relPath, rootId, songId, ignored, createdAt) " +
+                    "VALUES ('DUPLICATE_MAIN', 'o2', 'Dup.flac', 1, NULL, 0, 0)",
+            )
+        }
+
+        val db = helper.runMigrationsAndValidate(dbName, 11, true, *AppMigrations.ALL)
+
+        db.query("SELECT rootKey, relPath, flags, flagsRecursive, tagMask, compilationMode FROM folder_rules").use {
+            assertThat(it.count).isEqualTo(1)
+            it.moveToFirst()
+            assertThat(it.getString(0)).isEqualTo("primary:Music")
+            assertThat(it.getString(1)).isEqualTo("Private")
+            assertThat(it.getInt(2)).isEqualTo(16)
+            assertThat(it.getInt(3)).isEqualTo(16)
+            assertThat(dev.trackforge.player.core.model.TagMaskJson.decode(it.getString(4)))
+                .containsExactly(
+                    dev.trackforge.player.core.model.TagMaskField.GENRE,
+                    dev.trackforge.player.core.model.TagMaskField.YEAR,
+                )
+            assertThat(it.getString(5)).isEqualTo("ALWAYS")
+        }
+        db.query("SELECT id, ratingSource, ratingUpdatedAt, excluded FROM songs WHERE id IN (1, 2) ORDER BY id").use {
+            it.moveToFirst()
+            assertThat(it.getString(1)).isEqualTo("USER")
+            assertThat(it.isNull(2)).isTrue()
+            assertThat(it.getInt(3)).isEqualTo(0)
+            it.moveToNext()
+            assertThat(it.getString(1)).isEqualTo("TAG")
+        }
+        db.query("SELECT id, normKey FROM songs WHERE id IN (2, 3, 4, 5) ORDER BY id").use {
+            val keys = buildList { while (it.moveToNext()) add(it.getString(1)) }
+            assertThat(keys).containsExactly("artist/album/album", "artist/album/album#03", "artist/album/album#12", "cue/x")
+                .inOrder()
+        }
+        db.query("SELECT field, ordinal, value FROM song_tag_values WHERE songId = 1 ORDER BY field").use {
+            val rows = buildList { while (it.moveToNext()) add(Triple(it.getString(0), it.getInt(1), it.getString(2))) }
+            // Blank genre is not a value.
+            assertThat(rows).containsExactly(
+                Triple("ALBUM_ARTIST", 0, "AA"),
+                Triple("ARTIST", 0, "A1"),
+                Triple("COMPOSER", 0, "C"),
+            )
+        }
+        db.query("SELECT eventUuid, tzOffsetMin, msListenedSource, endReason, msInst, msStems, practice, practiceMs FROM play_events").use {
+            val uuids = mutableSetOf<String>()
+            while (it.moveToNext()) {
+                uuids += it.getString(0)
+                assertThat(java.util.UUID.fromString(it.getString(0))).isNotNull()
+                assertThat(it.getInt(1)).isEqualTo(java.util.TimeZone.getDefault().getOffset(1_000L) / 60_000)
+                assertThat(it.isNull(2)).isTrue()
+                assertThat(it.isNull(3)).isTrue()
+                assertThat(it.getLong(4) + it.getLong(5) + it.getLong(6) + it.getLong(7)).isEqualTo(0)
+            }
+            assertThat(uuids).hasSize(2)
+        }
+        db.query("SELECT kind, rootKey, relPath FROM health_ignores").use {
+            val rows = buildList { while (it.moveToNext()) add(listOf(it.getString(0), it.getString(1), it.getString(2))) }
+            assertThat(rows).containsExactly(listOf("ORPHAN_INSTRUMENTAL", "primary:Music", "Inst/Orphan.flac"))
+        }
+        db.query("SELECT removed FROM roots").use { while (it.moveToNext()) assertThat(it.getInt(0)).isEqualTo(0) }
+        db.query("SELECT fileSize, fileMtime FROM variants").use { it.moveToFirst(); assertThat(it.isNull(0) && it.isNull(1)).isTrue() }
+        db.query("SELECT fileSize, fileMtime FROM stems").use { it.moveToFirst(); assertThat(it.isNull(0) && it.isNull(1)).isTrue() }
+
+        // The eventUuid index is in force.
+        val uuid = db.query("SELECT eventUuid FROM play_events LIMIT 1").use { it.moveToFirst(); it.getString(0) }
+        val conflict = runCatching {
+            db.execSQL(
+                "INSERT INTO play_events (songId, startedAt, msListened, completed, variantMode, stemsAltered, tempoAtPlay, " +
+                    "pitchAtPlay, eventUuid, tzOffsetMin, msInst, msStems, practice, practiceMs) " +
+                    "VALUES (1, 3, 1, 1, 'MAIN', 0, 1, 0, '$uuid', 0, 0, 0, 0, 0)",
+            )
+        }
+        assertThat(conflict.isFailure).isTrue()
+        db.close()
+    }
+
+    @Test
+    fun `legacy cue key rewrite pads to two digits and ignores other keys`() {
+        assertThat(Migration10To11.legacyCueKeyToCurrent("a/b/c/cue/3")).isEqualTo("a/b/c#03")
+        assertThat(Migration10To11.legacyCueKeyToCurrent("a/b/c/cue/12")).isEqualTo("a/b/c#12")
+        assertThat(Migration10To11.legacyCueKeyToCurrent("a/b/c/cue/105")).isEqualTo("a/b/c#105")
+        assertThat(Migration10To11.legacyCueKeyToCurrent("a/b/c#03")).isNull()
+        assertThat(Migration10To11.legacyCueKeyToCurrent("cue/x")).isNull()
+    }
+
+    @Test
+    fun `migrated v11 database works through the DAOs`(): Unit = runBlocking {
+        helper.createDatabase(dbName, 10).use { db ->
+            db.execSQL(
+                "INSERT INTO roots (id, type, treeUri, enabled, sortOrder, watch, rootKey, volumeUuid, availability) " +
+                    "VALUES (1, 'MAIN', '$MAIN_TREE', 1, 0, 1, 'primary:Music', 'primary', 'OK')",
+            )
+            insertFolder(db, id = 1, rootId = 1, relPath = "", flags = 0)
+            insertSong(db, id = 1, folderId = 1, fileName = "Old.flac", docUri = doc("Old.flac"), title = "Midnight Old", cueTrackNo = 0)
+            db.execSQL("UPDATE songs SET rootId = 1, relPath = 'Old.flac' WHERE id = 1")
+        }
+        helper.runMigrationsAndValidate(dbName, 11, true, *AppMigrations.ALL).close()
+
+        val room = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .addMigrations(*AppMigrations.REGISTERED)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val songDao = room.songDao()
+            songDao.setRating(1, 6, 42L)
+            val rated = songDao.getById(1)!!
+            assertThat(rated.ratingSource).isEqualTo(dev.trackforge.player.core.model.RatingSource.USER)
+            assertThat(rated.ratingUpdatedAt).isEqualTo(42L)
+
+            songDao.markExcluded(listOf(1))
+            assertThat(songDao.getAllActive()).isEmpty()
+            assertThat(room.searchDao().searchSongCandidates("midnight*")).isEmpty()
+            assertThat(songDao.getKeyIndex().single().missing).isTrue()
+            songDao.refreshPresent(1, doc("Old.flac"))
+            assertThat(songDao.getAllActive().map { it.id }).containsExactly(1L)
+
+            room.rootDao().markRemoved(1)
+            val root = room.rootDao().getById(1)!!
+            assertThat(root.removed).isTrue()
+            assertThat(root.enabled).isFalse()
+
+            room.playEventDao().insert(
+                dev.trackforge.player.core.model.PlayEvent(songId = 1, startedAt = 5, msListened = 1, completed = false),
+            )
+            room.playEventDao().insert(
+                dev.trackforge.player.core.model.PlayEvent(songId = 1, startedAt = 6, msListened = 1, completed = false),
+            )
+            assertThat(room.playEventDao().count()).isEqualTo(2)
+
+            room.folderRuleDao().upsert(dev.trackforge.player.core.model.FolderRule("primary:Music", "A", flags = 4))
+            assertThat(room.folderRuleDao().get("primary:Music", "A")?.flags).isEqualTo(4)
+            room.songTagValueDao().replaceForSong(
+                1,
+                listOf(dev.trackforge.player.core.model.SongTagValue(1, dev.trackforge.player.core.model.TagValueField.ARTIST, 0, "X")),
+            )
+            assertThat(room.songTagValueDao().getForSong(1).map { it.value }).containsExactly("X")
+        } finally {
+            room.close()
+        }
+    }
+
     // --- helpers ---------------------------------------------------------------------------
 
     /** Builds a DB at user_version 3 from a reconstructed schema JSON (the helper's asset folder holds only one 3.json). */
@@ -400,6 +596,8 @@ class AppMigrationsRoomTest {
         isCueChild: Boolean = false,
         cueSourceSongId: Long? = null,
         title: String? = fileName,
+        /** v10+ shape only (NOT NULL there); v3/v9 tables have no such column. */
+        cueTrackNo: Int? = null,
     ) {
         db.insert(
             "songs",
@@ -421,6 +619,7 @@ class AppMigrationsRoomTest {
                 put("fileMtime", 0)
                 put("fileSize", 0)
                 put("missing", missing)
+                if (cueTrackNo != null) put("cueTrackNo", cueTrackNo)
             },
         )
     }

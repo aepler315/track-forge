@@ -321,7 +321,7 @@ class ScannerLifecycleTest {
         db.scanner(FakeFileTreeSource(before), tagExtractor = extractor).scanAll()
         val original = db.songDao().observeAll().first().single()
         db.songDao().setFavorite(original.id, true)
-        db.songDao().setRating(original.id, 8)
+        db.songDao().setRating(original.id, 8, 1_000L)
 
         val after = mapOf(
             "main" to listOf(dir("main/B", "B")),

@@ -32,6 +32,10 @@ import dev.trackforge.player.core.database.dao.StemRegistryDao
 import dev.trackforge.player.core.database.dao.StemSetDao
 import dev.trackforge.player.core.database.dao.TagBackupDao
 import dev.trackforge.player.core.database.dao.VariantDao
+import dev.trackforge.player.core.database.dao.FolderRuleDao
+import dev.trackforge.player.core.database.dao.HealthIgnoreDao
+import dev.trackforge.player.core.database.dao.SongTagValueDao
+import dev.trackforge.player.core.database.dao.VariantOverrideDao
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -153,4 +157,16 @@ object DatabaseModule {
 
     @Provides
     fun provideLyricsDao(database: AppDatabase): LyricsDao = database.lyricsDao()
+
+    @Provides
+    fun provideFolderRuleDao(database: AppDatabase): FolderRuleDao = database.folderRuleDao()
+
+    @Provides
+    fun provideSongTagValueDao(database: AppDatabase): SongTagValueDao = database.songTagValueDao()
+
+    @Provides
+    fun provideVariantOverrideDao(database: AppDatabase): VariantOverrideDao = database.variantOverrideDao()
+
+    @Provides
+    fun provideHealthIgnoreDao(database: AppDatabase): HealthIgnoreDao = database.healthIgnoreDao()
 }

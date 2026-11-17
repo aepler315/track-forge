@@ -33,6 +33,10 @@ interface VariantDao {
     @Upsert
     suspend fun upsert(variant: Variant)
 
+    /** §5 R5-10: records the quick-diff identity of an unchanged file without a tag read (pre-v11 rows). */
+    @Query("UPDATE variants SET fileSize = :fileSize, fileMtime = :fileMtime WHERE songId = :songId AND type = :type")
+    suspend fun setFileStat(songId: Long, type: dev.trackforge.player.core.model.VariantType, fileSize: Long, fileMtime: Long)
+
     @Query("DELETE FROM variants WHERE songId = :songId")
     suspend fun deleteBySong(songId: Long)
 }
