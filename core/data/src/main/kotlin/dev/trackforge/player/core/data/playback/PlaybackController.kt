@@ -1371,8 +1371,9 @@ class PlaybackController @Inject constructor(
             state.variantMode != VariantMode.STEMS
         if (crossfadeAllowed && openForManualCrossfade(target, state.variantMode)) {
             finishListen(ListenEndReason.SKIP)
-            applyDspForSong(target.song)
-            dspPushedForNext = true
+            // §8.1: B's per-track DSP goes to its own front end; A's graph is not overwritten.
+            // The adopted song's full config is applied on transitionComplete.
+            pushNextGraphDsp(target.song)
             prefetchedNextItemId = target.queueItem.id
             prefetchedAutoSongId = null
             val uri = resolveVariantUri(target.song, state.variantMode)
@@ -1565,6 +1566,8 @@ class PlaybackController @Inject constructor(
                 prefetchFailedUri = variantUri
                 return
             }
+            // R8.3-02: the next song's trim/RG/tempo travel with its audio to the join.
+            pushNextGraphDsp(next)
         }
 
         val eng = audioEngine.state.value
@@ -1583,8 +1586,7 @@ class PlaybackController @Inject constructor(
 
         if (remaining <= xf) {
             finishListen(ListenEndReason.NATURAL)
-            applyDspForSong(next)
-            dspPushedForNext = true
+            pushNextGraphDsp(next)
             audioEngine.beginTransition(xf)
             suppressPrepareForUri = variantUri
             transitionInFlight = true
@@ -2026,6 +2028,11 @@ class PlaybackController @Inject constructor(
         lastDspSong = song
         dspApplyGeneration++
         audioEngine.configureDsp(buildDspFor(song))
+    }
+
+    /** §8.1 dual front end: per-track DSP of the pre-opened next song (its own front end). */
+    private suspend fun pushNextGraphDsp(song: Song) {
+        audioEngine.configureNextDsp(buildDspFor(song))
     }
 
     private suspend fun buildDspFor(song: Song): DspConfig {

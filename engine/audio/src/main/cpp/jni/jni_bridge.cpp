@@ -161,6 +161,8 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureDsp(
     jfloat reverbWet,
     jfloat reverbDry,
     jfloat reverbWetLowCutHz,
+    jfloat reverbSize,
+    jfloat reverbDampingHz,
     jfloat tempoRatio,
     jfloat pitchSemitones,
     jfloat pitchCents,
@@ -190,6 +192,8 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureDsp(
     p.reverb.wet = reverbWet;
     p.reverb.dry = reverbDry;
     p.reverb.wetLowCutHz = reverbWetLowCutHz;
+    p.reverb.size = reverbSize > 0.f ? reverbSize : 1.f;
+    p.reverb.dampingHz = reverbDampingHz;  // ≤0: migrate the legacy 0–1 damping (R12-07)
     p.stretch.tempoRatio = tempoRatio > 0.f ? tempoRatio : 1.f;
     p.stretch.pitchSemitones = pitchSemitones;
     p.stretch.pitchCents = pitchCents;
@@ -434,6 +438,45 @@ Java_dev_trackforge_player_engine_audio_NativeEngine_nativePrepareIncomingStems(
         env->ReleaseLongArrayElements(durationsMs, dur_elems, JNI_ABORT);
     }
     return opened ? JNI_TRUE : JNI_FALSE;
+}
+
+/**
+ * §8.1 dual front end: per-track parameters of the prepared next song (trim,
+ * ReplayGain + preamp, clip protection, tempo/pitch). The limiter flag only
+ * selects the clip-protection rule (R8.8-03); the shared chain is untouched.
+ */
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeConfigureNextDsp(
+    JNIEnv*,
+    jobject,
+    jfloat trimDb,
+    jfloat rgGainDb,
+    jfloat rgPeak,
+    jfloat rgPreampDb,
+    jboolean clipProtection,
+    jboolean limiterOn,
+    jfloat tempoRatio,
+    jfloat pitchSemitones,
+    jfloat pitchCents,
+    jboolean formantPreserve) {
+    trackforge::DspParams p{};
+    p.trimDb = trimDb;
+    p.rgGainDb = rgGainDb;
+    p.rgPeak = rgPeak;
+    p.rgPreampDb = rgPreampDb;
+    p.clipProtection = clipProtection == JNI_TRUE;
+    p.limiterOn = limiterOn == JNI_TRUE;
+    p.stretch.tempoRatio = tempoRatio > 0.f ? tempoRatio : 1.f;
+    p.stretch.pitchSemitones = pitchSemitones;
+    p.stretch.pitchCents = pitchCents;
+    p.stretch.formantPreserve = formantPreserve == JNI_TRUE;
+    trackforge::DspConfigureNext(p);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_trackforge_player_engine_audio_NativeEngine_nativeBeginStemTransition(
+    JNIEnv*, jobject, jlong crossfadeMs) {
+    trackforge::Engine::Instance().BeginStemTransition(static_cast<int64_t>(crossfadeMs));
 }
 
 JNIEXPORT void JNICALL

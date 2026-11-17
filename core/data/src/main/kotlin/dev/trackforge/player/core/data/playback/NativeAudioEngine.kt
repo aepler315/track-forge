@@ -289,6 +289,24 @@ class NativeAudioEngine @Inject constructor(
         applyDsp()
     }
 
+    override fun configureNextDsp(config: DspConfig) {
+        try {
+            NativeEngine.configureNextDsp(config)
+        } catch (t: Throwable) {
+            Timber.e(t, "NativeEngine.configureNextDsp failed")
+        }
+    }
+
+    override fun beginStemTransition(crossfadeMs: Long) {
+        try {
+            NativeEngine.beginStemTransition(crossfadeMs)
+        } catch (t: Throwable) {
+            fail(EngineFailureStage.TRANSITION, null, t.message ?: t.javaClass.simpleName, t)
+        }
+        startPoll()
+        syncFromNative(isPlaying = null)
+    }
+
     override fun setDuckGainDb(db: Float) {
         duckGainDb = db
         applyDsp()
