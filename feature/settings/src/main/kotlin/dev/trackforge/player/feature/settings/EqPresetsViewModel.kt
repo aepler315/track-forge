@@ -1,17 +1,23 @@
 package dev.trackforge.player.feature.settings
 
+import android.content.ContentResolver
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.trackforge.player.core.data.eq.AutoEqImporter
 import dev.trackforge.player.core.data.eq.EqPresetStore
+import dev.trackforge.player.core.data.eq.WseqCodec
 import dev.trackforge.player.core.model.EqPreset
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import timber.log.Timber
 import java.util.UUID
 import javax.inject.Inject
 
@@ -20,7 +26,8 @@ data class EqPresetsUiState(
     val workingName: String = "Working",
     val showAutoEq: Boolean = false,
     val showWseq: Boolean = false,
-    val exportText: String? = null,
+    /** Preset waiting for an ACTION_CREATE_DOCUMENT destination (§20.4 R20-16). */
+    val pendingExport: EqPreset? = null,
     val message: String? = null,
 )
 
@@ -31,7 +38,7 @@ class EqPresetsViewModel @Inject constructor(
 
     private val showAutoEq = MutableStateFlow(false)
     private val showWseq = MutableStateFlow(false)
-    private val exportText = MutableStateFlow<String?>(null)
+    private val pendingExport = MutableStateFlow<EqPreset?>(null)
     private val message = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<EqPresetsUiState> = combine(
@@ -39,15 +46,14 @@ class EqPresetsViewModel @Inject constructor(
         store.observeWorking(),
         showAutoEq,
         showWseq,
-        exportText,
+        pendingExport,
     ) { library, working, autoEq, wseq, export ->
         EqPresetsUiState(
             library = library,
             workingName = working.name,
             showAutoEq = autoEq,
             showWseq = wseq,
-            exportText = export,
-            message = message.value,
+            pendingExport = export,
         )
     }.combine(message) { state, msg ->
         state.copy(message = msg)
@@ -65,10 +71,6 @@ class EqPresetsViewModel @Inject constructor(
 
     fun clearMessage() {
         message.value = null
-    }
-
-    fun clearExport() {
-        exportText.value = null
     }
 
     fun loadIntoWorking(id: String) {
@@ -125,29 +127,78 @@ class EqPresetsViewModel @Inject constructor(
         }
     }
 
+    /** Pasted `.wseq` JSON; validated off the main thread (§20 R20-17). */
     fun importWseq(text: String) {
-        val preset = store.importWseq(text)
-        if (preset == null) {
-            message.value = "Could not parse .wseq JSON"
-            return
-        }
         viewModelScope.launch {
-            val withId = if (preset.id.isBlank()) {
-                preset.copy(id = UUID.randomUUID().toString())
-            } else {
-                preset
-            }
-            store.upsert(withId.copy(builtIn = false))
-            store.saveWorking(withId.copy(id = "working", builtIn = false))
-            showWseq.value = false
-            message.value = "Imported “${withId.name}”"
+            val result = withContext(Dispatchers.Default) { WseqCodec.decode(text) }
+            applyImport(result)
         }
     }
 
+    /** ACTION_OPEN_DOCUMENT result: read at most 256 KB on IO, then validate (§20 R20-16/17). */
+    fun importWseqFile(resolver: ContentResolver, uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val bytes = resolver.openInputStream(uri)?.use { WseqCodec.readCapped(it) }
+                    when {
+                        bytes == null -> WseqCodec.Result.Error(
+                            "File is larger than ${WseqCodec.MAX_BYTES / 1024} KB or unreadable",
+                        )
+                        else -> WseqCodec.decode(bytes)
+                    }
+                } catch (t: Exception) {
+                    Timber.w(t, ".wseq read failed")
+                    WseqCodec.Result.Error("Could not read the file")
+                }
+            }
+            applyImport(result)
+        }
+    }
+
+    private suspend fun applyImport(result: WseqCodec.Result) {
+        when (result) {
+            is WseqCodec.Result.Error -> message.value = "Import rejected: ${result.message}"
+            is WseqCodec.Result.Ok -> {
+                val preset = result.preset.copy(id = UUID.randomUUID().toString(), builtIn = false)
+                store.upsert(preset)
+                store.saveWorking(preset.copy(id = "working"))
+                showWseq.value = false
+                message.value = "Imported “${preset.name}”" +
+                    if (result.warnings.isNotEmpty()) " (${result.warnings.size} values clamped)" else ""
+            }
+        }
+    }
+
+    /** Starts an export: the screen launches ACTION_CREATE_DOCUMENT for [pendingExport]. */
     fun exportPreset(id: String) {
         viewModelScope.launch {
-            val p = store.getById(id) ?: return@launch
-            exportText.value = store.exportWseq(p)
+            pendingExport.value = store.getById(id) ?: run {
+                message.value = "Preset not found"
+                null
+            }
+        }
+    }
+
+    fun cancelExport() {
+        pendingExport.value = null
+    }
+
+    fun writeExport(resolver: ContentResolver, uri: Uri) {
+        val preset = pendingExport.value ?: return
+        pendingExport.value = null
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    resolver.openOutputStream(uri, "wt")?.use { out ->
+                        out.write(WseqCodec.encode(preset).toByteArray(Charsets.UTF_8))
+                    } != null
+                } catch (t: Exception) {
+                    Timber.w(t, ".wseq export failed")
+                    false
+                }
+            }
+            message.value = if (ok) "Exported “${preset.name}”" else "Export failed"
         }
     }
 }

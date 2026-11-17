@@ -1,8 +1,8 @@
 package dev.trackforge.player.core.data.eq
 
+import dev.trackforge.player.core.common.EqResponse
 import dev.trackforge.player.core.model.EqBandSpec
 import dev.trackforge.player.core.model.EqPreset
-import dev.trackforge.player.core.model.WseqEnvelope
 import dev.trackforge.player.core.settings.SettingsRepository
 import dev.trackforge.player.engine.audio.EqBand
 import dev.trackforge.player.engine.audio.EqBandType
@@ -71,25 +71,13 @@ class EqPresetStore @Inject constructor(
         return true
     }
 
-    fun exportWseq(preset: EqPreset): String {
-        val envelope = WseqEnvelope(payload = preset)
-        return json.encodeToString(WseqEnvelope.serializer(), envelope)
-    }
+    fun exportWseq(preset: EqPreset): String = WseqCodec.encode(preset)
 
-    fun importWseq(raw: String): EqPreset? {
-        return try {
-            val env = json.decodeFromString(WseqEnvelope.serializer(), raw)
-            if (env.format.isNotBlank() && !env.format.equals("wseq", true)) return null
-            env.payload
-        } catch (_: Throwable) {
-            // Bare payload (no envelope) also accepted.
-            try {
-                json.decodeFromString(EqPreset.serializer(), raw)
-            } catch (_: Throwable) {
-                null
-            }
-        }
-    }
+    /** Hardened `.wseq` import (§20 [R20-17]); null when the file is rejected. */
+    fun importWseq(raw: String): EqPreset? = (WseqCodec.decode(raw) as? WseqCodec.Result.Ok)?.preset
+
+    /** Hardened `.wseq` import with the rejection message or clamp warnings. */
+    fun importWseqResult(raw: String): WseqCodec.Result = WseqCodec.decode(raw)
 
     /** Resolve bands for the DSP path: profile binding → working set. */
     suspend fun resolveForPlayback(eqPresetId: String?): EqPreset? {
@@ -148,14 +136,18 @@ class EqPresetStore @Inject constructor(
                 )
             }
 
-        fun parseType(raw: String): EqBandType = when (raw.trim().lowercase()) {
-            "lowshelf", "ls", "lsc" -> EqBandType.LowShelf
-            "highshelf", "hs", "hsc" -> EqBandType.HighShelf
-            "lowpass", "lp", "lpf" -> EqBandType.LowPass
-            "highpass", "hp", "hpf" -> EqBandType.HighPass
-            "notch", "no" -> EqBandType.Notch
-            "bypass" -> EqBandType.Bypass
-            else -> EqBandType.Peak
+        /**
+         * Stored label → engine type. Shares [EqResponse.parseType] so the band editor's curve and
+         * the engine always agree on a label (unknown labels play, and draw, as Peak).
+         */
+        fun parseType(raw: String): EqBandType = when (EqResponse.parseType(raw)) {
+            EqResponse.Type.LowShelf -> EqBandType.LowShelf
+            EqResponse.Type.HighShelf -> EqBandType.HighShelf
+            EqResponse.Type.LowPass -> EqBandType.LowPass
+            EqResponse.Type.HighPass -> EqBandType.HighPass
+            EqResponse.Type.Notch -> EqBandType.Notch
+            EqResponse.Type.Bypass -> EqBandType.Bypass
+            EqResponse.Type.Peak, null -> EqBandType.Peak
         }
 
         fun typeLabel(type: EqBandType): String = when (type) {
