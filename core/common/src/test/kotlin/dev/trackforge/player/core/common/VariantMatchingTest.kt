@@ -155,9 +155,6 @@ class VariantMatchingTest {
         assertThat(VariantMatching.stripExtension(".flac")).isEqualTo(".flac")
         // M1 scanner aliases (BN-437) are stripped but have no format-order place.
         assertThat(VariantMatching.stripExtension("Song.wave")).isEqualTo("Song")
-        assertThat(VariantMatching.formatOrder("a.flac")).isLessThan(VariantMatching.formatOrder("a.mp3"))
-        assertThat(VariantMatching.formatOrder("a.dff")).isEqualTo(15)
-        assertThat(VariantMatching.formatOrder("a.alac")).isEqualTo(16)
     }
 
     @Test

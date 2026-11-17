@@ -15,7 +15,7 @@ class ParserPropertyTest {
 
     private val alphabet: CharArray = (
         "abcxyzABCXYZ0123456789 \t[]<>:.,+-#%/\\()'\"!?_=&;" +
-            "éüßÅé中文Д ﻿🎵"
+            "éüßÅé中文Д \uFEFF🎵"
         ).toCharArray()
 
     private fun Random.junk(maxLen: Int): String {

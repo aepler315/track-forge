@@ -52,7 +52,7 @@ object M3u8Format {
         var pendingDuration: Int? = null
         var pendingTitle: String? = null
 
-        for (rawLine in content.removePrefix("﻿").lines()) {
+        for (rawLine in content.removePrefix("\uFEFF").lines()) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
 

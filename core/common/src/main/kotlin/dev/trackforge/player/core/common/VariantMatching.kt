@@ -85,12 +85,6 @@ object VariantMatching {
      */
     val EXTENSION_ALIASES: List<String> = listOf("alac", "wave")
 
-    /** §8.2 format-order rank of [fileName]'s extension; aliases and unknown extensions rank last. */
-    fun formatOrder(fileName: String): Int {
-        val index = AUDIO_EXTENSIONS.indexOf(extensionOf(fileName))
-        return if (index >= 0) index else AUDIO_EXTENSIONS.size
-    }
-
     /**
      * [R6-05]: strips the final extension only when it is a §8.2 audio extension (or an alias),
      * case-insensitively. `Live 5.15.flac` → `Live 5.15`; `Live 5.15` and `cover.jpg` are kept.
@@ -101,9 +95,6 @@ object VariantMatching {
         val ext = fileName.substring(dot + 1).lowercase()
         return if (ext in AUDIO_EXTENSIONS || ext in EXTENSION_ALIASES) fileName.substring(0, dot) else fileName
     }
-
-    private fun extensionOf(fileName: String): String =
-        fileName.substringAfterLast('.', missingDelimiterValue = "").lowercase()
 
     private fun stripOneTrailingSuffix(segment: String, suffixes: List<String>): String {
         for (suffix in suffixes) {
