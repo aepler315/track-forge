@@ -568,6 +568,22 @@ class PlaybackController @Inject constructor(
         }
     }
 
+    /**
+     * Fire-and-forget [onSongTapped] for surfaces without their own chooser: [onAsk] shows one;
+     * when null, Ask falls back to Play in context.
+     */
+    fun tapSong(songId: Long, contextType: String?, contextId: String = "", onAsk: ((Long) -> Unit)? = null) {
+        scope.launch {
+            if (onSongTapped(songId, contextType, contextId) == TapOutcome.ASK) {
+                if (onAsk != null) {
+                    onAsk(songId)
+                } else {
+                    playSong(songId, contextType = contextType ?: PlaybackContext.ALL_SONGS, contextId = contextId)
+                }
+            }
+        }
+    }
+
     fun playQueueItem(queueItemId: Long) {
         scope.launch {
             if (!beginPlayIntent()) return@launch

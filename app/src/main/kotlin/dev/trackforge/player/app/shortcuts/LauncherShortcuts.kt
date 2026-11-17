@@ -46,11 +46,8 @@ class LauncherShortcuts @Inject constructor(
                 val songs = library.observeAllSongs().first()
                 val folders = library.observeAllFolders().first()
                 val visible = PrivacyFilter.visibleSongs(songs, folders, privacy.state.value.revealed)
-                playback.playSongIds(
-                    visible.map { it.id },
-                    shuffle = true,
-                    honorShuffleExclusions = true,
-                )
+                // R9-07 global shuffle: all-songs context (never the expanded id list).
+                playback.shuffleAll(eligibleSongIds = visible.map { it.id })
             }
             ID_RESUME -> playback.play()
             ID_LAST_PLAYLIST -> {
