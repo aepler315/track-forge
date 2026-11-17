@@ -225,4 +225,80 @@ class FolderScannerRoomIntegrationTest {
         assertThat(db.variantDao().observeBySong(song.id).first()).hasSize(1)
         assertThat(db.libraryHealthDao().getAll()).isEmpty()
     }
+
+    private fun realScanner(tree: Map<String, List<FileTreeEntry>>) = FolderScanner(
+        fileTreeSource = FakeFileTreeSource(tree),
+        tagExtractor = NullTagExtractor(),
+        rootDao = db.rootDao(),
+        folderDao = db.folderDao(),
+        songDao = db.songDao(),
+        variantDao = db.variantDao(),
+        stemSetDao = db.stemSetDao(),
+        stemDao = db.stemDao(),
+        stemRegistryDao = db.stemRegistryDao(),
+        settingsRepository = DefaultSettingsRepository(db.settingsDao()),
+        libraryHealthDao = db.libraryHealthDao(),
+    )
+
+    @Test
+    fun `scan records portable identity on songs, variants, stem sets and stems`() = runBlocking<Unit> {
+        val mainId = db.rootDao().upsert(mainRoot)
+        val instId = db.rootDao().upsert(instrumentalRoot)
+        val stemsId = db.rootDao().upsert(stemsRoot)
+
+        realScanner(tree).scanAll()
+
+        val song = db.songDao().observeAll().first().single()
+        assertThat(song.rootId).isEqualTo(mainId)
+        assertThat(song.relPath).isEqualTo("Artist/Mr. Brightside.flac")
+        assertThat(song.cueTrackNo).isEqualTo(0)
+        assertThat(db.songDao().findByIdentity(mainId, "Artist/Mr. Brightside.flac", 0)?.id).isEqualTo(song.id)
+
+        val variant = db.variantDao().getBySong(song.id).single()
+        assertThat(variant.rootId).isEqualTo(instId)
+        assertThat(variant.relPath).isEqualTo("Artist (Instrumental)/Mr. Brightside (Instrumental).flac")
+
+        val stemSet = db.stemSetDao().getBySong(song.id)!!
+        assertThat(stemSet.rootId).isEqualTo(stemsId)
+        assertThat(db.stemDao().getByStemSet(stemSet.id).map { it.relPath }).containsExactly(
+            "Artist (Stems)/Mr. Brightside (Stems)/Mr. Brightside (Bass).flac",
+            "Artist (Stems)/Mr. Brightside (Stems)/Mr. Brightside (Vocals).flac",
+        )
+    }
+
+    @Test
+    fun `a changed SAF docUri for the same relPath keeps the song row and its user data`() = runBlocking<Unit> {
+        db.rootDao().upsert(mainRoot)
+        val before = mapOf(
+            "main" to listOf(dir("main/Artist", "Artist")),
+            "main/Artist" to listOf(file("main/Artist/Keeper.flac", "Keeper.flac")),
+        )
+        // Same tree, same names, different document-ID cache (e.g. provider re-keyed its IDs).
+        val after = mapOf(
+            "main" to listOf(dir("rekeyed/Artist", "Artist")),
+            "rekeyed/Artist" to listOf(file("rekeyed/Artist/Keeper.flac", "Keeper.flac")),
+        )
+
+        realScanner(before).scanAll()
+        val original = db.songDao().observeAll().first().single()
+        db.songDao().setRating(original.id, 8)
+
+        realScanner(after).scanAll()
+        val all = db.songDao().getByRoot(original.rootId!!)
+        assertThat(all).hasSize(1)
+        val song = all.single()
+        assertThat(song.id).isEqualTo(original.id)
+        assertThat(song.docUri).isEqualTo("rekeyed/Artist/Keeper.flac")
+        assertThat(song.missing).isFalse()
+        assertThat(song.rating).isEqualTo(8)
+    }
+
+    @Test
+    fun `relPath is stored NFC`() = runBlocking<Unit> {
+        val mainId = db.rootDao().upsert(mainRoot)
+        val nfd = "Café.flac"
+        realScanner(mapOf("main" to listOf(file("main/$nfd", nfd)))).scanAll()
+        assertThat(db.songDao().observeAll().first().single().relPath).isEqualTo("Café.flac")
+        assertThat(db.songDao().findByIdentity(mainId, "Café.flac", 0)).isNotNull()
+    }
 }

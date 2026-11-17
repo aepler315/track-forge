@@ -15,7 +15,13 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    // MigrationTestHelper reads schemas/<db>/<version>.json from assets.
+    sourceSets.getByName("test").assets.srcDir("$projectDir/schemas")
     testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // JUnit Platform runs the Jupiter tests (AppMigrationsTest); the vintage engine runs the
+        // JUnit4-style Robolectric migration tests alongside them. Without this, Jupiter tests
+        // silently execute as "0 tests".
         unitTests.all { it.useJUnitPlatform() }
     }
 }
@@ -40,4 +46,7 @@ dependencies {
     testImplementation(libs.room.testing)
     testImplementation(libs.truth)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.test.core.ktx)
+    testImplementation(libs.junit.vintage.engine)
 }

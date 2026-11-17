@@ -1,6 +1,7 @@
 package dev.trackforge.player.core.model
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /** How a [QueueItem] entered the explicit queue (§9) — governs where the next insert lands. */
@@ -21,7 +22,7 @@ enum class QueueItemSource {
  * QueueRepository on every mutation — callers should not assume it's stable across operations,
  * only that ascending `position` is playback order at read time.
  */
-@Entity(tableName = "queue_items")
+@Entity(tableName = "queue_items", indices = [Index("position")])
 data class QueueItem(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val songId: Long,

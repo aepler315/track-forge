@@ -17,6 +17,8 @@ import dev.trackforge.player.core.database.dao.StemSetDao
 import dev.trackforge.player.core.database.dao.VariantDao
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.Root
+import dev.trackforge.player.core.model.RootAvailability
+import dev.trackforge.player.core.model.RootKeys
 import dev.trackforge.player.core.model.SavedMix
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.model.Stem
@@ -65,7 +67,32 @@ class DefaultLibraryRepository @Inject constructor(
 
     override suspend fun deleteStemProfile(id: Long) = stemProfileDao.delete(id)
 
-    override suspend fun addRoot(root: Root): Long = rootDao.upsert(root)
+    /**
+     * Inserts a new root or updates an existing one (by id). A new root is keyed by its §4
+     * rootKey; re-adding a tree whose rootKey already exists re-enables that row instead of
+     * inserting a duplicate, so the tree's folders, rules and song identities carry over. The
+     * existing row keeps its type: retyping is an explicit edit (MusicRoots.setType), because a
+     * MAIN tree silently becoming INSTRUMENTAL would hide every song under it on the next scan.
+     * Updates keep whatever rootKey the row already has.
+     */
+    override suspend fun addRoot(root: Root): Long {
+        if (root.id != 0L) return rootDao.upsert(root)
+        val identity = if (root.rootKey == null) RootKeys.derive(root.treeUri) else null
+        val keyed = identity?.let { root.copy(rootKey = it.rootKey, volumeUuid = root.volumeUuid ?: it.volumeUuid) }
+            ?: root
+        val existing = keyed.rootKey?.let { rootDao.findByRootKey(it) }
+        if (existing != null) {
+            rootDao.upsert(
+                existing.copy(
+                    treeUri = keyed.treeUri,
+                    enabled = true,
+                    availability = RootAvailability.OK,
+                ),
+            )
+            return existing.id
+        }
+        return rootDao.upsert(keyed)
+    }
 
     override suspend fun deleteRoot(rootId: Long) {
         val remaining = MusicRoots.remove(rootDao.getAll(), rootId)
@@ -101,13 +128,15 @@ class DefaultLibraryRepository @Inject constructor(
         folderDao.upsert(folder)
     }
 
+    /** Stems of a song's set; empty when the set's STEMS root is disabled (§19.1 per-root enable). */
     override suspend fun stemsForSong(songId: Long): List<Stem> {
-        val set = stemSetDao.getBySong(songId) ?: return emptyList()
+        val set = stemSetDao.getPlayableBySong(songId) ?: return emptyList()
         return stemDao.getByStemSet(set.id)
     }
 
+    /** Null when no present instrumental exists, or its INSTRUMENTAL root is disabled (§19.1). */
     override suspend fun instrumentalUri(songId: Long): String? =
-        MissingVariant.presentInstrumentalUri(variantDao.getBySong(songId))
+        MissingVariant.presentInstrumentalUri(variantDao.getPlayableBySong(songId))
 
     override suspend fun savedMixForSong(songId: Long): SavedMix? = savedMixDao.get(songId)
 

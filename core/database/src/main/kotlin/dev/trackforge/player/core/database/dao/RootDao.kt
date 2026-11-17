@@ -21,6 +21,9 @@ interface RootDao {
     @Query("SELECT * FROM roots WHERE id = :id")
     suspend fun getById(id: Long): Root?
 
+    @Query("SELECT * FROM roots WHERE rootKey = :rootKey LIMIT 1")
+    suspend fun findByRootKey(rootKey: String): Root?
+
     @Upsert
     suspend fun upsert(root: Root): Long
 

@@ -14,6 +14,16 @@ interface VariantDao {
     @Query("SELECT * FROM variants WHERE songId = :songId")
     suspend fun getBySong(songId: Long): List<Variant>
 
+    /**
+     * Variants usable for playback: excludes those whose (INSTRUMENTAL) root exists and is
+     * disabled (§19.1 per-root enable). Unresolved rootId stays usable.
+     */
+    @Query(
+        "SELECT * FROM variants WHERE songId = :songId " +
+            "AND NOT EXISTS (SELECT 1 FROM roots r WHERE r.id = variants.rootId AND r.enabled = 0)",
+    )
+    suspend fun getPlayableBySong(songId: Long): List<Variant>
+
     @Query("SELECT * FROM variants WHERE docUri = :docUri LIMIT 1")
     suspend fun findByDocUri(docUri: String): Variant?
 

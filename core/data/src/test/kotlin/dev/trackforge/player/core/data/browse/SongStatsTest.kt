@@ -3,6 +3,8 @@ package dev.trackforge.player.core.data.browse
 import com.google.common.truth.Truth.assertThat
 import dev.trackforge.player.core.model.PlayEvent
 import org.junit.jupiter.api.Test
+import java.time.ZoneId
+import java.util.Locale
 
 class SongStatsTest {
 
@@ -39,7 +41,26 @@ class SongStatsTest {
         assertThat(s.msListened).isEqualTo(190_000L)
         assertThat(s.lastStartedAt).isEqualTo(5_000L)
         assertThat(SongStats.formatListened(190_000)).isEqualTo("3:10")
-        assertThat(SongStats.formatTimestamp(0)).isEqualTo("1970-01-01 00:00")
+    }
+
+    @Test
+    fun `last played is formatted in the device zone, not UTC`() {
+        val utc = SongStats.formatTimestamp(0, ZoneId.of("UTC"), Locale.US)
+        val pacific = SongStats.formatTimestamp(0, ZoneId.of("America/Los_Angeles"), Locale.US)
+        // Epoch 0 is 1 Jan 1970 in UTC but still 31 Dec 1969 on the US west coast.
+        assertThat(utc).contains("1970")
+        assertThat(pacific).contains("1969")
+        assertThat(pacific).contains("Dec")
+        assertThat(utc).isNotEqualTo(pacific)
+    }
+
+    @Test
+    fun `last played row uses the supplied zone and locale`() {
+        val summary = SongStats.Summary(lastStartedAt = 0L)
+        val tokyo = ZoneId.of("Asia/Tokyo")
+        assertThat(SongStats.rows(summary, tokyo, Locale.US).toMap()["Last played"])
+            .isEqualTo(SongStats.formatTimestamp(0L, tokyo, Locale.US))
+        assertThat(SongStats.rows(summary, tokyo, Locale.GERMANY).toMap()["Last played"]).contains("1970")
     }
 
     @Test

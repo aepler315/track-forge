@@ -1,6 +1,7 @@
 package dev.trackforge.player.core.model
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
@@ -9,7 +10,10 @@ import androidx.room.PrimaryKey
  * cumulative down the tree (a mask set on an album/artist folder is meant to cover every track
  * underneath it) — see `FolderScanner.effectiveDisabledTagFields`.
  */
-@Entity(tableName = "folders")
+@Entity(
+    tableName = "folders",
+    indices = [Index(value = ["rootId", "relPath"], unique = true), Index("parentId")],
+)
 data class Folder(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val rootId: Long,
