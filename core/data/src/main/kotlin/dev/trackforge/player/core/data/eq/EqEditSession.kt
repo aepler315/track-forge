@@ -95,17 +95,22 @@ class EqEditSession(
 
     suspend fun push(draft: EqPreset) = lock.withLock { pushLocked(draft) }
 
-    suspend fun revert() = lock.withLock {
+    /**
+     * Restores [to] (the entry [snapshot] by default, or the last Save point). Going back to the
+     * built-in's own sound undoes the fork: the profile is re-bound to the built-in and the Custom
+     * preset this session created is removed.
+     */
+    suspend fun revert(to: EqPreset = snapshot) = lock.withLock {
         val fork = forkedId
         val original = initialTarget
-        if (fork != null && original is EqEditTarget.BoundBuiltIn) {
+        if (fork != null && original is EqEditTarget.BoundBuiltIn && sameSound(EqLimits.clampPreset(to), snapshot)) {
             rebind(original.profile, original.builtInId)
             store.remove(fork)
             forkedId = null
             target = original
             lastPushed = null
         } else {
-            pushLocked(snapshot)
+            pushLocked(to)
         }
     }
 

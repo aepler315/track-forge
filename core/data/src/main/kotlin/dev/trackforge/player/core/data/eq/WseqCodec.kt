@@ -60,6 +60,9 @@ object WseqCodec {
     const val FILE_EXTENSION = ".wseq"
     const val MIME_TYPE = "application/json"
 
+    /** U+FEFF written as a code point so the source holds no literal byte-order mark. */
+    private val BOM: Char = 0xFEFF.toChar()
+
     sealed interface Result {
         data class Ok(val preset: EqPreset, val warnings: List<String> = emptyList()) : Result
         data class Error(val message: String) : Result
@@ -116,7 +119,7 @@ object WseqCodec {
     private fun tooLarge() = Result.Error("File is larger than ${MAX_BYTES / 1024} KB")
 
     private fun decodeText(input: String): Result {
-        val text = input.removePrefix("﻿").trim()
+        val text = input.removePrefix(BOM.toString()).trim()
         if (text.isEmpty()) return Result.Error("File is empty")
         if (nestingDepth(text) > MAX_DEPTH) return Result.Error("JSON is nested deeper than $MAX_DEPTH levels")
         val root = try {

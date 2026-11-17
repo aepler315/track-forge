@@ -122,7 +122,7 @@ class WseqCodecTest {
 
     @Test
     fun `BOM is accepted and names are sanitised`() {
-        val r = ok("﻿" + env("""{"name":"  Bad\u0007Name  "}"""))
+        val r = ok(0xFEFF.toChar() + env("""{"name":"  Bad\u0007Name  "}"""))
         assertThat(r.preset.name).isEqualTo("BadName")
         assertThat(ok(env("""{"name":"   "}""")).preset.name).isEqualTo("Imported EQ")
     }

@@ -1,0 +1,102 @@
+# TrackForge CI (plan v1.1 §21.3 / §21.4, gap test-ci-and-native-harness).
+# Runs on every push and pull request. Needs no secrets: debug builds only, no signing, no uploads
+# beyond test/lint reports kept as workflow artifacts.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Must match engine/audio/build.gradle.kts ndkVersion.
+  NDK_VERSION: "28.2.13676358"
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false"
+
+jobs:
+  android:
+    name: Unit tests, assemble, lint (JDK ${{ matrix.java }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ["17", "21"]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ matrix.java }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK platform, build tools, NDK and CMake
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;${NDK_VERSION}" "cmake;3.22.1"
+
+      - name: Set up Gradle (with cache)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          # Only the default branch writes the cache; PRs and other branches read it.
+          cache-read-only: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Make the Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Unit tests, debug APK and lint
+        run: ./gradlew testDebugUnitTest :app:assembleDebug lintDebug --continue --stacktrace
+
+      - name: Upload test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-jdk${{ matrix.java }}
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+            **/build/reports/lint-results-*.html
+            **/build/intermediates/lint_intermediate_text_report/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  native-host-tests:
+    name: Native host tests (${{ matrix.sanitizer || 'plain' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: ["", "address"]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install CMake and Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build
+
+      - name: Configure
+        run: >
+          cmake -S engine/audio/src/test/cpp -B build/native-tests -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DTF_SANITIZER=${{ matrix.sanitizer }}
+
+      - name: Build
+        run: cmake --build build/native-tests --parallel
+
+      - name: Run ctest
+        run: ctest --test-dir build/native-tests --output-on-failure --timeout 600

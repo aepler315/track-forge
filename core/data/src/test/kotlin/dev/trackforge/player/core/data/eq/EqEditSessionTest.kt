@@ -130,6 +130,20 @@ class EqEditSessionTest {
     }
 
     @Test
+    fun `revert to a saved point keeps the fork`() = runTest {
+        val e = env(bindWiredTo = "flat")
+        val session = e.factory.open(OutputProfile.KEY_WIRED)
+        val saved = session.snapshot.copy(bands = edited)
+        session.push(saved)
+        session.push(saved.copy(preampDb = -9f))
+        session.revert(to = saved)
+        val customId = e.profiles.resolve(OutputProfile.KEY_WIRED).eqPresetId!!
+        assertThat(customId).startsWith("custom-")
+        assertThat(e.store.getById(customId)!!.preampDb).isEqualTo(0f)
+        assertThat(e.store.getById(customId)!!.bands).isEqualTo(edited)
+    }
+
+    @Test
     fun `revert restores the entry snapshot of a bound preset`() = runTest {
         val e = env(bindWiredTo = "hd650")
         val session = e.factory.open(OutputProfile.KEY_WIRED)

@@ -3,113 +3,119 @@ package dev.trackforge.player.feature.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dev.trackforge.player.core.data.eq.EqPresetStore
+import dev.trackforge.player.core.data.eq.EqEditSessionFactory
+import dev.trackforge.player.core.data.eq.EqEditTarget
+import dev.trackforge.player.core.data.output.AudioRouteMonitor
 import dev.trackforge.player.core.model.EqBandSpec
 import dev.trackforge.player.core.model.EqPreset
+import dev.trackforge.player.core.settings.SettingsRepository
 import dev.trackforge.player.engine.audio.EqBandType
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class EqBandEditorUiState(
-    val draft: EqPreset = EqPreset(id = "working", name = "Working"),
-    val dirty: Boolean = false,
-)
+    val loading: Boolean = true,
+    val model: EqEditorModel = EqEditorModel(EqPreset(id = "working", name = "Working")),
+    /** Where edits go (§12 R12-22). */
+    val targetLabel: String = "",
+    val spectrumOverlay: Boolean = false,
+) {
+    val draft: EqPreset get() = model.current
+    val dirty: Boolean get() = model.dirty
+}
 
+/**
+ * Band editor (§19.5): curve + numeric entry + A/B, with live preview and Revert.
+ *
+ * On open, an [dev.trackforge.player.core.data.eq.EqEditSession] resolves the R12-22 target for
+ * the active route. [EqEditorController] writes every change of the heard slot there (throttled),
+ * so edits play live; Save marks the heard state as the new Revert point (BN-076).
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class EqBandEditorViewModel @Inject constructor(
-    private val store: EqPresetStore,
+    private val sessions: EqEditSessionFactory,
+    private val routeMonitor: AudioRouteMonitor,
+    settings: SettingsRepository,
 ) : ViewModel() {
 
-    private val draft = MutableStateFlow<EqPreset?>(null)
-    private val dirty = MutableStateFlow(false)
+    private val controller = MutableStateFlow<EqEditorController?>(null)
 
     val uiState: StateFlow<EqBandEditorUiState> = combine(
-        store.observeWorking(),
-        draft,
-        dirty,
-    ) { working, d, isDirty ->
-        EqBandEditorUiState(
-            draft = d ?: working,
-            dirty = isDirty,
-        )
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5_000),
-        EqBandEditorUiState(),
-    )
-
-    fun update(transform: (EqPreset) -> EqPreset) {
-        val current = draft.value ?: uiState.value.draft
-        draft.value = transform(current)
-        dirty.value = true
-    }
-
-    fun updateBand(index: Int, transform: (EqBandSpec) -> EqBandSpec) {
-        update { preset ->
-            val bands = preset.bands.toMutableList()
-            if (index !in bands.indices) return@update preset
-            bands[index] = transform(bands[index])
-            preset.copy(bands = bands)
-        }
-    }
-
-    fun addBand() {
-        update { preset ->
-            if (preset.bands.size >= 16) return@update preset
-            preset.copy(
-                bands = preset.bands + EqBandSpec(
-                    type = "Peak",
-                    freqHz = 1000f,
-                    gainDb = 0f,
-                    q = 1f,
-                    enabled = true,
-                ),
+        controller.flatMapLatest { c ->
+            if (c == null) flowOf(null) else combine(c.model, c.target) { m, t -> m to t }
+        },
+        settings.observeValue("eq.spectrumOverlay").map { it.toBooleanStrictOrNull() ?: false },
+    ) { state, overlay ->
+        if (state == null) {
+            EqBandEditorUiState(loading = true, spectrumOverlay = overlay)
+        } else {
+            EqBandEditorUiState(
+                loading = false,
+                model = state.first,
+                targetLabel = describe(state.second),
+                spectrumOverlay = overlay,
             )
         }
-    }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, EqBandEditorUiState())
 
-    fun removeBand(index: Int) {
-        update { preset ->
-            if (index !in preset.bands.indices) return@update preset
-            preset.copy(bands = preset.bands.toMutableList().also { it.removeAt(index) })
+    init {
+        viewModelScope.launch {
+            val session = sessions.open(routeMonitor.deviceKey.value)
+            controller.value = EqEditorController(viewModelScope, session)
         }
     }
 
-    fun resetFlat() {
-        draft.value = EqPreset(
-            id = "working",
-            name = "Working",
-            preampDb = 0f,
-            bands = EqPresetStore.defaultTenBand(),
-        )
-        dirty.value = true
+    private fun mutate(transform: (EqEditorModel) -> EqEditorModel) {
+        controller.value?.mutate(transform)
     }
+
+    fun update(transform: (EqPreset) -> EqPreset) = mutate { it.edit(transform) }
+
+    fun updateBand(index: Int, transform: (EqBandSpec) -> EqBandSpec) = mutate { it.updateBand(index, transform) }
+
+    fun addBand() = mutate { it.addBand() }
+
+    fun removeBand(index: Int) = mutate { it.removeBand(index) }
+
+    fun setPreamp(db: Float) = mutate { it.setPreamp(db) }
+
+    fun dragBand(index: Int, freqHz: Float, gainDb: Float, q: Float?) =
+        mutate { it.dragBand(index, freqHz, gainDb, q) }
+
+    fun resetFlat() = mutate { it.resetFlat() }
+
+    fun toggleAb() = mutate { it.toggleAb() }
+
+    fun copyToOther() = mutate { it.copyToOther() }
 
     fun save() {
-        viewModelScope.launch {
-            val p = draft.value ?: uiState.value.draft
-            store.saveWorking(
-                p.copy(
-                    id = "working",
-                    preampDb = p.preampDb.coerceIn(-18f, 18f),
-                    bands = p.bands.take(16).map { b ->
-                        b.copy(
-                            freqHz = b.freqHz.coerceIn(10f, 24_000f),
-                            gainDb = b.gainDb.coerceIn(-18f, 18f),
-                            q = b.q.coerceIn(0.1f, 10f),
-                        )
-                    },
-                ),
-            )
-            dirty.value = false
-            draft.value = null
-        }
+        controller.value?.save()
+    }
+
+    fun revert() {
+        controller.value?.revert()
     }
 
     fun bandTypes(): List<EqBandType> = EqBandType.entries
+
+    companion object {
+        fun describe(t: EqEditTarget?): String = when (t) {
+            null, EqEditTarget.Global -> "Editing the global EQ (used by outputs that follow global)"
+            is EqEditTarget.BoundPreset ->
+                "Editing preset “${t.presetName}”, bound to ${t.profile.displayName}"
+            is EqEditTarget.BoundBuiltIn ->
+                "${t.profile.displayName} uses built-in “${t.builtInName}”. " +
+                    "Your first change creates a Custom preset for this output"
+        }
+    }
 }
