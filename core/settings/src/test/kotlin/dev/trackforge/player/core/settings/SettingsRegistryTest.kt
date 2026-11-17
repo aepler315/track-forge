@@ -98,10 +98,10 @@ class SettingsRegistryTest {
     }
 
     @Test
-    fun `quick and full rescan are separate rows and only full is available`() {
+    fun `quick and full rescan are separate available rows`() {
         assertThat(SettingsRegistry.require("library.fullRescan").enabled).isTrue()
         assertThat(SettingsRegistry.require("library.quickRescan").availability)
-            .isEqualTo(SettingAvailability.Planned("M1"))
+            .isEqualTo(SettingAvailability.Available)
         assertThat(SettingsRegistry.require("library.quickRescan").title).isEqualTo("Quick rescan")
     }
 

@@ -18,12 +18,10 @@ import dev.trackforge.player.core.data.output.OutputRouteController
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.scan.LibraryChangeWatcher
-import dev.trackforge.player.core.data.scan.ScanScheduler
+import dev.trackforge.player.core.data.scan.LibraryScanTriggers
 import dev.trackforge.player.core.data.stats.StatsScheduler
-import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import javax.inject.Inject
@@ -54,7 +52,7 @@ class TrackForgeApplication : Application(), Configuration.Provider {
     /** Nightly §14 daily_stats rollup from play_events. */
     @Inject lateinit var statsScheduler: StatsScheduler
 
-    @Inject lateinit var scanScheduler: ScanScheduler
+    @Inject lateinit var scanTriggers: LibraryScanTriggers
 
     /** §5 / §19.1 FileObserver + MediaStore watch → rescan. */
     @Inject lateinit var libraryChangeWatcher: LibraryChangeWatcher
@@ -91,11 +89,10 @@ class TrackForgeApplication : Application(), Configuration.Provider {
                 Timber.e(t, "Purging removed settings failed")
             }
         }
-        appScope.launch {
-            if (settings.observeValue(SettingsKeys.SCAN_ON_LAUNCH).first() != "false") {
-                scanScheduler.scanNow()
-            }
-        }
+        // §5 R5-04 availability reconcile + throttled scan-on-launch (quick, KEEP), and a
+        // debounced quick scan whenever a §19.1 scanner-rule setting changes.
+        scanTriggers.onLaunch()
+        scanTriggers.observeScannerRules()
         val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(screenOffReceiver, filter, Context.RECEIVER_NOT_EXPORTED)

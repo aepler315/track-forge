@@ -2,7 +2,6 @@ package dev.trackforge.player.core.data
 
 import dev.trackforge.player.core.common.SongRating
 import dev.trackforge.player.core.data.browse.SongDelete
-import dev.trackforge.player.core.data.folders.MusicRoots
 import dev.trackforge.player.core.data.playback.MissingVariant
 import dev.trackforge.player.core.data.scan.FileTreeSource
 import dev.trackforge.player.core.database.dao.FolderDao
@@ -94,12 +93,28 @@ class DefaultLibraryRepository @Inject constructor(
         return rootDao.upsert(keyed)
     }
 
-    override suspend fun deleteRoot(rootId: Long) {
-        val remaining = MusicRoots.remove(rootDao.getAll(), rootId)
-        purgeSongRows(songDao.getByRoot(rootId).map { it.id })
-        folderDao.deleteByRoot(rootId)
-        rootDao.deleteById(rootId)
-        remaining.forEach { rootDao.upsert(it) }
+    override suspend fun removeRoot(rootId: Long) {
+        // Soft-disable (§5 R5-21): SONG_ROOT_ENABLED hides the rows; nothing is deleted, the
+        // per-root variant mapping is kept, and the persisted grant is kept so re-enabling
+        // works without a re-pick (BN-066).
+        rootDao.setEnabled(rootId, false)
+    }
+
+    override suspend fun rebindRoot(rootId: Long, treeUri: String): Boolean {
+        val root = rootDao.getById(rootId) ?: return false
+        val identity = RootKeys.derive(treeUri)
+        val owner = identity?.rootKey?.let { rootDao.findByRootKey(it) }
+        if (owner != null && owner.id != rootId) return false
+        rootDao.upsert(
+            root.copy(
+                treeUri = treeUri,
+                rootKey = identity?.rootKey ?: root.rootKey,
+                volumeUuid = identity?.volumeUuid ?: root.volumeUuid,
+                enabled = true,
+                availability = RootAvailability.OK,
+            ),
+        )
+        return true
     }
 
     override suspend fun deleteSongFile(songId: Long): Boolean {

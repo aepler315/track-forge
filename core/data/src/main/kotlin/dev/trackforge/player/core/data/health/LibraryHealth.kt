@@ -13,6 +13,7 @@ object LibraryHealth {
         HealthIssueType.DUPLICATE_MAIN,
         HealthIssueType.BROKEN_CUE,
         HealthIssueType.DECODE_FAILURE,
+        HealthIssueType.RELINK_CANDIDATE,
     )
 
     fun title(type: HealthIssueType): String = when (type) {
@@ -22,6 +23,7 @@ object LibraryHealth {
         HealthIssueType.DUPLICATE_MAIN -> "Duplicate mains"
         HealthIssueType.BROKEN_CUE -> "Broken cues"
         HealthIssueType.DECODE_FAILURE -> "Decode failures"
+        HealthIssueType.RELINK_CANDIDATE -> "Relink candidates"
     }
 
     fun canRebind(type: HealthIssueType): Boolean = when (type) {

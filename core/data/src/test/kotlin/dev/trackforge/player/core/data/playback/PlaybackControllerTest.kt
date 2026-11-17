@@ -2263,7 +2263,8 @@ class PlaybackControllerTest {
             profiles.value = profiles.value.filterNot { it.id == id }
         }
         override suspend fun addRoot(root: dev.trackforge.player.core.model.Root) = 0L
-        override suspend fun deleteRoot(rootId: Long) = Unit
+        override suspend fun removeRoot(rootId: Long) = Unit
+        override suspend fun rebindRoot(rootId: Long, treeUri: String) = false
         override suspend fun deleteSongFile(songId: Long) = false
         override suspend fun updateFolder(folder: dev.trackforge.player.core.model.Folder) = Unit
         override suspend fun stemsForSong(songId: Long) = stems[songId] ?: emptyList()

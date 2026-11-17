@@ -20,7 +20,6 @@ internal object SettingsAvailability {
     val overrides: Map<String, SettingAvailability> = buildMap {
         // 19.1 Library
         put("library.runSetup", M1) // §18.0 Setup flow not built
-        put("library.quickRescan", M1) // FolderScanner always does a full walk (BN-009)
         put("library.cueSourcePrecedence", M1)
         put("library.compilationDisplay", M2)
         // 19.2 Variants & Stems

@@ -7,7 +7,9 @@ import dev.trackforge.player.core.common.StemSilenceEstimator
 import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.data.privacy.PrivacyState
 import dev.trackforge.player.core.data.privacy.RevealToggleResult
+import dev.trackforge.player.core.data.scan.ScanMode
 import dev.trackforge.player.core.data.scan.ScanScheduler
+import dev.trackforge.player.core.data.scan.ScanTrigger
 import dev.trackforge.player.core.data.scan.StemSilenceAudit
 import dev.trackforge.player.core.data.waveform.WaveformRepository
 import dev.trackforge.player.core.settings.SettingDefinition
@@ -186,9 +188,13 @@ class SettingsViewModel @Inject constructor(
                     actionMessage.value = "Stem silence scan failed: ${t.message}"
                 }
             }
+            "library.quickRescan" -> {
+                scanScheduler.scan(ScanMode.QUICK, ScanTrigger.USER)
+                actionMessage.value = "Quick rescan started."
+            }
             "library.fullRescan" -> {
-                // FolderScanner always performs a full walk + tag re-read (BN-009).
-                scanScheduler.scanNow()
+                // §19.1: re-reads every tag; runs as a foreground (dataSync) worker (R5-14).
+                scanScheduler.scan(ScanMode.FULL, ScanTrigger.USER)
                 actionMessage.value = "Full library rescan started."
             }
             "advanced.clearWaveformCache" -> viewModelScope.launch {

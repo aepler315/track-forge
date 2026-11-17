@@ -17,6 +17,21 @@ class SafFileTreeSource @Inject constructor(
 ) : FileTreeSource {
 
     override suspend fun listChildren(treeUri: String): List<FileTreeEntry> {
+        try {
+            return queryChildren(treeUri)
+        } catch (e: TreeQueryException) {
+            throw e
+        } catch (e: SecurityException) {
+            // A revoked persisted grant surfaces as a SecurityException from the provider.
+            throw TreeQueryException(TreeQueryException.Kind.PERMISSION_LOST, "No access to $treeUri", e)
+        } catch (e: Exception) {
+            // IllegalArgumentException (unknown document / unmounted volume), provider
+            // crashes, IllegalStateException from a dead cursor window — never "empty" (R5-02).
+            throw TreeQueryException(TreeQueryException.Kind.UNAVAILABLE, "Tree query failed for $treeUri", e)
+        }
+    }
+
+    private fun queryChildren(treeUri: String): List<FileTreeEntry> {
         val parsedTreeUri = Uri.parse(treeUri)
         // The bare tree URI ACTION_OPEN_DOCUMENT_TREE returns (root.treeUri, on the very first
         // call) has no "/document/" segment — getDocumentId throws on it. Child URIs this class
@@ -38,7 +53,12 @@ class SafFileTreeSource @Inject constructor(
         )
 
         val entries = mutableListOf<FileTreeEntry>()
-        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+        val cursor = context.contentResolver.query(childrenUri, projection, null, null, null)
+            ?: throw TreeQueryException(
+                TreeQueryException.Kind.UNAVAILABLE,
+                "Null cursor for $childrenUri",
+            )
+        cursor.use {
             val idIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
             val mimeIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
@@ -79,7 +99,7 @@ class SafFileTreeSource @Inject constructor(
 
     override suspend fun readSibling(docUri: String, name: String): ByteArray? {
         val parent = parentDocumentUri(docUri) ?: return null
-        val listed = listChildren(parent.toString()).firstOrNull {
+        val listed = runCatching { listChildren(parent.toString()) }.getOrElse { return null }.firstOrNull {
             !it.isDirectory && it.name.equals(name, ignoreCase = true)
         } ?: return null
         return readBytes(listed.docUri)

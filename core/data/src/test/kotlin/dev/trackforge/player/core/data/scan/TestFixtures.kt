@@ -11,14 +11,27 @@ import kotlinx.coroutines.flow.flowOf
 // genuine JVM class-name collision, not two independent privates. Hence one shared file.
 
 internal fun dir(docUri: String, name: String) = FileTreeEntry(name, docUri, isDirectory = true, size = 0, mtime = 0)
-internal fun file(docUri: String, name: String) = FileTreeEntry(name, docUri, isDirectory = false, size = 4096, mtime = 1_700_000_000L)
+internal fun file(docUri: String, name: String, size: Long = 4096, mtime: Long = 1_700_000_000L) =
+    FileTreeEntry(name, docUri, isDirectory = false, size = size, mtime = mtime)
 
+/**
+ * In-memory tree. A URI in [failing] throws [TreeQueryException] (§5 R5-02: a failed query is
+ * never an empty folder); any other unknown URI lists as empty.
+ */
 internal class FakeFileTreeSource(
     private val tree: Map<String, List<FileTreeEntry>>,
     private val contents: Map<String, ByteArray> = emptyMap(),
+    private val failing: Map<String, TreeQueryException.Kind> = emptyMap(),
 ) : FileTreeSource {
     private val extra = mutableMapOf<String, ByteArray>()
-    override suspend fun listChildren(treeUri: String): List<FileTreeEntry> = tree[treeUri].orEmpty()
+    var listCalls = 0
+        private set
+
+    override suspend fun listChildren(treeUri: String): List<FileTreeEntry> {
+        listCalls++
+        failing[treeUri]?.let { throw TreeQueryException(it, "fake failure for $treeUri") }
+        return tree[treeUri].orEmpty()
+    }
     override suspend fun readBytes(docUri: String): ByteArray? = extra[docUri] ?: contents[docUri]
     override suspend fun writeBytes(docUri: String, bytes: ByteArray): Boolean {
         extra[docUri] = bytes

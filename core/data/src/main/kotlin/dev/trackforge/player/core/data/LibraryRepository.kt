@@ -29,8 +29,19 @@ interface LibraryRepository {
     suspend fun upsertStemProfile(profile: StemProfile): Long
     suspend fun deleteStemProfile(id: Long)
     suspend fun addRoot(root: Root): Long
-    /** Drops the root and its folders/songs/variants/stems; reindexes remaining sortOrder. */
-    suspend fun deleteRoot(rootId: Long)
+    /**
+     * §5 R5-21 / R19.1-02: Remove soft-disables the root — its songs, folders, rules and user
+     * data are kept (hidden); re-adding the same tree re-enables them. Only Library Health
+     * Purge deletes rows.
+     */
+    suspend fun removeRoot(rootId: Long)
+
+    /**
+     * §5 R5-06 Access lost re-pick: points the existing root row at [treeUri] (a freshly granted
+     * tree) and marks it available, so the next scan rebinds every file by relPath and keeps
+     * every songId. False when [treeUri] is already another root's tree.
+     */
+    suspend fun rebindRoot(rootId: Long, treeUri: String): Boolean
     /** §18.3 Delete file: SAF-delete the song's document, then drop the library row. */
     suspend fun deleteSongFile(songId: Long): Boolean
     suspend fun updateFolder(folder: Folder)

@@ -14,32 +14,44 @@ data class CueTrack(
     val startMs: Long,
     /** Exclusive end; null until resolved against the next track or source duration. */
     val endMs: Long? = null,
+    /** The FILE entry this TRACK belongs to (null when the sheet has no FILE line before it). */
+    val fileName: String? = null,
 )
 
 data class CueSheet(
+    /** The first FILE entry (the only one for a single-FILE sheet). */
     val fileName: String?,
     val performer: String?,
     val title: String?,
     val tracks: List<CueTrack>,
+    /**
+     * Every distinct FILE entry, in sheet order. More than one = a multi-FILE sheet, which §5
+     * R5-38 routes to Health as a broken cue until multi-FILE overlay is supported.
+     */
+    val fileNames: List<String> = listOfNotNull(fileName),
 )
 
 object CueSheetParser {
 
     fun parse(text: String): CueSheet {
         var fileName: String? = null
+        val fileNames = mutableListOf<String>()
         var sheetPerformer: String? = null
         var sheetTitle: String? = null
         val tracks = mutableListOf<MutableTrack>()
         var current: MutableTrack? = null
 
-        for (raw in text.lineSequence()) {
+        // A UTF-8 BOM decodes to U+FEFF, which would otherwise hide the first command.
+        for (raw in text.removePrefix("\uFEFF").lineSequence()) {
             val line = raw.trim()
             if (line.isEmpty() || line.startsWith("REM ", ignoreCase = true)) continue
 
             when {
                 line.startsWith("FILE ", ignoreCase = true) -> {
-                    fileName = extractQuoted(line.removePrefixIgnoreCase("FILE ").trim())
+                    val name = extractQuoted(line.removePrefixIgnoreCase("FILE ").trim())
                         ?: line.removePrefixIgnoreCase("FILE ").trim().substringBefore(' ')
+                    fileName = name
+                    if (fileNames.none { it.equals(name, ignoreCase = true) }) fileNames += name
                 }
                 line.startsWith("PERFORMER ", ignoreCase = true) -> {
                     val value = extractQuoted(line.removePrefixIgnoreCase("PERFORMER ").trim())
@@ -53,7 +65,7 @@ object CueSheetParser {
                     current?.let { tracks += it }
                     val rest = line.removePrefixIgnoreCase("TRACK ").trim()
                     val number = rest.substringBefore(' ').toIntOrNull() ?: (tracks.size + 1)
-                    current = MutableTrack(number = number)
+                    current = MutableTrack(number = number, fileName = fileName)
                 }
                 line.startsWith("INDEX ", ignoreCase = true) -> {
                     val rest = line.removePrefixIgnoreCase("INDEX ").trim()
@@ -69,23 +81,26 @@ object CueSheetParser {
         }
         current?.let { tracks += it }
 
-        // Resolve endMs from next track start.
+        // Resolve endMs from the next track start within the same FILE; the last track of a
+        // FILE ends at that file's end (resolved later against its duration).
         val resolved = tracks.mapIndexed { index, t ->
-            val end = tracks.getOrNull(index + 1)?.startMs
+            val end = tracks.getOrNull(index + 1)?.takeIf { it.fileName == t.fileName }?.startMs
             CueTrack(
                 number = t.number,
                 title = t.title,
                 performer = t.performer ?: sheetPerformer,
                 startMs = t.startMs,
                 endMs = end,
+                fileName = t.fileName,
             )
         }
 
         return CueSheet(
-            fileName = fileName,
+            fileName = fileNames.firstOrNull(),
             performer = sheetPerformer,
             title = sheetTitle,
             tracks = resolved,
+            fileNames = fileNames,
         )
     }
 
@@ -94,7 +109,7 @@ object CueSheetParser {
      */
     fun decodeCueBytes(bytes: ByteArray): String {
         val asUtf8 = bytes.toString(Charsets.UTF_8)
-        if ('\uFFFD' !in asUtf8) return asUtf8
+        if ('\uFFFD' !in asUtf8) return asUtf8.removePrefix("\uFEFF")
         return bytes.toString(charset("windows-1252"))
     }
 
@@ -125,5 +140,6 @@ object CueSheetParser {
         var title: String? = null,
         var performer: String? = null,
         var startMs: Long = 0L,
+        val fileName: String? = null,
     )
 }
