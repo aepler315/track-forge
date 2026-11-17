@@ -21,6 +21,7 @@ import dev.trackforge.player.core.model.Variant
 import dev.trackforge.player.core.model.VariantMode
 import dev.trackforge.player.core.model.VariantType
 import dev.trackforge.player.core.common.SilenceMeasure
+import dev.trackforge.player.core.common.SleepTimer
 import dev.trackforge.player.core.common.SpeedTrainer
 import dev.trackforge.player.core.data.PracticeRepository
 import dev.trackforge.player.core.model.PracticeLoop
@@ -29,6 +30,7 @@ import dev.trackforge.player.core.model.PracticeState
 import dev.trackforge.player.core.data.eq.EqPresetStore
 import dev.trackforge.player.core.data.eq.ReverbPresetStore
 import dev.trackforge.player.core.data.output.AudioRouteMonitor
+import dev.trackforge.player.core.data.output.OutputGainMixer
 import dev.trackforge.player.core.data.output.OutputProfileStore
 import dev.trackforge.player.core.data.output.PlaybackDspBuilder
 import dev.trackforge.player.core.data.stats.ListenEndReason
@@ -1590,6 +1592,47 @@ class PlaybackControllerTest {
         scope.runCurrent()
         assertThat(controller.session.value.currentSong?.id).isEqualTo(2L)
         assertThat(engine.state.value.positionMs).isLessThan(2_000L)
+    }
+    @Test
+    fun `sleep timer with finish-track fades over the item end then pauses`() = runTest {
+        val r = rig(track(1, durationMs = 120_000), track(2))
+        val gain = OutputGainMixer(r.engine)
+        val timer = SleepTimerController(r.controller, gain, r.settings, r.scope)
+        r.controller.playSong(1, contextType = null)
+        r.run()
+        r.queue.addToQueue(2)
+        r.run()
+        timer.start(SleepTimer.Config(durationMin = 1, fadeSec = 10, finishCurrent = true))
+        r.advance(61_000)
+        assertThat(r.controller.stopAfterCurrent.value).isTrue()
+        assertThat(r.engine.state.value.isPlaying).isTrue()
+        r.advance(9_000) // 70 s: far from the end, no fade yet, nothing pre-opened
+        assertThat(gain.totalDb).isEqualTo(0f)
+        assertThat(r.engine.state.value.hasNextPrepared).isFalse()
+        r.advance(45_000) // 115 s: inside the last 10 s
+        assertThat(gain.totalDb).isLessThan(0f)
+        r.advance(6_000) // past the end
+        assertThat(r.engine.state.value.isPlaying).isFalse()
+        assertThat(r.controller.session.value.playWhenReady).isFalse()
+        assertThat(r.currentSongId).isEqualTo(2L)
+        assertThat(timer.running.value).isFalse()
+        assertThat(gain.totalDb).isEqualTo(0f)
+    }
+
+    @Test
+    fun `sleep timer cancel clears finish-track and the fade term`() = runTest {
+        val r = rig(track(1, durationMs = 600_000))
+        val gain = OutputGainMixer(r.engine)
+        val timer = SleepTimerController(r.controller, gain, r.settings, r.scope)
+        r.controller.playSong(1, contextType = null)
+        r.run()
+        timer.start(SleepTimer.Config(durationMin = 1, fadeSec = 10, finishCurrent = true))
+        r.advance(61_000)
+        assertThat(r.controller.stopAfterCurrent.value).isTrue()
+        timer.cancel()
+        r.run()
+        assertThat(r.controller.stopAfterCurrent.value).isFalse()
+        assertThat(gain.totalDb).isEqualTo(0f)
     }
     private fun drumlessProfile() = StemProfile(
         id = 1,

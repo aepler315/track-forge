@@ -9,7 +9,7 @@ class SleepTimerTest {
     fun `blank parses to defaults`() {
         val c = SleepTimer.parseConfig("")
         assertThat(c.durationMin).isEqualTo(30)
-        assertThat(c.fadeSec).isEqualTo(15)
+        assertThat(c.fadeSec).isEqualTo(10)
         assertThat(c.finishCurrent).isTrue()
     }
 
