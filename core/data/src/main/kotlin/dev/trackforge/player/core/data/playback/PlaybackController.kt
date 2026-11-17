@@ -963,6 +963,7 @@ class PlaybackController @Inject constructor(
         val resolved = resolvePlayWindow(song, displayStartMs, overrideUri = uri)
         try {
             audioEngine.prepareNext(uri, resolved.window.endMs, resolved.absoluteStartMs)
+            audioEngine.setNextWindowEnd(engineWindowEndMs(song, resolved.window))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (t: Throwable) {
@@ -1428,6 +1429,7 @@ class PlaybackController @Inject constructor(
             val resolved = resolvePlayWindow(target.song, displayStartMs = 0L, overrideUri = uri)
             nextWindow = resolved.window
             audioEngine.prepareNext(uri, resolved.window.endMs, resolved.absoluteStartMs)
+            audioEngine.setNextWindowEnd(engineWindowEndMs(target.song, resolved.window))
             var waited = 0L
             while (!audioEngine.state.value.hasNextPrepared && waited < MANUAL_XF_READY_TIMEOUT_MS) {
                 delay(MANUAL_XF_POLL_MS)
@@ -1566,6 +1568,7 @@ class PlaybackController @Inject constructor(
                     resolved.window.endMs,
                     resolved.absoluteStartMs,
                 )
+                audioEngine.setNextWindowEnd(engineWindowEndMs(next, resolved.window))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
@@ -1937,6 +1940,16 @@ class PlaybackController @Inject constructor(
     private suspend fun loadMixLayers(songId: Long, keepTweaks: Boolean) =
         stems.loadLayers(songId, keepTweaks)
 
+    /**
+     * BN-107: the end the engine must enforce on the lane. A cue child (or a silence-trimmed
+     * end) stops inside the file; without this the gapless join waited for the file's real
+     * EOF, so a cue track played on through the following tracks' audio and the next cue
+     * child then repeated it (D1 emulator run). 0 = play to EOF (full files keep their tail
+     * even when the tag duration is short).
+     */
+    private fun engineWindowEndMs(song: Song, window: PlayWindow): Long =
+        if (song.cueStartMs != null || window.endMs < song.durationMs) window.endMs else 0L
+
     private suspend fun resolvePlayWindow(
         song: Song, 
         displayStartMs: Long,
@@ -2171,6 +2184,7 @@ class PlaybackController @Inject constructor(
         activeWindow = resolved.window
         // Engine duration = absolute EOS; start = absolute seek (cue + silence + resume).
         audioEngine.prepare(variantUri, resolved.window.endMs, resolved.absoluteStartMs)
+        audioEngine.setWindowEnd(engineWindowEndMs(song, resolved.window))
         beginListen(song)
         Timber.d(
             "Prepared window uri=%s absStart=%d absEnd=%d displayDur=%d",

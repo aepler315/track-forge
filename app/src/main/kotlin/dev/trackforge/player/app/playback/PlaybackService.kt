@@ -117,6 +117,14 @@ class PlaybackService : MediaLibraryService() {
         mediaSession = MediaLibrarySession.Builder(this, player, LibraryCallback())
             .setSessionActivity(sessionActivity)
             .build()
+            // Playback starts in-process (PlaybackController), so no MediaController binds before
+            // PlaybackServiceConnector's startForegroundService. Media3 only manages the
+            // notification and startForeground for sessions it knows about, and adds a session
+            // on its own only when a controller connects. Without this (and the notification
+            // controller accepted in onConnect) the service never went foreground and the app
+            // died with ForegroundServiceDidNotStartInTimeException ~30 s after the first play
+            // (D1 emulator run, BN-104; PlaybackServiceForegroundTest).
+            .also { addSession(it) }
         layoutJob = applicationScope.launch {
             combine(
                 settings.observeValue(SettingsKeys.NOTIFICATION_SLOT_1),
@@ -208,7 +216,12 @@ class PlaybackService : MediaLibraryService() {
             // Media3 trusts our own UID, system controllers and callers holding
             // media-control permission. Do not grant transport/library commands
             // to arbitrary applications just because the service is discoverable.
-            if (!controller.isTrusted) return MediaSession.ConnectionResult.reject()
+            // Media3's own notification controller is not "trusted" by that test on API 35
+            // (D1 emulator run: "Session rejected the connection request"); rejecting it left
+            // the service without a notification or startForeground (BN-104).
+            if (!controller.isTrusted && !session.isMediaNotificationController(controller)) {
+                return MediaSession.ConnectionResult.reject()
+            }
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
                 .add(SessionCommand(NotificationSlot.JUMP_BACK, Bundle.EMPTY))
                 .add(SessionCommand(NotificationSlot.FAVORITE, Bundle.EMPTY))
