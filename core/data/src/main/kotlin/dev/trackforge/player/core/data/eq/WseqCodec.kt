@@ -60,6 +60,13 @@ object WseqCodec {
     const val FILE_EXTENSION = ".wseq"
     const val MIME_TYPE = "application/json"
 
+    /**
+     * Export MIME for ACTION_CREATE_DOCUMENT. With application/json some providers append ".json"
+     * to the suggested name; the extension `.wseq` is frozen (R20-13) and octet-stream is one of
+     * the R20-16 accepted types.
+     */
+    const val EXPORT_MIME_TYPE = "application/octet-stream"
+
     /** U+FEFF written as a code point so the source holds no literal byte-order mark. */
     private val BOM: Char = 0xFEFF.toChar()
 

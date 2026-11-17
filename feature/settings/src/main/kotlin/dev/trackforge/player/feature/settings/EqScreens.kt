@@ -79,7 +79,7 @@ fun EqPresetsScreen(
         if (uri != null) viewModel.importWseqFile(resolver, uri)
     }
     val createLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument(WseqCodec.MIME_TYPE),
+        ActivityResultContracts.CreateDocument(WseqCodec.EXPORT_MIME_TYPE),
     ) { uri: Uri? ->
         if (uri != null) viewModel.writeExport(resolver, uri) else viewModel.cancelExport()
     }
