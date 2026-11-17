@@ -203,11 +203,16 @@ void DspBus::ApplyPending() {
         ApplyConfig(next, /*snap=*/false);
     }
     if (stop_.exchange(false, std::memory_order_acq_rel)) {
-        // §8.10 Stop: everything cleared, EQ included.
+        // §8.10 Stop: everything cleared, EQ included, and every smoother lands
+        // on its target so the next start does not ramp from the old song.
+        {
+            const DspParams current = params_;
+            ApplyConfig(current, /*snap=*/true);
+        }
         fronts_[0].Reset();
         fronts_[1].Reset();
         ClearLimiter();
-        reverb_.ClearState();
+        reverb_.Stop();
         for (auto& band : eq_) band.reset();
     }
     // After the snapshot, so a jump that lands with reverb-off flushes the tail too.

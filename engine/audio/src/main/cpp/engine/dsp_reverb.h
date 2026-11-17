@@ -119,6 +119,29 @@ public:
         quietFrames_ = 0;
     }
 
+    /**
+     * §8.10 Stop / rate reopen: clear everything now. A disabled reverb drops its
+     * tail and hard-bypasses at once; an enabled one restarts from cleared state.
+     */
+    void Stop() {
+        ClearState();
+        fadePending_ = false;
+        fade_.Snap(1.f);
+        preXfade_ = 0;
+        if (resizePending_) {
+            resizePending_ = false;
+            RebuildLengths(params_.size);
+        }
+        if (!params_.enabled) {
+            inGain_.Snap(0.f);
+            dry_.Snap(1.f);
+            idle_ = true;
+        } else {
+            inGain_.Snap(1.f);
+            dry_.Snap(params_.dry);
+        }
+    }
+
     /** §8.10 user jump / hard skip: fade the wet path over 30 ms, then clear. */
     void Flush() {
         if (idle_) return;

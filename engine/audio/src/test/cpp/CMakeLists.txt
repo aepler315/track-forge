@@ -68,3 +68,7 @@ add_test(NAME dsp_null COMMAND null_tests)
 # §8.1 dual front end, R8.3-02 gapless step, §9 stem queue transitions.
 tf_engine_test(xfade_tests xfade_tests.cpp)
 add_test(NAME dual_front_end COMMAND xfade_tests)
+
+# §21.4 M1 format-matrix gapless acceptance on generated fixtures (host formats).
+tf_engine_test(format_matrix_tests format_matrix_tests.cpp)
+add_test(NAME format_matrix COMMAND format_matrix_tests)

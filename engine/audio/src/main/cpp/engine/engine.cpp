@@ -883,10 +883,16 @@ public:
             const bool drained = primary_->Drained();
 
             if (past_end || drained) {
-                if (stem_gapless_armed_.load(std::memory_order_acquire) && incoming > 0) {
+                const bool gaplessNext = gapless_armed_.load(std::memory_order_acquire) &&
+                                         has_next_.load(std::memory_order_acquire);
+                const bool gaplessStems = stem_gapless_armed_.load(std::memory_order_acquire) && incoming > 0;
+                if ((gaplessNext || gaplessStems) && !drained) {
+                    // The ms duration truncates (and tag durations can be short): a
+                    // gapless join waits for the lane's last decoded sample, never
+                    // cutting the tail (§8.2 R8.2-02, ≤1 sample).
+                } else if (gaplessStems) {
                     PromoteRealtime(3);
-                } else if (gapless_armed_.load(std::memory_order_acquire) &&
-                    has_next_.load(std::memory_order_acquire)) {
+                } else if (gaplessNext) {
                     PromoteRealtime(1);
                 } else {
                     if (duration > 0) position_ms_.store(duration, std::memory_order_release);
