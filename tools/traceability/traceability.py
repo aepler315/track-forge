@@ -129,6 +129,7 @@ MANUAL = {
 
 SECTIONS_SKIP_DIRS = {".git", "build", ".gradle", "third_party", ".idea", ".claude", "node_modules", ".cxx"}
 CHECKER_SUBJECTS = {"R21.4-02", "R0.1-04"}
+TEST_SOURCE_RE = re.compile(r"(Tests?\.(kt|java)|_tests?\.(cpp|cc|c))$")
 CODE_EXT = (".kt", ".kts", ".java", ".cpp", ".h", ".c", ".cc", ".py", ".sh", ".yml", ".xml", ".txt")
 
 
@@ -197,7 +198,10 @@ def scan_citations():
                     body = f.read()
             except OSError:
                 continue
-            is_test = "/src/test/" in rel or "/src/androidTest/" in rel
+            in_test_tree = "/src/test/" in rel or "/src/androidTest/" in rel
+            if in_test_tree and not TEST_SOURCE_RE.search(name):
+                continue  # fixtures, fakes and build files under test/ are not tests
+            is_test = in_test_tree
             ids = set(ID_RE.findall(body))
             if rel.endswith("/TraceabilityCheckTest.kt"):
                 # The checker's own test uses other IDs only as parser samples; it covers

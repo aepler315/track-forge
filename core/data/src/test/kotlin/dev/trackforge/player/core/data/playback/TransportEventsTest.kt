@@ -228,6 +228,23 @@ class TransportEventsTest {
     }
 
     @Test
+    fun `a failed pre-open of the next item does not stop the current listen accruing`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val rig = Rig(scope)
+        val (a, b) = rig.songs(2, 10_000)
+        rig.engine.failingUris = setOf(b.docUri)
+        rig.controller.playSongIds(listOf(a.id, b.id))
+        scope.runCurrent()
+        scope.advanceTimeBy(10_600)
+        scope.runCurrent()
+
+        // b's pre-open failed while a was still playing (PREPARE_NEXT latched), then a ended.
+        assertThat(rig.events.map { it.songId }.first()).isEqualTo(a.id)
+        assertThat(rig.events.first().endReason).isEqualTo(PlayEndReason.NATURAL)
+        assertThat(rig.events.first().msListened).isIn(com.google.common.collect.Range.closed(9_800L, 10_400L))
+    }
+
+    @Test
     fun `three decode errors in a row stop with the error latched`() = runTest {
         val scope = TestScope(StandardTestDispatcher())
         val rig = Rig(scope)

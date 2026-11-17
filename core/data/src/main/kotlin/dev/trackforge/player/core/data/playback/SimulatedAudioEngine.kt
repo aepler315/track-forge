@@ -81,7 +81,8 @@ class SimulatedAudioEngine @Inject constructor(
     /**
      * URIs whose audio "cannot be opened or decoded" (§8.3b decode error injection, tests only).
      * [prepare] then latches a PREPARE error with nothing prepared, as [NativeAudioEngine] does;
-     * [prepareNext] leaves the next lane unarmed so the primary ends naturally.
+     * [prepareNext] leaves the next lane unarmed (the primary ends naturally) and latches a
+     * PREPARE_NEXT error while the primary keeps playing, as [NativeAudioEngine] does.
      */
     var failingUris: Set<String> = emptySet()
 
@@ -121,7 +122,12 @@ class SimulatedAudioEngine @Inject constructor(
     }
 
     override suspend fun prepareNext(uri: String, durationMs: Long, startPositionMs: Long) {
-        if (uri in failingUris) return
+        if (uri in failingUris) {
+            _state.update {
+                it.copy(error = EnginePlaybackError(uri, EngineFailureStage.PREPARE_NEXT, "Incoming audio could not be opened or decoded"))
+            }
+            return
+        }
         pendingNextUri = uri
         pendingNextDurationMs = max(0L, durationMs)
         pendingNextStartMs = startPositionMs.coerceAtLeast(0L)

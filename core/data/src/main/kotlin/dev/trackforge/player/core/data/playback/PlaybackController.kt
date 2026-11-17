@@ -404,7 +404,7 @@ class PlaybackController @Inject constructor(
 
         scope.launch {
             audioEngine.state.collect { engine ->
-                listenRecorder.onTransport(engine.isPlaying && !engine.isBuffering && engine.error == null)
+                listenRecorder.onTransport(isAudible(engine))
             }
         }
 
@@ -2544,11 +2544,20 @@ class PlaybackController @Inject constructor(
         )
     }
 
+    /**
+     * §14 listening time accrues while the current item is audible. A failed pre-open of the next
+     * item (PREPARE_NEXT) latches an error while the primary keeps playing, so it must not stop
+     * the current listen (G3 review; the item is retried by the full prepare at the boundary).
+     */
+    private fun isAudible(engine: EnginePlaybackState): Boolean =
+        engine.isPlaying && !engine.isBuffering &&
+            (engine.error == null || engine.error.stage == EngineFailureStage.PREPARE_NEXT)
+
     private fun beginListen(song: Song) {
         val duration = activeWindow.displayDurationMs.takeIf { it > 0L } ?: song.durationMs
         listenRecorder.begin(song.id, song.folderId, duration, System.currentTimeMillis())
         val engine = audioEngine.state.value
-        listenRecorder.onTransport(engine.isPlaying && !engine.isBuffering && engine.error == null)
+        listenRecorder.onTransport(isAudible(engine))
         lastLongTrackPersistAtMs = -1L
         // R9-08 session anti-repeat history (idempotent for re-adopts of the same song).
         if (recentPlayed.lastOrNull() != song.id) {
