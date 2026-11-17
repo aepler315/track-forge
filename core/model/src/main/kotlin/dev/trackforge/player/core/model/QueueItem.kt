@@ -7,6 +7,13 @@ import androidx.room.PrimaryKey
 enum class QueueItemSource {
     PLAY_NEXT,
     APPEND,
+    /**
+     * Supplied by the playback context (§9 R9-01/R9.1-03): bulk-loaded by a play-all/shuffle or
+     * materialised by play-in-context / auto-continue. Never part of "Up next" — a new context
+     * replaces upcoming CONTEXT rows while user PLAY_NEXT/APPEND rows survive (R9-05).
+     * Stored by name (Converters), so adding it needs no schema migration.
+     */
+    CONTEXT,
 }
 
 /**

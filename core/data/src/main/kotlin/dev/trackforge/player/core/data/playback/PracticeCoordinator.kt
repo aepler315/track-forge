@@ -59,9 +59,23 @@ class PracticeCoordinator(
         practiceRepository.upsertState(state.copy(lastPositionMs = lastPos))
     }
 
-    /** Wipe stored practice for the song and drop the in-session override. */
+    /**
+     * Wipe stored practice for the song and drop the in-session override. The long-track resume
+     * position (§9 R9-13) is playback memory, not practice state, so it survives the reset.
+     */
     suspend fun resetSong(songId: Long) {
+        val lastPos = try {
+            practiceRepository.observeState(songId).first().lastPositionMs
+        } catch (_: Throwable) {
+            0L
+        }
         practiceRepository.clearSong(songId)
+        if (lastPos > 0L) {
+            try {
+                practiceRepository.setLastPosition(songId, lastPos)
+            } catch (_: Throwable) {
+            }
+        }
         _effective.value = PracticeMemory.defaults(songId, formantDefault())
     }
 
@@ -90,7 +104,7 @@ class PracticeCoordinator(
     }
 
     /** §3.2: resume position for a long track from stored last position, else 0. */
-    suspend fun longTrackResumeMs(song: Song): Long {
+    suspend fun longTrackResumeMs(song: Song, playableDurationMs: Long = song.durationMs): Long {
         val enabled = settings.observeValue(SettingsKeys.LONG_TRACK_MEMORY).first() != "false"
         val minutes = settings.observeValue(SettingsKeys.LONG_TRACK_THRESHOLD_MIN).first()
             .toIntOrNull() ?: LongTrackMemory.DEFAULT_THRESHOLD_MIN
@@ -100,7 +114,7 @@ class PracticeCoordinator(
             0L
         }
         return LongTrackMemory.resumePositionMs(
-            durationMs = song.durationMs,
+            durationMs = playableDurationMs,
             lastPositionMs = last,
             thresholdMs = minutes * 60_000L,
             enabled = enabled,
@@ -108,12 +122,12 @@ class PracticeCoordinator(
     }
 
     /** §3.2: store the long-track position if it qualifies; swallow storage errors. */
-    suspend fun storeLongTrackPosition(song: Song, positionMs: Long) {
+    suspend fun storeLongTrackPosition(song: Song, positionMs: Long, playableDurationMs: Long = song.durationMs) {
         val enabled = settings.observeValue(SettingsKeys.LONG_TRACK_MEMORY).first() != "false"
         val minutes = settings.observeValue(SettingsKeys.LONG_TRACK_THRESHOLD_MIN).first()
             .toIntOrNull() ?: LongTrackMemory.DEFAULT_THRESHOLD_MIN
         val stored = LongTrackMemory.storePositionMs(
-            durationMs = song.durationMs,
+            durationMs = playableDurationMs,
             positionMs = positionMs,
             thresholdMs = minutes * 60_000L,
             enabled = enabled,

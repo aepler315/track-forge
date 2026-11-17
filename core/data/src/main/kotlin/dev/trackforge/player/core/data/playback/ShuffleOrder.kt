@@ -17,15 +17,14 @@ object ShuffleOrder {
     fun parseMode(raw: String): ShuffleMode = when (raw) {
         "album_blocks" -> ShuffleMode.ALBUM_BLOCKS
         "artist_blocks" -> ShuffleMode.ARTIST_BLOCKS
-        "within_context" -> ShuffleMode.WITHIN_CONTEXT
+        // R9-06: "within context" merged into Songs; a stored within_context reads as Songs.
         else -> ShuffleMode.SONGS
     }
 
     fun encodeMode(mode: ShuffleMode): String = when (mode) {
         ShuffleMode.ALBUM_BLOCKS -> "album_blocks"
         ShuffleMode.ARTIST_BLOCKS -> "artist_blocks"
-        ShuffleMode.WITHIN_CONTEXT -> "within_context"
-        ShuffleMode.SONGS, ShuffleMode.OFF -> "songs"
+        ShuffleMode.SONGS, ShuffleMode.WITHIN_CONTEXT, ShuffleMode.OFF -> "songs"
     }
 
     fun withoutExcluded(
@@ -79,11 +78,34 @@ object ShuffleOrder {
         return groups.keys.shuffled(random).flatMap { groups.getValue(it) }
     }
 
-    private fun avoidRecent(ids: List<Long>, recentIds: List<Long>, window: Int): List<Long> {
-        if (window <= 0 || recentIds.isEmpty() || ids.size <= 1) return ids
-        val banned = recentIds.takeLast(window).toSet()
-        val idx = ids.indexOfFirst { it !in banned }
-        if (idx <= 0) return ids
-        return ids.drop(idx) + ids.take(idx)
+    /**
+     * §9 R9-08 anti-repeat as a stable partition: ids outside the window keep their shuffled
+     * order and come first; ids inside it follow, least recently played first, so a recent song
+     * only comes back when nothing else is left. [recentIds] is oldest → newest. The effective
+     * window is min(window, pool − 1); 0 disables.
+     */
+    fun avoidRecent(ids: List<Long>, recentIds: List<Long>, window: Int): List<Long> {
+        val effective = effectiveWindow(window, ids.size)
+        if (effective <= 0 || recentIds.isEmpty() || ids.size <= 1) return ids
+        val recent = recentIds.takeLast(effective)
+        // Rank = recency of last play; later index = more recent.
+        val rank = HashMap<Long, Int>(recent.size)
+        recent.forEachIndexed { index, id -> rank[id] = index }
+        val (inWindow, fresh) = ids.partition { it in rank }
+        if (inWindow.isEmpty()) return ids
+        return fresh + inWindow.sortedBy { rank.getValue(it) }
     }
+
+    /** R9-08: effective window = min(window, pool − 1), never negative. */
+    fun effectiveWindow(window: Int, poolSize: Int): Int =
+        minOf(window.coerceIn(0, MAX_ANTI_REPEAT), (poolSize - 1).coerceAtLeast(0))
+
+    /**
+     * Deterministic permutation of [ids] for a context shuffle seed (§9.4 context shuffle seed):
+     * the same seed always yields the same order, so auto-continue order survives process death.
+     */
+    fun seededOrder(ids: List<Long>, songs: List<Song>, mode: ShuffleMode, seed: Long): List<Long> =
+        orderIds(ids, songs, mode, Random(seed), recentIds = emptyList(), antiRepeatWindow = 0)
+
+    const val MAX_ANTI_REPEAT = 500
 }
