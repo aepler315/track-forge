@@ -58,6 +58,26 @@ class TagEditorRoomIntegrationTest {
     }
 
     @Test
+    fun `save and restore keep song_tag_values in step with the scalar columns`() = runBlocking {
+        val songId = db.songDao().upsert(sample(title = "Original", artist = "A"))
+        val editor = DefaultTagEditorRepository(
+            db.songDao(),
+            db.tagBackupDao(),
+            DefaultSettingsRepository(db.settingsDao()),
+            RecordingLookup(),
+            db.songTagValueDao(),
+        )
+
+        editor.save(songId, TagFields(title = "Edited", artist = "B", genre = "Metal"))
+        suspend fun values() = db.songTagValueDao().getForSong(songId).associate { it.field.name to it.value }
+        assertThat(values()).containsExactly("ARTIST", "B", "GENRE", "Metal")
+
+        assertThat(editor.restore(songId)).isTrue()
+        assertThat(values()).containsExactly("ARTIST", "A", "ALBUM_ARTIST", "A")
+        Unit
+    }
+
+    @Test
     fun `backup is skipped when the setting is off`() = runBlocking {
         val songId = db.songDao().upsert(sample(title = "Original"))
         val settings = DefaultSettingsRepository(db.settingsDao())

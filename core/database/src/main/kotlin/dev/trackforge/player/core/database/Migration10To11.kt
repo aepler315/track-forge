@@ -159,10 +159,14 @@ internal object Migration10To11 : Migration(10, 11) {
         )
     }
 
-    /** §4.1 [R4.1-08] / §5 [R5-36]: `<src>/cue/N` → `<src>#NN` (two-digit, zero-padded). */
+    /**
+     * §4.1 [R4.1-08] / §5 [R5-36]: `<src>/cue/N` → `<src>#NN` (two-digit, zero-padded). Only cue
+     * children: an ordinary file under a folder named `cue` (`…/cue/1.flac` → normKey `…/cue/1`)
+     * has the same shape and must keep its key, or its variant/stem matching breaks.
+     */
     private fun rewriteLegacyCueKeys(db: SupportSQLiteDatabase) {
         val updates = mutableListOf<Array<Any>>()
-        db.query("SELECT id, normKey FROM songs WHERE normKey LIKE '%/cue/%'").use { c ->
+        db.query("SELECT id, normKey FROM songs WHERE isCueChild = 1 AND normKey LIKE '%/cue/%'").use { c ->
             while (c.moveToNext()) {
                 val newKey = legacyCueKeyToCurrent(c.getString(1)) ?: continue
                 updates += arrayOf(newKey, c.getLong(0))

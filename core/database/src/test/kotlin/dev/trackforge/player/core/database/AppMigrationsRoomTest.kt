@@ -362,6 +362,9 @@ class AppMigrationsRoomTest {
             // A path segment named "cue" that is not the legacy suffix stays untouched.
             insertSong(db, id = 5, folderId = 1, fileName = "x.flac", docUri = doc("cue/x.flac"), cueTrackNo = 0)
             db.execSQL("UPDATE songs SET normKey = 'cue/x' WHERE id = 5")
+            // An ordinary file named 1.flac in a folder named "cue" has the legacy shape but is no cue child.
+            insertSong(db, id = 6, folderId = 1, fileName = "1.flac", docUri = doc("live/cue/1.flac"), cueTrackNo = 0)
+            db.execSQL("UPDATE songs SET normKey = 'live/cue/1' WHERE id = 6")
 
             db.execSQL(
                 "INSERT INTO variants (songId, type, docUri, status, rootId, relPath) VALUES (1, 'INSTRUMENTAL', 'v', 'OK', 1, 'v.flac')",
@@ -411,9 +414,9 @@ class AppMigrationsRoomTest {
             it.moveToNext()
             assertThat(it.getString(1)).isEqualTo("TAG")
         }
-        db.query("SELECT id, normKey FROM songs WHERE id IN (2, 3, 4, 5) ORDER BY id").use {
+        db.query("SELECT id, normKey FROM songs WHERE id IN (2, 3, 4, 5, 6) ORDER BY id").use {
             val keys = buildList { while (it.moveToNext()) add(it.getString(1)) }
-            assertThat(keys).containsExactly("artist/album/album", "artist/album/album#03", "artist/album/album#12", "cue/x")
+            assertThat(keys).containsExactly("artist/album/album", "artist/album/album#03", "artist/album/album#12", "cue/x", "live/cue/1")
                 .inOrder()
         }
         db.query("SELECT field, ordinal, value FROM song_tag_values WHERE songId = 1 ORDER BY field").use {

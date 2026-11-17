@@ -3,8 +3,10 @@ package dev.trackforge.player.core.data.tags
 import dev.trackforge.player.core.common.TagCandidate
 import dev.trackforge.player.core.common.TagFields
 import dev.trackforge.player.core.database.dao.SongDao
+import dev.trackforge.player.core.database.dao.SongTagValueDao
 import dev.trackforge.player.core.database.dao.TagBackupDao
 import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.model.SongTagValue
 import dev.trackforge.player.core.model.TagBackup
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
@@ -30,6 +32,8 @@ class DefaultTagEditorRepository @Inject constructor(
     private val tagBackupDao: TagBackupDao,
     private val settings: SettingsRepository,
     private val lookup: MetadataLookup,
+    /** §4 `song_tag_values` follow every edit of the scalar list columns (§5 [R5-28]; null in tests). */
+    private val songTagValueDao: SongTagValueDao? = null,
 ) : TagEditorRepository {
 
     override suspend fun load(songId: Long): Song? = songDao.getById(songId)
@@ -50,15 +54,21 @@ class DefaultTagEditorRepository @Inject constructor(
                 ),
             )
         }
-        songDao.upsert(TagEditor.apply(song, fields))
+        writeSong(TagEditor.apply(song, fields))
     }
 
     override suspend fun restore(songId: Long): Boolean {
         val song = songDao.getById(songId) ?: return false
         val backup = tagBackupDao.get(songId) ?: return false
         val fields = runCatching { TagFields.decode(backup.originalTagBlob) }.getOrNull() ?: return false
-        songDao.upsert(TagEditor.apply(song, fields))
+        writeSong(TagEditor.apply(song, fields))
         return true
+    }
+
+    /** Keeps `song_tag_values` the list form of the edited artist/albumArtist/genre/composer. */
+    private suspend fun writeSong(song: Song) {
+        songDao.upsert(song)
+        songTagValueDao?.replaceForSong(song.id, SongTagValue.fromScalars(song))
     }
 
     override suspend fun fetch(query: TagFields): List<TagCandidate> = lookup.search(query)

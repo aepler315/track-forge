@@ -20,8 +20,9 @@ object VariantMapping {
 
     fun isPerRoot(raw: String): Boolean = raw == PER_ROOT
 
+    /** Removed roots (§5 R5-21, grant released) are neither rows nor choices. */
     fun rows(roots: List<Root>): List<Row> {
-        val mains = roots.filter { it.type == RootType.MAIN }.sortedBy { it.sortOrder }
+        val mains = roots.filter { it.type == RootType.MAIN && !it.removed }.sortedBy { it.sortOrder }
         val instByMain = firstMappedByMain(roots, RootType.INSTRUMENTAL)
         val stemsByMain = firstMappedByMain(roots, RootType.STEMS)
         return mains.map { main ->
@@ -34,7 +35,7 @@ object VariantMapping {
     }
 
     fun choices(roots: List<Root>, type: RootType): List<Root> =
-        roots.filter { it.type == type }.sortedBy { it.sortOrder }
+        roots.filter { it.type == type && !it.removed }.sortedBy { it.sortOrder }
 
     /**
      * Pins [variantId] (an INSTRUMENTAL or STEMS root) to [mainId]. Null clears the slot.
@@ -66,7 +67,7 @@ object VariantMapping {
     }
 
     private fun firstMappedByMain(roots: List<Root>, type: RootType): Map<Long, Long> =
-        roots.filter { it.type == type && it.mappedMainRootId != null }
+        roots.filter { it.type == type && !it.removed && it.mappedMainRootId != null }
             .sortedBy { it.sortOrder }
             .groupBy { it.mappedMainRootId!! }
             .mapValues { (_, group) -> group.first().id }
