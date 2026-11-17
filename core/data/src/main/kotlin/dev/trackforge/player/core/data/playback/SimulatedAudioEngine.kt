@@ -90,6 +90,13 @@ class SimulatedAudioEngine @Inject constructor(
     var promotions: Int = 0
         private set
 
+    /**
+     * Tests only: at a natural end, deliver EndOfStream while [state] still shows ended = false
+     * (playing already false) and raise the ended flag this long afterwards. The native engine
+     * posts the event just before it stores the flag, so its drain can sync state in between.
+     */
+    var endedFlagLagMs: Long = 0L
+
     /** Count of natural ends latched by the ticker (no promotion) — test inspection only. */
     var endedCount: Int = 0
         private set
@@ -318,6 +325,12 @@ class SimulatedAudioEngine @Inject constructor(
         _state.value = EnginePlaybackState()
     }
 
+    /** Like [NativeAudioEngine.rejectPreparation]: release, then latch the failure on [state]. */
+    override fun rejectPreparation(uri: String, message: String) {
+        release()
+        _state.value = EnginePlaybackState(error = EnginePlaybackError(uri, EngineFailureStage.PREPARE, message))
+    }
+
     override suspend fun prepareStems(
         lanes: List<StemLaneSpec>,
         durationMs: Long,
@@ -434,6 +447,17 @@ class SimulatedAudioEngine @Inject constructor(
                 }
                 // Like native: a prepared-but-unarmed next lane does not promote; the primary ends.
                 val ended = atEnd
+                if (ended && endedFlagLagMs > 0L) {
+                    _state.update { it.copy(positionMs = next, isPlaying = false, ended = false) }
+                    endedCount += 1
+                    emit(TransportEvent.Type.EndOfStream, currentToken)
+                    val lag = endedFlagLagMs
+                    scope.launch {
+                        delay(lag)
+                        _state.update { it.copy(ended = true) }
+                    }
+                    break
+                }
                 _state.update {
                     it.copy(
                         positionMs = next,

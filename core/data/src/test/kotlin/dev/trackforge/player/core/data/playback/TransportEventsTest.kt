@@ -51,7 +51,7 @@ import org.junit.jupiter.api.Test
  * - [R21.3-17] / [R9.1-01] / [R9.1-02] session timeline composition and uids ([SessionTimeline]).
  *
  * The simulated engine advances in 200 ms ticks, so "100 ms apart" (R21.3-15) is exercised as
- * one tick apart; the audible-frame metadata flip needs engine presentation timestamps (BN-203).
+ * one tick apart; the audible-frame metadata flip uses the events' presentation times (BN-233).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TransportEventsTest {
@@ -378,6 +378,70 @@ class TransportEventsTest {
         assertThat(rig.engine.preparedUris).doesNotContain(songs[3].docUri)
         assertThat(rig.controller.session.value.playWhenReady).isFalse()
         assertThat(rig.healthRecords.map { it.first }).containsExactly(songs[0].id, songs[1].id, songs[2].id).inOrder()
+    }
+
+    /** R8.3b-05: three engine cuts in a row (each next item pre-opened) stop with the error latched. */
+    @Test
+    fun `three mid-track decode errors cut by the engine stop with the error latched`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val rig = Rig(scope)
+        val songs = rig.songs(5, 1_000)
+        rig.engine.midTrackFailures = songs.take(3).associate { it.docUri to 600L }
+        rig.controller.playSongIds(songs.map { it.id })
+        scope.runCurrent()
+        repeat(10) {
+            scope.advanceTimeBy(500)
+            scope.runCurrent()
+        }
+
+        val advanced = rig.engine.emittedEvents.filter { it.type == TransportEvent.Type.DecodeError }
+        assertThat(advanced.map { it.decodeErrorAdvanced }).containsExactly(true, true, true)
+        assertThat(rig.engine.preparedUris).containsNoneOf(songs[1].docUri, songs[2].docUri, songs[3].docUri)
+        assertThat(rig.healthRecords.map { it.first }).containsExactly(songs[0].id, songs[1].id, songs[2].id).inOrder()
+        assertThat(rig.controller.session.value.playWhenReady).isFalse()
+        assertThat(rig.engine.state.value.isPlaying).isFalse()
+        assertThat(rig.controller.engineError.value?.stage).isEqualTo(EngineFailureStage.PREPARE)
+        assertThat(rig.currentId()).isEqualTo(songs[2].id)
+    }
+
+    /** BN-232: an EndOfStream drained before the engine's ended flag is raised still advances. */
+    @Test
+    fun `an end of stream delivered before the ended flag still advances`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val rig = Rig(scope)
+        rig.engine.endedFlagLagMs = 150
+        // One item: nothing is pre-opened, so the end arrives as EndOfStream (no boundary).
+        val a = rig.songs(1, 1_000).single()
+        rig.controller.playSongIds(listOf(a.id))
+        scope.runCurrent()
+        scope.advanceTimeBy(1_100)
+        scope.runCurrent()
+        // The event was handled before the flag rose: the item still ended naturally.
+        assertThat(rig.engine.endedCount).isEqualTo(1)
+        assertThat(rig.events.map { it.songId to it.endReason }).containsExactly(a.id to PlayEndReason.NATURAL)
+    }
+
+    /** R21.3-15 with real output latency: boundaries adopted late are still one transition each. */
+    @Test
+    fun `boundaries one tick apart under 300 ms output latency give two item transitions`() = runTest {
+        val scope = TestScope(StandardTestDispatcher())
+        val rig = Rig(scope)
+        rig.engine.nanoClock = { scope.testScheduler.currentTime * 1_000_000L }
+        rig.engine.outputLatencyMs = 300
+        val (a, b, c) = rig.songs(3, 200)
+        val visited = mutableListOf<Long?>()
+        val watch = scope.launch {
+            rig.controller.session.map { it.currentEntry?.song?.id }.distinctUntilChanged().collect { visited += it }
+        }
+        rig.controller.playSongIds(listOf(a.id, b.id, c.id))
+        scope.runCurrent()
+        repeat(20) {
+            scope.advanceTimeBy(100)
+            scope.runCurrent()
+        }
+        watch.cancel()
+        assertThat(visited.filterNotNull()).containsExactly(a.id, b.id, c.id).inOrder()
+        assertThat(rig.events.take(2).map { it.songId }).containsExactly(a.id, b.id).inOrder()
     }
 
     @Test

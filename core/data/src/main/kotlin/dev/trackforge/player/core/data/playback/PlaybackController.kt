@@ -1522,8 +1522,16 @@ class PlaybackController @Inject constructor(
                 }
             }
             TransportEvent.Type.EndOfStream -> {
-                // Stale ends (an item already replaced by a prepare) carry an old token.
-                if (event.itemToken == audioEngine.currentItemToken() && audioEngine.state.value.ended) {
+                // R8.3b-03: the item's listen ends when its last sample is audible, on the same
+                // timeline its TrackBoundary was adopted on (else a short item adopted late would
+                // be ended at once and lose its listen).
+                awaitPresentation(event)
+                // Stale ends (an item already replaced by a prepare) carry an old token. The
+                // engine posts the event just before it raises its ended flag, so a drain can
+                // deliver it while [state] still shows ended = false; playing is already false
+                // then. A seek back after the end (playing again) still drops it.
+                val eng = audioEngine.state.value
+                if (event.itemToken == audioEngine.currentItemToken() && (eng.ended || !eng.isPlaying)) {
                     consecutiveDecodeFailures = 0
                     onTrackEnded()
                 }
@@ -1565,7 +1573,9 @@ class PlaybackController @Inject constructor(
             Timber.w("Stopping: %d items in a row could not be decoded", consecutiveDecodeFailures)
             consecutiveDecodeFailures = 0
             playWhenReady.value = false
-            audioEngine.pause()
+            // R8.3b-05 "stop with a PlaybackException": the engine cut to the next item itself,
+            // so nothing is latched yet. Stop it with the failure latched, like the prepare path.
+            audioEngine.rejectPreparation(uri, "Audio decoding failed")
             _notices.tryEmit("Playback stopped: $MAX_CONSECUTIVE_DECODE_FAILURES songs in a row could not be played.")
             return
         }
