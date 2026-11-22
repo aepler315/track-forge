@@ -140,4 +140,36 @@ class VariantMatchingTest {
         assertThat(VariantMatching.resolveStemRawName("piano")).isEqualTo("piano")
         assertThat(VariantMatching.resolveStemRawName("04 Bat Country (Bass)")).isEqualTo("Bass")
     }
+
+    // ---- [R6-05] extension stripping ----
+
+    @Test
+    fun `only an audio extension is stripped from the final segment`() {
+        assertThat(VariantMatching.stripExtension("Live 5.15.flac")).isEqualTo("Live 5.15")
+        assertThat(VariantMatching.stripExtension("Live 5.15")).isEqualTo("Live 5.15")
+        assertThat(VariantMatching.stripExtension("Song.FLAC")).isEqualTo("Song")
+        assertThat(VariantMatching.stripExtension("Mr. Brightside")).isEqualTo("Mr. Brightside")
+        assertThat(VariantMatching.stripExtension("cover.jpg")).isEqualTo("cover.jpg")
+        assertThat(VariantMatching.stripExtension(".flac")).isEqualTo(".flac")
+        assertThat(VariantMatching.normalizeRelPath("Artist/Vol. 4/Live 5.15.flac")).isEqualTo("artist/vol. 4/live 5.15")
+        assertThat(VariantMatching.normalizeRelPath("Artist/Vol. 4/Live 5.15")).isEqualTo("artist/vol. 4/live 5.15")
+    }
+
+    @Test
+    fun `every scanner extension is stripped and the list is in section 8-2 order`() {
+        assertThat(VariantMatching.AUDIO_EXTENSIONS).containsExactly(
+            "flac", "m4a", "mp4", "wav", "aif", "aiff", "aifc", "mp3", "aac", "ogg", "oga", "opus", "wv", "ape", "dsf", "dff",
+        ).inOrder()
+        for (ext in VariantMatching.AUDIO_EXTENSIONS) {
+            assertThat(VariantMatching.stripExtension("Track.$ext")).isEqualTo("Track")
+        }
+        // Scanner-only extensions keep being stripped until B2 aligns the lists (BN-436).
+        for (ext in VariantMatching.LEGACY_SCANNER_EXTENSIONS) {
+            assertThat(VariantMatching.stripExtension("Track.$ext")).isEqualTo("Track")
+            assertThat(VariantMatching.formatOrder("Track.$ext")).isEqualTo(VariantMatching.AUDIO_EXTENSIONS.size)
+        }
+        assertThat(VariantMatching.formatOrder("a.FLAC")).isEqualTo(0)
+        assertThat(VariantMatching.formatOrder("a.mp3")).isLessThan(VariantMatching.formatOrder("a.ogg"))
+        assertThat(VariantMatching.formatOrder("a.txt")).isEqualTo(VariantMatching.AUDIO_EXTENSIONS.size)
+    }
 }

@@ -99,6 +99,8 @@ junit-platform-launcher = { group = "org.junit.platform", name = "junit-platform
 # other test in this repo uses via Jupiter) discover and run those alongside the Jupiter ones.
 junit-vintage-engine = { group = "org.junit.vintage", name = "junit-vintage-engine", version.ref = "junit" }
 truth = { group = "com.google.truth", name = "truth", version.ref = "truth" }
+# Test-only: the same collator the platform ships as android.icu, for SortKeysTest (BN-432).
+icu4j = { group = "com.ibm.icu", name = "icu4j", version = "76.1" }
 mockk = { group = "io.mockk", name = "mockk", version.ref = "mockk" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 compose-ui-test = { group = "androidx.compose.ui", name = "ui-test-junit4" }
