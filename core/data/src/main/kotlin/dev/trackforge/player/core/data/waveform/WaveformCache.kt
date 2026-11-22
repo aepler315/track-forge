@@ -33,8 +33,9 @@ class WaveformCache @Inject constructor(
     suspend fun put(songId: Long, mtime: Long, peaks: WaveformPeaks, maxBytes: Long) = withContext(Dispatchers.IO) {
         mutex.withLock {
             dir.mkdirs()
-            fileFor(songId, mtime).writeBytes(peaks.encode())
-            evictUnlocked(maxBytes)
+            val written = fileFor(songId, mtime)
+            written.writeBytes(peaks.encode())
+            evictUnlocked(maxBytes, keep = written)
         }
     }
 
@@ -50,10 +51,16 @@ class WaveformCache @Inject constructor(
 
     internal fun fileFor(songId: Long, mtime: Long): File = File(dir, "${songId}_$mtime.wf")
 
-    private fun evictUnlocked(maxBytes: Long) {
+    /**
+     * Oldest first. [keep] (the entry just written) is never evicted: files written within one
+     * timestamp tick share a lastModified, and on a coarse filesystem clock the new entry could
+     * otherwise sort first and be deleted by its own put (BN-435).
+     */
+    private fun evictUnlocked(maxBytes: Long, keep: File) {
         if (maxBytes <= 0L) return
-        val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: return
-        var total = files.sumOf { it.length() }
+        val all = dir.listFiles() ?: return
+        var total = all.sumOf { it.length() }
+        val files = all.filter { it != keep }.sortedWith(compareBy({ it.lastModified() }, { it.name }))
         for (file in files) {
             if (total <= maxBytes) break
             total -= file.length()
