@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -142,6 +143,11 @@ fun NowPlayingScreen(
     /** R18.4-07 secondary row: queue and EQ open their own routes. */
     onOpenQueue: () -> Unit = {},
     onOpenEq: () -> Unit = {},
+    /**
+     * False in the expanded layout's persistent Now Playing pane (§18.0a [R18.0a-02]), which has
+     * no browse context to minimize to.
+     */
+    showMinimize: Boolean = true,
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val upNext by viewModel.upNext.collectAsState()
@@ -151,7 +157,8 @@ fun NowPlayingScreen(
     val sleepRunning by viewModel.sleepRunning.collectAsState()
     val sleepRemainingMs by viewModel.sleepRemainingMs.collectAsState()
     val song = uiState.currentSong
-    var showMixer by remember { mutableStateOf(false) }
+    // §18.0a [R18.0a-04]: the open mixer survives rotation, fold/unfold and resize.
+    var showMixer by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showPractice by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(openPractice) }
     var showLyrics by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
@@ -176,8 +183,10 @@ fun NowPlayingScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onMinimize) {
-                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Minimize")
+                    if (showMinimize) {
+                        IconButton(onClick = onMinimize) {
+                            Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Minimize")
+                        }
                     }
                 },
                 actions = {
@@ -637,10 +646,9 @@ private fun StemMixerSheet(
     onSave: () -> Unit,
     onSelectProfile: (Long?) -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(),
-    ) {
+    // §18.0a [R18.0a-03]: a side sheet on medium/expanded widths, the bottom sheet on compact.
+    val presentation = MixerPresentation.forWidthDp(LocalConfiguration.current.screenWidthDp.toFloat())
+    val content: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -700,6 +708,13 @@ private fun StemMixerSheet(
                 }
             }
         }
+    }
+    when (presentation) {
+        MixerPresentation.SIDE_SHEET -> MixerSideSheet(onDismiss = onDismiss, content = content)
+        MixerPresentation.BOTTOM_SHEET -> ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = rememberModalBottomSheetState(),
+        ) { content() }
     }
 }
 

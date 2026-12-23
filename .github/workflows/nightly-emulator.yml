@@ -257,7 +257,7 @@ jobs:
           disable-animations: true
           # The APKs are already built, so Gradle needs far less than gradle.properties' 4 GB
           # heap here; 2 GB leaves room for a 3 GB guest on a 7 GB private-repo runner.
-          script: ./gradlew connectedDebugAndroidTest -Ptrackforge.ccache=true -Pkotlin.compiler.execution.strategy=in-process "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8" --continue --stacktrace
+          script: ./gradlew connectedDebugAndroidTest -x :benchmark:micro:connectedDebugAndroidTest -x :benchmark:macro:connectedDebugAndroidTest -Ptrackforge.ccache=true -Pkotlin.compiler.execution.strategy=in-process "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8" --continue --stacktrace
 
       # Diagnostics, not a gate: only when the job failed, and the upload may fail on the quota
       # without failing the job (ci.yml convention, BN-180).

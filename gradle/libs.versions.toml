@@ -21,6 +21,14 @@ compose-test = "1.7.6"
 leakcanary = "2.14"
 timber = "5.0.1"
 accompanist = "0.36.0"
+# M2-A2 (BN-415): adaptive shell, paging, screenshot/a11y test and benchmark infrastructure.
+# adaptive 1.0.0 is the line material3-adaptive-navigation-suite 1.3.1 (BOM 2024.12.01) pins;
+# it needs Compose 1.7.0, so the BOM stays at 2024.12.01.
+material3-adaptive = "1.0.0"
+paging = "3.3.5"
+roborazzi = "1.40.1"
+benchmark = "1.3.3"
+uiautomator = "2.3.0"
 
 [libraries]
 # Compose BOM
@@ -111,6 +119,31 @@ test-rules = { group = "androidx.test", name = "rules", version = "1.7.0" }
 test-espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version = "3.7.0" }
 room-testing = { group = "androidx.room", name = "room-testing", version.ref = "room" }
 
+# M2-A2 (BN-415): adaptive layout. navigation-suite and window-size-class come from the BOM.
+compose-material3-adaptive-navigation-suite = { group = "androidx.compose.material3", name = "material3-adaptive-navigation-suite" }
+compose-material3-windowsizeclass = { group = "androidx.compose.material3", name = "material3-window-size-class" }
+material3-adaptive = { group = "androidx.compose.material3.adaptive", name = "adaptive", version.ref = "material3-adaptive" }
+material3-adaptive-layout = { group = "androidx.compose.material3.adaptive", name = "adaptive-layout", version.ref = "material3-adaptive" }
+material3-adaptive-navigation = { group = "androidx.compose.material3.adaptive", name = "adaptive-navigation", version.ref = "material3-adaptive" }
+androidx-navigation-testing = { group = "androidx.navigation", name = "navigation-testing", version = "2.8.5" }
+
+# M2-A2 (BN-415): Paging 3 for §18.10 list loading (consumed by later packages).
+paging-runtime = { group = "androidx.paging", name = "paging-runtime", version.ref = "paging" }
+paging-compose = { group = "androidx.paging", name = "paging-compose", version.ref = "paging" }
+room-paging = { group = "androidx.room", name = "room-paging", version.ref = "room" }
+
+# M2-A2 (BN-415/BN-416): Robolectric screenshots and ATF accessibility checks (R21.3-52, R18.9-07).
+roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
+roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi-compose", version.ref = "roborazzi" }
+roborazzi-junit-rule = { group = "io.github.takahirom.roborazzi", name = "roborazzi-junit-rule", version.ref = "roborazzi" }
+roborazzi-accessibility-check = { group = "io.github.takahirom.roborazzi", name = "roborazzi-accessibility-check", version.ref = "roborazzi" }
+
+# M2-A2 (BN-417): benchmark skeletons.
+benchmark-junit4 = { group = "androidx.benchmark", name = "benchmark-junit4", version.ref = "benchmark" }
+benchmark-macro-junit4 = { group = "androidx.benchmark", name = "benchmark-macro-junit4", version.ref = "benchmark" }
+test-uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version.ref = "uiautomator" }
+test-ext-junit = { group = "androidx.test.ext", name = "junit", version = "1.3.0" }
+
 # LeakCanary
 leakcanary = { group = "com.squareup.leakcanary", name = "leakcanary-android", version.ref = "leakcanary" }
 
@@ -123,3 +156,4 @@ kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", versi
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
+roborazzi = { id = "io.github.takahirom.roborazzi", version.ref = "roborazzi" }
