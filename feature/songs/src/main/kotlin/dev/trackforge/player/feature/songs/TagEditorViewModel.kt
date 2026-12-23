@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.IOException
 import javax.inject.Inject
 
 data class TagEditorUiState(
@@ -52,7 +53,13 @@ class TagEditorViewModel @Inject constructor(
         val state = _uiState.value
         if (state.songId == 0L) return
         viewModelScope.launch {
-            editor.save(state.songId, state.fields)
+            try {
+                editor.save(state.songId, state.fields)
+            } catch (e: IOException) {
+                // The backup of the original tags could not be written, so nothing was saved.
+                _uiState.update { it.copy(message = "Couldn't back up the original tags. Nothing was changed.") }
+                return@launch
+            }
             _uiState.update {
                 it.copy(hasBackup = editor.hasBackup(state.songId), message = "Saved")
             }

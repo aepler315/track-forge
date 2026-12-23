@@ -20,6 +20,7 @@ class SettingsJsonTest {
         val rows = mutableMapOf<String, MutableStateFlow<SettingEntry?>>()
         private fun flow(key: String) = rows.getOrPut(key) { MutableStateFlow(null) }
         override fun observe(key: String): Flow<SettingEntry?> = flow(key)
+        override suspend fun getValue(key: String): String? = flow(key).value?.value
         override suspend fun upsert(entry: SettingEntry) {
             flow(entry.settingKey).value = entry
         }

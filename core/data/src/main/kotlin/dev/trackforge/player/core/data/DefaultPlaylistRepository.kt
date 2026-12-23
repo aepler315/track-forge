@@ -59,7 +59,7 @@ class DefaultPlaylistRepository @Inject constructor(
 
     override suspend fun addSong(playlistId: Long, songId: Long?, relPath: String) = db.withTransaction {
         val current = playlistItemDao.getByPlaylist(playlistId)
-        val newItem = PlaylistItem(playlistId = playlistId, songId = songId, relPath = relPath, position = current.size)
+        val newItem = playlistItem(playlistId, songId?.let { songDao.getById(it) }, relPath, current.size).copy(songId = songId)
         playlistItemDao.upsertAll(listOf(newItem))
     }
 
@@ -67,7 +67,7 @@ class DefaultPlaylistRepository @Inject constructor(
         checkNotNull(playlistDao.getById(playlistId)) { "Playlist no longer exists" }
         val start = playlistItemDao.getByPlaylist(playlistId).size
         playlistItemDao.upsertAll(songs.distinctBy { it.id }.mapIndexed { index, song ->
-            PlaylistItem(playlistId = playlistId, songId = song.id, relPath = song.fileName, position = start + index)
+            playlistItem(playlistId, song, song.fileName, start + index)
         })
     }
 
@@ -90,7 +90,7 @@ class DefaultPlaylistRepository @Inject constructor(
             // scheme — case/whitespace-insensitive matching is exactly what's wanted here too.
             val normKey = VariantMatching.normalizeRelPath(entry.relPath)
             val song = songDao.findByNormKey(normKey)
-            PlaylistItem(playlistId = playlistId, songId = song?.id, relPath = entry.relPath, position = index)
+            playlistItem(playlistId, song, entry.relPath, index)
         }
         playlistItemDao.upsertAll(items)
         playlistId
@@ -107,6 +107,24 @@ class DefaultPlaylistRepository @Inject constructor(
             )
         }
         return M3u8Format.write(entries)
+    }
+
+    /**
+     * §4 [R4-01]: an item stores its song's portable identity. [fallbackPath] is kept only when
+     * there is no song, or the song's own identity is unresolved.
+     */
+    private fun playlistItem(playlistId: Long, song: Song?, fallbackPath: String, position: Int): PlaylistItem {
+        val rootId = song?.rootId
+        val relPath = song?.relPath
+        val resolved = rootId != null && relPath != null
+        return PlaylistItem(
+            playlistId = playlistId,
+            songId = song?.id,
+            relPath = if (resolved) relPath!! else fallbackPath,
+            position = position,
+            rootId = rootId.takeIf { resolved },
+            cueTrackNo = if (resolved) song!!.cueTrackNo else 0,
+        )
     }
 
     /** Full read-modify-rewrite, same rationale as QueueRepository: small lists, simplicity over in-place SQL shifts. */

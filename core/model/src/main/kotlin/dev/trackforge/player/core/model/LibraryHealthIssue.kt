@@ -23,4 +23,8 @@ data class LibraryHealthIssue(
     val songId: Long? = null,
     val ignored: Boolean = false,
     val createdAt: Long = 0,
+    /** §4 bucket-specific payload as JSON; null = none. */
+    val detail: String? = null,
+    /** Epoch ms the finding was last raised. */
+    val detectedAt: Long = createdAt,
 )

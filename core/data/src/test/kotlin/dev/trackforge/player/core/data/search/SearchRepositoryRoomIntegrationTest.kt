@@ -33,7 +33,7 @@ class SearchRepositoryRoomIntegrationTest {
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        repository = DefaultSearchRepository(db.searchDao(), db.songDao(), db.folderDao())
+        repository = DefaultSearchRepository(db.searchDao(), db.songDao(), db.folderDao(), SearchIndexMaintainer(db))
         folderId = runBlocking { db.folderDao().upsert(Folder(rootId = 1, relPath = "")) }
     }
 

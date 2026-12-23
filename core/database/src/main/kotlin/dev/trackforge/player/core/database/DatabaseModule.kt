@@ -25,6 +25,9 @@ import dev.trackforge.player.core.database.dao.QueueDao
 import dev.trackforge.player.core.database.dao.RootDao
 import dev.trackforge.player.core.database.dao.SavedMixDao
 import dev.trackforge.player.core.database.dao.SearchDao
+import dev.trackforge.player.core.database.dao.SearchIndexDao
+import dev.trackforge.player.core.database.dao.SongCounterDao
+import dev.trackforge.player.core.database.dao.RecentHiddenDao
 import dev.trackforge.player.core.database.dao.SettingsDao
 import dev.trackforge.player.core.database.dao.SongDao
 import dev.trackforge.player.core.database.dao.StemDao
@@ -177,4 +180,13 @@ object DatabaseModule {
 
     @Provides
     fun provideHealthIgnoreDao(database: AppDatabase): HealthIgnoreDao = database.healthIgnoreDao()
+
+    @Provides
+    fun provideSearchIndexDao(database: AppDatabase): SearchIndexDao = database.searchIndexDao()
+
+    @Provides
+    fun provideSongCounterDao(database: AppDatabase): SongCounterDao = database.songCounterDao()
+
+    @Provides
+    fun provideRecentHiddenDao(database: AppDatabase): RecentHiddenDao = database.recentHiddenDao()
 }

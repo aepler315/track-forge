@@ -22,7 +22,10 @@ import dev.trackforge.player.core.data.playback.NativeLibraryPreload
 import dev.trackforge.player.core.data.scan.LibraryChangeWatcher
 import dev.trackforge.player.core.data.scan.LibraryScanTriggers
 import dev.trackforge.player.core.data.stats.StatsScheduler
+import dev.trackforge.player.core.data.search.SearchIndexMaintainer
+import dev.trackforge.player.core.data.tags.TagBackupStore
 import dev.trackforge.player.core.settings.SettingsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import dev.trackforge.player.core.data.maintenance.AppLogController
@@ -64,6 +67,10 @@ class TrackForgeApplication : Application(), Configuration.Provider {
 
     /** §19.15 Logging (BN-266): buffers redacted log lines while advanced.logging is on. */
     @Inject lateinit var appLog: AppLogController
+
+    @Inject lateinit var searchIndex: SearchIndexMaintainer
+
+    @Inject lateinit var tagBackups: TagBackupStore
 
     @Inject @ApplicationScope lateinit var appScope: CoroutineScope
 
@@ -110,6 +117,24 @@ class TrackForgeApplication : Application(), Configuration.Provider {
                 settings.purgeRemovedKeys()
             } catch (t: Throwable) {
                 Timber.e(t, "Purging removed settings failed")
+            }
+        }
+        // One-shot work the v13 migration leaves behind (BN-400): fill the search index, move tag
+        // backups to files. Both are no-ops once done, and both also run on first use.
+        appScope.launch {
+            try {
+                searchIndex.ensureBuilt()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "Building the search index failed")
+            }
+            try {
+                tagBackups.relocateLegacy()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "Moving tag backups to files failed")
             }
         }
         // §5 R5-04 availability reconcile + throttled scan-on-launch (quick, KEEP), and a

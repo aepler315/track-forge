@@ -27,8 +27,7 @@ object LibraryBrowse {
     }
 
     fun playCounts(stats: List<DailyStat>): Map<Long, Int> =
-        stats.mapNotNull { stat -> stat.songId?.let { it to stat.plays } }
-            .groupBy({ it.first }, { it.second })
+        stats.groupBy({ it.songId }, { it.plays })
             .mapValues { it.value.sum() }
 
     fun showPerTrackArtists(folder: Folder?, songs: List<Song>): Boolean {

@@ -19,4 +19,6 @@ data class Stem(
     /** §5 [R5-10] quick-diff identity at the last tag read; null = not recorded (pre-v11 row). */
     val fileSize: Long? = null,
     val fileMtime: Long? = null,
+    /** §6 per-stem offset in samples, written only by a manual nudge or an atomic lead-trim; null = none. */
+    val offsetSamples: Long? = null,
 )

@@ -16,6 +16,7 @@ class DefaultSearchRepository @Inject constructor(
     private val searchDao: SearchDao,
     private val songDao: SongDao,
     private val folderDao: FolderDao,
+    private val index: SearchIndexMaintainer,
 ) : SearchRepository {
 
     override suspend fun searchSongs(query: String, privateRevealed: Boolean): List<Song> {
@@ -23,14 +24,18 @@ class DefaultSearchRepository @Inject constructor(
         val tokens = folded.split(Regex("""\s+""")).map { it.filter(Char::isLetterOrDigit) }.filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return emptyList()
 
+        index.ensureBuilt()
         val folders = folderDao.getAll()
         val excludedFolderIds = excludedFolderIds(folders, FolderFlag.EXCL_SEARCH) +
             if (privateRevealed) emptySet() else excludedFolderIds(folders, FolderFlag.PRIVATE)
 
         // OR-of-prefix-tokens: AND semantics would drop items matching only some query words,
         // but §7's golden test expects those to rank *below* strong matches, not vanish.
-        val candidates = searchDao.searchSongCandidates(tokens.joinToString(" OR ") { "$it*" })
+        val candidates = searchDao.searchSongIds(tokens.joinToString(" OR ") { "$it*" })
             .filterNot { it.folderId in excludedFolderIds }
+            .map { it.songId }
+            .chunked(SearchIndexMaintainer.PAGE)
+            .flatMap { songDao.getByIds(it) }
 
         val strict = candidates
             .map { song -> song to tier(song, folded) }
@@ -73,7 +78,7 @@ class DefaultSearchRepository @Inject constructor(
             containsWholeWords(fold(song.genre ?: ""), query) ||
                 containsWholeWords(fold(song.composer ?: ""), query) ||
                 containsWholeWords(fold(song.comment ?: ""), query) -> 7
-            fold(song.fileName).contains(query) -> 8
+            fold(song.fileName).contains(query) || fold(song.relPath ?: "").contains(query) -> 8
             else -> 9
         }
     }

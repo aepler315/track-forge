@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
 import dev.trackforge.player.core.common.TagCandidate
 import dev.trackforge.player.core.common.TagFields
+import dev.trackforge.player.core.data.search.SearchIndexMaintainer
 import dev.trackforge.player.core.database.AppDatabase
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.settings.DefaultSettingsRepository
@@ -12,20 +13,27 @@ import dev.trackforge.player.core.settings.SettingsKeys
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class TagEditorRoomIntegrationTest {
 
+    @get:Rule
+    val temp = TemporaryFolder()
+
     private lateinit var db: AppDatabase
+    private lateinit var backups: TagBackupStore
 
     @Before
     fun setUp() {
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext(), AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
+        backups = TagBackupStore(db) { temp.root }
     }
 
     @After
@@ -38,7 +46,7 @@ class TagEditorRoomIntegrationTest {
         val songId = db.songDao().upsert(sample(title = "Original", artist = "A"))
         val settings = DefaultSettingsRepository(db.settingsDao())
         val lookup = RecordingLookup()
-        val editor = DefaultTagEditorRepository(db.songDao(), db.tagBackupDao(), settings, lookup)
+        val editor = DefaultTagEditorRepository(db.songDao(), backups, settings, lookup)
 
         editor.save(songId, TagFields(title = "Edited", artist = "B", album = "X"))
         val afterFirst = db.songDao().getById(songId)!!
@@ -46,7 +54,7 @@ class TagEditorRoomIntegrationTest {
         assertThat(editor.hasBackup(songId)).isTrue()
 
         editor.save(songId, TagFields(title = "Again", artist = "C"))
-        val blob = db.tagBackupDao().get(songId)!!.originalTagBlob
+        val blob = backups.read(songId)!!
         assertThat(TagFields.decode(blob).title).isEqualTo("Original")
         assertThat(db.songDao().getById(songId)!!.title).isEqualTo("Again")
 
@@ -62,7 +70,7 @@ class TagEditorRoomIntegrationTest {
         val songId = db.songDao().upsert(sample(title = "Original", artist = "A"))
         val editor = DefaultTagEditorRepository(
             db.songDao(),
-            db.tagBackupDao(),
+            backups,
             DefaultSettingsRepository(db.settingsDao()),
             RecordingLookup(),
             db.songTagValueDao(),
@@ -78,11 +86,35 @@ class TagEditorRoomIntegrationTest {
     }
 
     @Test
+    fun `an edit is searchable at once and the old title is not`() = runBlocking<Unit> {
+        val songId = db.songDao().upsert(sample(title = "Original"))
+        val index = SearchIndexMaintainer(db)
+        index.ensureBuilt()
+        val editor = DefaultTagEditorRepository(
+            db.songDao(), backups, DefaultSettingsRepository(db.settingsDao()), RecordingLookup(), searchIndex = index,
+        )
+        editor.save(songId, TagFields(title = "Edited"))
+        assertThat(db.searchDao().searchSongIds("edited*")).hasSize(1)
+        assertThat(db.searchDao().searchSongIds("original*")).isEmpty()
+    }
+
+    @Test
+    fun `a save whose backup cannot be written changes nothing`() = runBlocking<Unit> {
+        val songId = db.songDao().upsert(sample(title = "Original"))
+        val notADirectory = temp.newFile("blocked")
+        val editor = DefaultTagEditorRepository(
+            db.songDao(), TagBackupStore(db) { notADirectory }, DefaultSettingsRepository(db.settingsDao()), RecordingLookup(),
+        )
+        assertThat(runCatching { editor.save(songId, TagFields(title = "Edited")) }.isFailure).isTrue()
+        assertThat(db.songDao().getById(songId)!!.title).isEqualTo("Original")
+    }
+
+    @Test
     fun `backup is skipped when the setting is off`() = runBlocking {
         val songId = db.songDao().upsert(sample(title = "Original"))
         val settings = DefaultSettingsRepository(db.settingsDao())
         settings.setValue(SettingsKeys.BACKUP_TAGS_BEFORE_WRITE, "false")
-        val editor = DefaultTagEditorRepository(db.songDao(), db.tagBackupDao(), settings, RecordingLookup())
+        val editor = DefaultTagEditorRepository(db.songDao(), backups, settings, RecordingLookup())
 
         editor.save(songId, TagFields(title = "Edited"))
         assertThat(editor.hasBackup(songId)).isFalse()
@@ -98,7 +130,7 @@ class TagEditorRoomIntegrationTest {
         )
         val editor = DefaultTagEditorRepository(
             db.songDao(),
-            db.tagBackupDao(),
+            backups,
             DefaultSettingsRepository(db.settingsDao()),
             lookup,
         )

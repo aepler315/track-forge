@@ -16,4 +16,8 @@ data class PlaylistItem(
     val songId: Long?,
     val relPath: String,
     val position: Int,
+    /** §4 [R4-01] portable identity with [relPath] and [cueTrackNo]. Null = the path was never resolved to a song. */
+    val rootId: Long? = null,
+    /** 0 = not a cue child. */
+    val cueTrackNo: Int = 0,
 )

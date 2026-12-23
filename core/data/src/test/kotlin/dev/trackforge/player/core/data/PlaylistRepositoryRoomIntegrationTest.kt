@@ -174,4 +174,28 @@ class PlaylistRepositoryRoomIntegrationTest {
         assertThat(reimported.map { it.item.songId }).containsExactlyElementsIn(original.map { it.item.songId })
         assertThat(reimported.single().item.relPath).isEqualTo("Artist/Round Trip.flac")
     }
+
+    /** §4 [R4-01]: every way of adding a song stores its identity, not the name the caller passed. */
+    @Test
+    fun `items store the song's root, path and cue track`() = runBlocking<Unit> {
+        val id = repository.createPlaylist("Identity")
+        val songId = db.songDao().upsert(
+            Song(
+                folderId = 0, normKey = "a/album", fileName = "Album.flac", docUri = "doc://1", title = "T", artist = null,
+                albumArtist = null, album = null, rootId = 4, relPath = "A/Album.flac", cueTrackNo = 3,
+            ),
+        )
+        repository.addSong(id, songId, "Album.flac")
+        repository.addSongs(id, listOf(db.songDao().getById(songId)!!))
+        repository.addSong(id, null, "Missing.flac")
+        val imported = repository.importM3u8("Imported", "a/ALBUM.flac")
+
+        val items = db.playlistItemDao().getByPlaylist(id) + db.playlistItemDao().getByPlaylist(imported)
+        assertThat(items.map { listOf(it.songId, it.rootId, it.relPath, it.cueTrackNo) }).containsExactly(
+            listOf(songId, 4L, "A/Album.flac", 3),
+            listOf(songId, 4L, "A/Album.flac", 3),
+            listOf(null, null, "Missing.flac", 0),
+            listOf(songId, 4L, "A/Album.flac", 3),
+        ).inOrder()
+    }
 }
