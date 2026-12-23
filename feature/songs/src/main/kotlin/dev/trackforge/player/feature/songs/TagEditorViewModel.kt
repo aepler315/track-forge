@@ -91,7 +91,7 @@ class TagEditorViewModel @Inject constructor(
 
     fun applyCandidate(candidate: TagCandidate) {
         _uiState.update {
-            it.copy(fields = candidate.toFields(currentArt = it.fields.artSource), candidates = emptyList())
+            it.copy(fields = candidate.applyTo(it.fields), candidates = emptyList())
         }
     }
 }

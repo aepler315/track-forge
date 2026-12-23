@@ -13,6 +13,23 @@ object VariantMatching {
     val DEFAULT_INSTRUMENTAL_SUFFIXES = listOf(" (Instrumental)")
     val DEFAULT_STEMS_SUFFIXES = listOf(" (Stems)")
 
+    /**
+     * The scanner's audio extensions [R6-05]. The order is the "§8.2 format order" used by the
+     * duplicate-main tie-break ([R6-06], §5 R5-55).
+     */
+    val AUDIO_EXTENSIONS: List<String> = listOf(
+        "flac", "m4a", "mp4", "wav", "aif", "aiff", "aifc", "mp3",
+        "aac", "ogg", "oga", "opus", "wv", "ape", "dsf", "dff",
+    )
+
+    /**
+     * Extensions the scanner still ingests that [R6-05] does not list (BN-436). They are stripped
+     * too, so a `Song.wave` main keeps matching `Song (Instrumental).flac` until B2 settles the
+     * scanner's list against the plan. They sit after every listed format in [formatOrder].
+     */
+    val LEGACY_SCANNER_EXTENSIONS: List<String> = listOf("alac", "wave")
+    private val AUDIO_EXTENSION_SET = (AUDIO_EXTENSIONS + LEGACY_SCANNER_EXTENSIONS).toHashSet()
+
     private val LEADING_TRACK_NUMBER = Regex("""^\d{1,3}[\s.\-_]+""")
     private val TRAILING_PARENTHETICAL = Regex("""\s\(([^()]+)\)$""")
     private val WHITESPACE_RUN = Regex("""\s+""")
@@ -69,9 +86,20 @@ object VariantMatching {
         extractStemName(fileNameWithoutExtension)
             ?: fileNameWithoutExtension.trim().ifEmpty { fileNameWithoutExtension }
 
-    private fun stripExtension(fileName: String): String {
+    /**
+     * [R6-05]: strips the extension only when the text after the last `.` is an audio extension
+     * (case-insensitive), so `Live 5.15.flac` → `Live 5.15` and `Live 5.15` keeps its dot.
+     */
+    fun stripExtension(fileName: String): String {
         val dot = fileName.lastIndexOf('.')
-        return if (dot > 0) fileName.substring(0, dot) else fileName
+        if (dot <= 0) return fileName
+        return if (fileName.substring(dot + 1).lowercase() in AUDIO_EXTENSION_SET) fileName.substring(0, dot) else fileName
+    }
+
+    /** Position of [fileName]'s extension in the §8.2 format order; non-audio names sort last. */
+    fun formatOrder(fileName: String): Int {
+        val index = AUDIO_EXTENSIONS.indexOf(fileName.substringAfterLast('.', "").lowercase())
+        return if (index >= 0) index else AUDIO_EXTENSIONS.size
     }
 
     private fun stripOneTrailingSuffix(segment: String, suffixes: List<String>): String {

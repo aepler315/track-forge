@@ -52,6 +52,27 @@ data class TagCandidate(
     val artUrl: String? = null,
     val source: String = "musicbrainz",
 ) {
+    /**
+     * Applies this candidate on top of [current] [R15-29]: a field the candidate does not carry
+     * keeps the value the file already has. A provider that returns no genre must not blank the
+     * genre.
+     */
+    fun applyTo(current: TagFields): TagFields = TagFields(
+        title = title ?: current.title,
+        artist = artist ?: current.artist,
+        album = album ?: current.album,
+        albumArtist = albumArtist ?: current.albumArtist ?: artist,
+        trackNo = trackNo ?: current.trackNo,
+        trackTotal = trackTotal ?: current.trackTotal,
+        discNo = discNo ?: current.discNo,
+        year = year ?: current.year,
+        genre = genre ?: current.genre,
+        composer = composer ?: current.composer,
+        comment = comment ?: current.comment,
+        artSource = artUrl?.let { ArtSource.user(it) } ?: current.artSource,
+    )
+
+    /** The candidate alone, for a file with no tags yet. Prefer [applyTo] when values exist. */
     fun toFields(currentArt: String? = null): TagFields = TagFields(
         title = title,
         artist = artist,
