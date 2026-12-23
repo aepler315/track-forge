@@ -6,6 +6,7 @@ import com.google.common.truth.Truth.assertThat
 import dev.trackforge.player.core.data.scan.FileTreeEntry
 import dev.trackforge.player.core.data.scan.FileTreeSource
 import dev.trackforge.player.core.data.search.DefaultSearchRepository
+import dev.trackforge.player.core.data.search.SearchIndexMaintainer
 import dev.trackforge.player.core.database.AppDatabase
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.Root
@@ -59,7 +60,7 @@ class RootVisibilityRoomIntegrationTest {
                 override suspend fun listChildren(treeUri: String) = emptyList<FileTreeEntry>()
             },
         )
-        search = DefaultSearchRepository(db.searchDao(), db.songDao(), db.folderDao())
+        search = DefaultSearchRepository(db.searchDao(), db.songDao(), db.folderDao(), SearchIndexMaintainer(db))
     }
 
     @After

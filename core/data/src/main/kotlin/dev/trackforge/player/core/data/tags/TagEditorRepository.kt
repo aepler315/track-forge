@@ -4,10 +4,9 @@ import dev.trackforge.player.core.common.TagCandidate
 import dev.trackforge.player.core.common.TagFields
 import dev.trackforge.player.core.database.dao.SongDao
 import dev.trackforge.player.core.database.dao.SongTagValueDao
-import dev.trackforge.player.core.database.dao.TagBackupDao
+import dev.trackforge.player.core.data.search.SearchIndexMaintainer
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.model.SongTagValue
-import dev.trackforge.player.core.model.TagBackup
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.flow.first
@@ -29,38 +28,31 @@ interface TagEditorRepository {
 @Singleton
 class DefaultTagEditorRepository @Inject constructor(
     private val songDao: SongDao,
-    private val tagBackupDao: TagBackupDao,
+    private val backups: TagBackupStore,
     private val settings: SettingsRepository,
     private val lookup: MetadataLookup,
     /** §4 `song_tag_values` follow every edit of the scalar list columns (§5 [R5-28]; null in tests). */
     private val songTagValueDao: SongTagValueDao? = null,
+    private val searchIndex: SearchIndexMaintainer? = null,
 ) : TagEditorRepository {
 
     override suspend fun load(songId: Long): Song? = songDao.getById(songId)
 
-    override suspend fun hasBackup(songId: Long): Boolean = tagBackupDao.get(songId) != null
+    override suspend fun hasBackup(songId: Long): Boolean = backups.has(songId)
 
     override suspend fun save(songId: Long, fields: TagFields) {
         val song = songDao.getById(songId) ?: return
         val backupOn = settings.observeValue(SettingsKeys.BACKUP_TAGS_BEFORE_WRITE).first()
             .ifBlank { "true" }
             .toBooleanStrictOrNull() ?: true
-        if (backupOn && tagBackupDao.get(songId) == null) {
-            tagBackupDao.insertIfAbsent(
-                TagBackup(
-                    songId = songId,
-                    originalTagBlob = TagEditor.fromSong(song).encode(),
-                    createdAt = System.currentTimeMillis(),
-                ),
-            )
-        }
+        if (backupOn) backups.backUpOnce(song, TagEditor.fromSong(song).encode())
         writeSong(TagEditor.apply(song, fields))
     }
 
     override suspend fun restore(songId: Long): Boolean {
         val song = songDao.getById(songId) ?: return false
-        val backup = tagBackupDao.get(songId) ?: return false
-        val fields = runCatching { TagFields.decode(backup.originalTagBlob) }.getOrNull() ?: return false
+        val backup = backups.read(songId) ?: return false
+        val fields = runCatching { TagFields.decode(backup) }.getOrNull() ?: return false
         writeSong(TagEditor.apply(song, fields))
         return true
     }
@@ -69,6 +61,7 @@ class DefaultTagEditorRepository @Inject constructor(
     private suspend fun writeSong(song: Song) {
         songDao.upsert(song)
         songTagValueDao?.replaceForSong(song.id, SongTagValue.fromScalars(song))
+        searchIndex?.upsert(listOf(song.id))
     }
 
     override suspend fun fetch(query: TagFields): List<TagCandidate> = lookup.search(query)

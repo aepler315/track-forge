@@ -1,31 +1,26 @@
 package dev.trackforge.player.core.model
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
- * §4 / §15: original tag block stored once before the first editor write.
- * Restorable from the tag editor. [originalTagBlob] is the encoded tag-fields snapshot
- * (raw TagLib bytes land when that writer is vendored).
+ * §4 / §15: the original tags of a song, stored once before its first editor write. The payload is
+ * a file; this row is its metadata. [rootId], [relPath], [fileSize] and [fileMtime] are the file's
+ * identity at backup time.
  */
-@Entity(tableName = "tag_backups")
+@Entity(tableName = "tag_backups", indices = [Index("songId"), Index(value = ["rootId", "relPath"])])
 data class TagBackup(
-    @PrimaryKey val songId: Long,
-    val originalTagBlob: ByteArray,
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    /** Null (with [relPath]) when the song's identity was unresolved, or the song no longer existed. */
+    val rootId: Long?,
+    val relPath: String?,
+    val fileSize: Long,
+    val fileMtime: Long,
+    val songId: Long?,
+    /** Relative to `noBackupFilesDir`: `tag-backups/<uuid>.bin`. */
+    val blobPath: String,
+    val sha256: String,
+    val sizeBytes: Long,
     val createdAt: Long = 0,
-) {
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is TagBackup) return false
-        return songId == other.songId &&
-            createdAt == other.createdAt &&
-            originalTagBlob.contentEquals(other.originalTagBlob)
-    }
-
-    override fun hashCode(): Int {
-        var result = songId.hashCode()
-        result = 31 * result + originalTagBlob.contentHashCode()
-        result = 31 * result + createdAt.hashCode()
-        return result
-    }
-}
+)

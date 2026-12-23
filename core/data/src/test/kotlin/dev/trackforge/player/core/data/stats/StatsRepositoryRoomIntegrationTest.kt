@@ -8,6 +8,7 @@ import dev.trackforge.player.core.model.DailyStat
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.FolderFlag
 import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.model.SongCounter
 import dev.trackforge.player.core.settings.DefaultSettingsRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -120,7 +121,7 @@ class StatsRepositoryRoomIntegrationTest {
     }
 
     @Test
-    fun `rollupDay aggregates per-song and global rows and is idempotent`() = runBlocking {
+    fun `rollupDay aggregates per song and is idempotent`() = runBlocking {
         val songA = insertSong("A.flac", durationMs = 200_000)
         val songB = insertSong("B.flac", durationMs = 200_000)
         val dayStart = 1_000_000L
@@ -137,7 +138,7 @@ class StatsRepositoryRoomIntegrationTest {
         repository.rollupDay("2026-07-04", dayStart, dayEnd) // idempotent re-run
 
         val rows = db.dailyStatsDao().getByDate("2026-07-04")
-        assertThat(rows).hasSize(3) // song A, song B, global
+        assertThat(rows).hasSize(2) // song A, song B; no global row (§4)
 
         val rowA = rows.single { it.songId == songA }
         assertThat(rowA.plays).isEqualTo(2)
@@ -147,21 +148,32 @@ class StatsRepositoryRoomIntegrationTest {
         val rowB = rows.single { it.songId == songB }
         assertThat(rowB.plays).isEqualTo(0)
         assertThat(rowB.skips).isEqualTo(1)
+    }
 
-        val global = rows.single { it.songId == null }
-        assertThat(global.plays).isEqualTo(2)
-        assertThat(global.skips).isEqualTo(1)
-        assertThat(global.msListened).isEqualTo(330_000)
+    /** §7 [R7-12]: the counters move with the event, so nothing has to classify events later. */
+    @Test
+    fun `recording events keeps song_counters equal to a rebuild from play_events`() = runBlocking<Unit> {
+        val song = insertSong("A.flac", durationMs = 200_000)
+        repository.recordPlayEvent(PlayEventRequest(songId = song, startedAt = 100, msListened = 5_000, skippedAtMs = 5_000))
+        assertThat(db.songCounterDao().get(song)).isEqualTo(SongCounter(song, playCount = 0, skipCount = 1))
+
+        repository.recordPlayEvent(PlayEventRequest(songId = song, startedAt = 300, msListened = 150_000))
+        // Skipped after it counted: a play, not a skip ([R4-09]).
+        repository.recordPlayEvent(PlayEventRequest(songId = song, startedAt = 200, msListened = 150_000, skippedAtMs = 150_000))
+        val expected = SongCounter(song, playCount = 2, skipCount = 1, firstPlayedAt = 200, lastPlayedAt = 300)
+        assertThat(db.songCounterDao().get(song)).isEqualTo(expected)
+
+        db.songCounterDao().rebuildAll()
+        assertThat(db.songCounterDao().getAll()).containsExactly(expected)
     }
 
     @Test
-    fun `play counts by song are aggregated in SQL across days, ignoring global rows`() = runBlocking<Unit> {
+    fun `play counts by song are aggregated in SQL across days`() = runBlocking<Unit> {
         db.dailyStatsDao().insertAll(
             listOf(
-                DailyStat(date = "2026-07-01", songId = 1, plays = 2, msListened = 1, skips = 0),
-                DailyStat(date = "2026-07-02", songId = 1, plays = 3, msListened = 1, skips = 0),
-                DailyStat(date = "2026-07-02", songId = 2, plays = 1, msListened = 1, skips = 0),
-                DailyStat(date = "2026-07-02", songId = null, plays = 6, msListened = 3, skips = 0),
+                DailyStat(dateLocal = "2026-07-01", songId = 1, plays = 2, msListened = 1, skips = 0),
+                DailyStat(dateLocal = "2026-07-02", songId = 1, plays = 3, msListened = 1, skips = 0),
+                DailyStat(dateLocal = "2026-07-02", songId = 2, plays = 1, msListened = 1, skips = 0),
             ),
         )
         assertThat(repository.observePlayCountsBySong().first()).containsExactly(1L, 5, 2L, 1)

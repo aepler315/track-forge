@@ -7,6 +7,7 @@ import dev.trackforge.player.core.database.dao.StemDao
 import dev.trackforge.player.core.database.dao.StemRegistryDao
 import dev.trackforge.player.core.database.dao.StemSetDao
 import dev.trackforge.player.core.database.dao.VariantDao
+import dev.trackforge.player.core.data.search.SearchIndexMaintainer
 import dev.trackforge.player.core.data.scan.FileTreeEntry
 import dev.trackforge.player.core.data.scan.FileTreeSource
 import dev.trackforge.player.core.data.scan.TreeQueryException
@@ -47,6 +48,7 @@ class DefaultLibraryHealthRepository @Inject constructor(
     private val stemDao: StemDao,
     private val stemRegistryDao: StemRegistryDao,
     private val fileTreeSource: FileTreeSource,
+    private val searchIndex: SearchIndexMaintainer? = null,
 ) : LibraryHealthRepository {
     override fun observeIssues(): Flow<List<LibraryHealthIssue>> = libraryHealthDao.observeActive()
     override fun observeMissingSongs(): Flow<List<Song>> = songDao.observeMissing()
@@ -62,6 +64,7 @@ class DefaultLibraryHealthRepository @Inject constructor(
                 missing = false,
             ),
         )
+        searchIndex?.upsert(listOf(songId)) // the file name is indexed
     }
 
     override suspend fun rebindOrphan(issueId: Long, songId: Long) {

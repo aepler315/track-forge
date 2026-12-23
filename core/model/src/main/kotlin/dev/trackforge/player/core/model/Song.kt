@@ -13,6 +13,18 @@ import androidx.room.PrimaryKey
         Index("normKey"),
         Index("folderId"),
         Index("cueSourceSongId"),
+        // §18.10 [R18.10-02]: every §18.1 sort option has a backing index.
+        Index("titleSortKey"),
+        Index("artistSortKey"),
+        Index("albumArtistSortKey"),
+        Index("albumSortKey"),
+        Index("addedAt"),
+        Index("durationMs"),
+        Index("year"),
+        Index("rating"),
+        // §7 [R7-12]: tiers 1 and 2 are equality and range queries on the folded title.
+        Index("titleNorm"),
+        Index("artKey"),
     ],
 )
 data class Song(
@@ -93,4 +105,43 @@ data class Song(
      * null when absent. Seeds `practice_state.bpm` while that is unset; tap tempo overrides it.
      */
     val tagBpm: Float? = null,
+    // --- v13 (§4). Declared for the whole of M2; each column names the package that fills it. ---
+    /** §5 [R5-48] raw sort tags, null when the file has none. */
+    val titleSort: String? = null,
+    val artistSort: String? = null,
+    val albumArtistSort: String? = null,
+    val albumSort: String? = null,
+    /** §5 [R5-48] storable collation keys (`SortKeys`); null = not computed yet. */
+    val titleSortKey: String? = null,
+    val artistSortKey: String? = null,
+    val albumArtistSortKey: String? = null,
+    val albumSortKey: String? = null,
+    /** §7 [R7-12]: `SearchText.fold` of the resolved title; null = not computed yet. */
+    val titleNorm: String? = null,
+    /** §5 [R5-41], [R5-43]: values derived from the path. The `songs_resolved` view picks between these and the raw tags. */
+    val pathTitle: String? = null,
+    val pathArtist: String? = null,
+    val pathAlbum: String? = null,
+    val pathTrackNo: Int? = null,
+    /**
+     * §5 [R5-43]: [TagMaskField.bit] mask of the fields this song's effective folder mask disables.
+     * 0 while the scanner still applies the mask to the stored tags themselves.
+     */
+    val tagMaskEffective: Int = 0,
+    /** §15 art cache identity: content hash, and the source's size/mtime when it was hashed. */
+    val artKey: String? = null,
+    val artSourceSize: Long? = null,
+    val artSourceMtime: Long? = null,
+    /** §15 [R15-10] provider identifiers read from the file. */
+    val mbRecordingId: String? = null,
+    val mbTrackId: String? = null,
+    val mbReleaseId: String? = null,
+    val mbReleaseGroupId: String? = null,
+    val mbArtistId: String? = null,
+    val discogsReleaseId: String? = null,
+    val discTotal: Int? = null,
+    /** ISO-8601 partial date as tagged; [year] is derived from it. */
+    val releaseDate: String? = null,
+    /** §15 [R15-34]: the tag text was decoded with a guessed legacy encoding. */
+    val textEncodingGuessed: Boolean = false,
 )

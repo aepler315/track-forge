@@ -32,7 +32,7 @@ object AppMigrations {
      * All migrations from [FIRST_SHIPPED_SCHEMA_VERSION] up to [AppDatabase.VERSION],
      * ordered and contiguous.
      */
-    val ALL: Array<Migration> = arrayOf(Migration9To10, Migration10To11, Migration11To12)
+    val ALL: Array<Migration> = arrayOf(Migration9To10, Migration10To11, Migration11To12, Migration12To13)
 
     /**
      * Migrations from pre-v9 dev-build schemas onto [FIRST_SHIPPED_SCHEMA_VERSION]; each ends at

@@ -64,4 +64,7 @@ data class PlayEvent(
     /** §4.1 [R4.1-08]: a legacy row's null end reason derives from `skippedAtMs`. */
     val effectiveEndReason: PlayEndReason
         get() = endReason ?: if (skippedAtMs != null) PlayEndReason.SKIP else PlayEndReason.NATURAL
+
+    /** §4 [R4-09]: the dashboard skip. */
+    val isSkip: Boolean get() = !completed && effectiveEndReason == PlayEndReason.SKIP
 }

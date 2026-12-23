@@ -18,6 +18,9 @@ import dev.trackforge.player.core.database.dao.QueueDao
 import dev.trackforge.player.core.database.dao.RootDao
 import dev.trackforge.player.core.database.dao.SavedMixDao
 import dev.trackforge.player.core.database.dao.SearchDao
+import dev.trackforge.player.core.database.dao.SearchIndexDao
+import dev.trackforge.player.core.database.dao.SongCounterDao
+import dev.trackforge.player.core.database.dao.RecentHiddenDao
 import dev.trackforge.player.core.database.dao.SettingsDao
 import dev.trackforge.player.core.database.dao.SongDao
 import dev.trackforge.player.core.database.dao.StemDao
@@ -45,7 +48,9 @@ import dev.trackforge.player.core.model.QueueItem
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.SavedMix
 import dev.trackforge.player.core.model.SettingEntry
+import dev.trackforge.player.core.model.RecentHidden
 import dev.trackforge.player.core.model.Song
+import dev.trackforge.player.core.model.SongCounter
 import dev.trackforge.player.core.model.Stem
 import dev.trackforge.player.core.model.StemProfile
 import dev.trackforge.player.core.model.StemRegistryEntry
@@ -71,7 +76,7 @@ import dev.trackforge.player.core.model.VariantOverride
         PlaybackState::class,
         Playlist::class,
         PlaylistItem::class,
-        SongFts::class,
+        SearchIndexRow::class,
         PlayEvent::class,
         DailyStat::class,
         LibraryHealthIssue::class,
@@ -86,7 +91,10 @@ import dev.trackforge.player.core.model.VariantOverride
         SongTagValue::class,
         VariantOverride::class,
         HealthIgnore::class,
+        SongCounter::class,
+        RecentHidden::class,
     ],
+    views = [SongResolved::class],
     version = AppDatabase.VERSION,
     // Schema JSONs land in core/database/schemas/ (room.schemaLocation KSP arg). Every bump
     // must ship a real Migration registered in AppMigrations — enforced by AppMigrationsTest;
@@ -97,7 +105,7 @@ import dev.trackforge.player.core.model.VariantOverride
 abstract class AppDatabase : RoomDatabase() {
     companion object {
         /** Single source of truth for the schema version (annotation + migration gate test). */
-        const val VERSION = 12
+        const val VERSION = 13
     }
 
     abstract fun rootDao(): RootDao
@@ -127,4 +135,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun songTagValueDao(): SongTagValueDao
     abstract fun variantOverrideDao(): VariantOverrideDao
     abstract fun healthIgnoreDao(): HealthIgnoreDao
+    abstract fun searchIndexDao(): SearchIndexDao
+    abstract fun songCounterDao(): SongCounterDao
+    abstract fun recentHiddenDao(): RecentHiddenDao
 }

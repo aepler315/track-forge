@@ -11,6 +11,9 @@ interface SettingsDao {
     @Query("SELECT * FROM settings WHERE settingKey = :key")
     fun observe(key: String): Flow<SettingEntry?>
 
+    @Query("SELECT value FROM settings WHERE settingKey = :key")
+    suspend fun getValue(key: String): String?
+
     @Upsert
     suspend fun upsert(entry: SettingEntry)
 }

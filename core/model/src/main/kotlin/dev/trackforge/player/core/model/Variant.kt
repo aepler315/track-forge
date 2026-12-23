@@ -21,4 +21,12 @@ data class Variant(
     /** §5 [R5-10] quick-diff identity at the last tag read; null = not recorded (pre-v11 row). */
     val fileSize: Long? = null,
     val fileMtime: Long? = null,
+    /** §6 [R6-16]: cue TRACK number for a cue-sourced variant; 0 = a whole file. */
+    val cueTrackNo: Int = 0,
+    val rgTrackGain: Float? = null,
+    val rgTrackPeak: Float? = null,
+    /** §4 / §6 alignment offset in samples at the source rate; null = none. Populated from M3. */
+    val offsetSamples: Long? = null,
+    val offsetSource: OffsetSource? = null,
+    val offsetConfidence: Float? = null,
 )

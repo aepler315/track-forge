@@ -9,6 +9,7 @@ import dev.trackforge.player.core.common.StemPackDetector
 import dev.trackforge.player.core.common.VariantMatching
 import dev.trackforge.player.core.data.folders.VariantMapping
 import dev.trackforge.player.core.data.waveform.WaveformPregenerator
+import dev.trackforge.player.core.data.search.SearchIndexMaintainer
 import dev.trackforge.player.core.database.DefaultStemRegistry
 import dev.trackforge.player.core.database.dao.FolderDao
 import dev.trackforge.player.core.database.dao.LibraryHealthDao
@@ -20,6 +21,8 @@ import dev.trackforge.player.core.database.dao.StemRegistryDao
 import dev.trackforge.player.core.database.dao.StemSetDao
 import dev.trackforge.player.core.database.dao.VariantDao
 import dev.trackforge.player.core.model.CompilationMode
+import dev.trackforge.player.core.model.EffectiveFlags
+import dev.trackforge.player.core.model.EffectiveFlags.toFlagNode
 import dev.trackforge.player.core.model.Folder
 import dev.trackforge.player.core.model.HealthIssueType
 import dev.trackforge.player.core.model.LibraryHealthIssue
@@ -220,6 +223,8 @@ class FolderScanner @Inject constructor(
     private val songTagValueDao: SongTagValueDao? = null,
     /** §4 `folder_rules`: seeds regenerated folder rows so rules survive regeneration (null in tests). */
     private val folderRuleDao: FolderRuleDao? = null,
+    /** §7 `search_index` follows every song write (null in tests that do not search). */
+    private val searchIndex: SearchIndexMaintainer? = null,
 ) {
 
     /**
@@ -687,6 +692,7 @@ class FolderScanner @Inject constructor(
                 byIdentity.remove(key)
                 byIdentity[relPath to key.second] = child.copy(relPath = relPath, folderId = folder.id)
             }
+            searchIndex?.upsert(children.map { it.value.id }) // the path is indexed
         }
 
         seenIds += songId
@@ -715,6 +721,7 @@ class FolderScanner @Inject constructor(
         val id = upsertSong(song, existing)
         // §4 song_tag_values follow the scalar display columns in the same transaction (R5-28).
         songTagValueDao?.replaceForSong(id, values ?: SongTagValue.fromScalars(song.copy(id = id)))
+        searchIndex?.upsert(listOf(id))
         return id
     }
 
@@ -1293,7 +1300,7 @@ class FolderScanner @Inject constructor(
                 flagsRecursive = rule?.flagsRecursive ?: 0,
                 disabledTagFields = TagMaskJson.decode(rule?.tagMask),
                 compilationMode = rule?.compilationMode ?: CompilationMode.AUTO,
-            )
+            ).let { it.copy(effectiveFlags = EffectiveFlags.resolve(it.toFlagNode()) { id -> byId[id]?.toFlagNode() }) }
             val inserted = folderDao.upsert(folder)
             val id = if (inserted > 0) inserted else folderDao.findByRelPath(rootId, relPath)?.id ?: inserted
             val created = folder.copy(id = id)

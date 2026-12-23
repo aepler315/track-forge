@@ -49,6 +49,10 @@ interface SongDao {
     @Query("SELECT * FROM songs WHERE id = :id")
     suspend fun getById(id: Long): Song?
 
+    /** [ids] must stay under SQLite's 999 bind limit (API 26); callers chunk. */
+    @Query("SELECT * FROM songs WHERE id IN (:ids) ORDER BY id")
+    suspend fun getByIds(ids: List<Long>): List<Song>
+
     @Query("SELECT * FROM songs WHERE folderId = :folderId")
     suspend fun getByFolder(folderId: Long): List<Song>
 

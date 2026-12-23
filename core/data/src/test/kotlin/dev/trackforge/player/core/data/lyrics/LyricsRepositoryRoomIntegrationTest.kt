@@ -9,6 +9,7 @@ import dev.trackforge.player.core.data.scan.NullTagExtractor
 import dev.trackforge.player.core.data.scan.TagExtractor
 import dev.trackforge.player.core.data.scan.file
 import dev.trackforge.player.core.database.AppDatabase
+import dev.trackforge.player.core.model.Lyrics
 import dev.trackforge.player.core.model.LyricsSource
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.settings.DefaultSettingsRepository
@@ -176,6 +177,22 @@ class LyricsRepositoryRoomIntegrationTest {
         assertThat(fileTree.readBytes("main/Song.lrc")).isNull()
         assertThat(repo.observe(songId).first().lyrics!!.source).isEqualTo(LyricsSource.ONLINE)
         Unit
+    }
+
+    /** §4: one row per source. An explicit fetch is still what the user sees afterwards, as before v13. */
+    @Test
+    fun `a fetch over embedded lyrics is shown, keeps the embedded row, and owns the offset`() = runBlocking<Unit> {
+        val songId = db.songDao().upsert(sample(title = "T"))
+        db.lyricsDao().upsert(Lyrics(songId, LyricsSource.EMBEDDED, synced = false, body = "Embedded", offsetMs = 9))
+        val repo = DefaultLyricsRepository(
+            db.lyricsDao(), FakeFileTreeSource(mapOf("main" to listOf(file("main/Song.flac", "Song.flac")))),
+            NullTagExtractor(), DefaultSettingsRepository(db.settingsDao()), LrclibClient { _, _, _ -> "Online" to false },
+        )
+        repo.fetch(db.songDao().getById(songId)!!)
+        assertThat(repo.observe(songId).first().lyrics!!.body).isEqualTo("Online")
+        repo.setOffset(songId, 300)
+        assertThat(db.lyricsDao().getAll(songId).associate { it.source to it.offsetMs })
+            .containsExactly(LyricsSource.ONLINE, 300L, LyricsSource.EMBEDDED, 9L)
     }
 
     private fun sample(

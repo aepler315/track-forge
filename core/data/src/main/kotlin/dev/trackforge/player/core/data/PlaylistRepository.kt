@@ -21,6 +21,7 @@ interface PlaylistRepository {
     suspend fun renamePlaylist(playlistId: Long, name: String)
     suspend fun deletePlaylist(playlistId: Long)
 
+    /** [relPath] is stored only when [songId] is null or that song has no portable identity (§4 [R4-01]). */
     suspend fun addSong(playlistId: Long, songId: Long?, relPath: String)
     /** Adds a picker selection atomically, so retrying after a failure cannot duplicate a partial batch. */
     suspend fun addSongs(playlistId: Long, songs: List<Song>)

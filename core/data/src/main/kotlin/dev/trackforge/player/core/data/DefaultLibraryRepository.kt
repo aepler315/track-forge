@@ -21,6 +21,7 @@ import dev.trackforge.player.core.model.TagMaskJson
 import dev.trackforge.player.core.database.dao.FolderRuleDao
 import dev.trackforge.player.core.database.dao.SongTagValueDao
 import dev.trackforge.player.core.data.scan.RootAccess
+import dev.trackforge.player.core.data.search.SearchIndexMaintainer
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootAvailability
 import dev.trackforge.player.core.model.RootKeys
@@ -54,6 +55,7 @@ class DefaultLibraryRepository @Inject constructor(
     private val folderRuleDao: FolderRuleDao? = null,
     /** §4 song_tag_values have no foreign key: purged songs drop their rows here (null in tests). */
     private val songTagValueDao: SongTagValueDao? = null,
+    private val searchIndex: SearchIndexMaintainer? = null,
 ) : LibraryRepository {
     override fun observeRoots(): Flow<List<Root>> = rootDao.observeAll()
     override fun observeFoldersInRoot(rootId: Long): Flow<List<Folder>> = folderDao.observeByRoot(rootId)
@@ -156,10 +158,11 @@ class DefaultLibraryRepository @Inject constructor(
         }
         songTagValueDao?.deleteForSongs(songIds)
         songDao.deleteByIds(songIds)
+        searchIndex?.delete(songIds)
     }
 
     override suspend fun updateFolder(folder: Folder) {
-        folderDao.upsert(folder)
+        folderDao.updateRules(folder)
         writeFolderRule(folder)
     }
 

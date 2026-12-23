@@ -41,7 +41,7 @@ class DefaultStatsRepository @Inject constructor(
             (song.durationMs > 0 && request.msListened * 100 >= song.durationMs * thresholdPercent) ||
                 request.msListened >= thresholdMinutes * 60_000L
 
-        playEventDao.insert(
+        playEventDao.insertCounted(
             PlayEvent(
                 songId = request.songId,
                 startedAt = request.startedAt,
@@ -68,23 +68,19 @@ class DefaultStatsRepository @Inject constructor(
 
         val perSong = events.groupBy { it.songId }.map { (songId, songEvents) ->
             DailyStat(
-                date = date,
+                dateLocal = date,
                 songId = songId,
                 plays = songEvents.count { it.completed },
                 msListened = songEvents.sumOf { it.msListened },
-                skips = songEvents.count { it.skippedAtMs != null },
+                skips = songEvents.count { it.isSkip },
+                msInst = songEvents.sumOf { it.msInst },
+                msStems = songEvents.sumOf { it.msStems },
+                practiceMs = songEvents.sumOf { it.practiceMs },
             )
         }
-        val global = DailyStat(
-            date = date,
-            songId = null,
-            plays = events.count { it.completed },
-            msListened = events.sumOf { it.msListened },
-            skips = events.count { it.skippedAtMs != null },
-        )
 
         dailyStatsDao.deleteByDate(date)
-        dailyStatsDao.insertAll(perSong + global)
+        dailyStatsDao.insertAll(perSong)
     }
 
     override fun observeDailyStats(): Flow<List<DailyStat>> = dailyStatsDao.observeAll()

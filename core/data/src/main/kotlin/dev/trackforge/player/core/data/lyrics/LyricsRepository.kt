@@ -93,8 +93,7 @@ class DefaultLyricsRepository @Inject constructor(
         val got = lrclib.fetch(song.artist, song.title ?: song.fileName.substringBeforeLast('.'), song.album)
             ?: return null
         val (body, synced) = got
-        val row = Lyrics(song.id, LyricsSource.ONLINE, synced, body)
-        lyricsDao.upsert(row)
+        val row = lyricsDao.upsertShown(Lyrics(song.id, LyricsSource.ONLINE, synced, body))
         val saveSidecar = settings.observeValue(SettingsKeys.SAVE_LRC_SIDECAR).first()
             .ifBlank { "true" }.toBooleanStrictOrNull() ?: true
         if (saveSidecar) {
@@ -105,8 +104,8 @@ class DefaultLyricsRepository @Inject constructor(
     }
 
     override suspend fun setOffset(songId: Long, offsetMs: Long) {
-        if (lyricsDao.get(songId) == null) return
-        lyricsDao.setOffset(songId, offsetMs)
+        val shown = lyricsDao.get(songId) ?: return
+        lyricsDao.setOffset(songId, shown.source, offsetMs)
     }
 
     private fun lrcName(fileName: String): String = fileName.substringBeforeLast('.') + ".lrc"

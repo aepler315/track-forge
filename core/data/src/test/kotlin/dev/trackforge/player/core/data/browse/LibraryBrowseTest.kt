@@ -154,12 +154,11 @@ class LibraryBrowseTest {
     }
 
     @Test
-    fun `play counts skip global rollup rows`() {
+    fun `play counts sum a song across days`() {
         val counts = LibraryBrowse.playCounts(
             listOf(
-                DailyStat(date = "2026-01-01", songId = 1, plays = 3, msListened = 1, skips = 0),
-                DailyStat(date = "2026-01-01", songId = null, plays = 99, msListened = 1, skips = 0),
-                DailyStat(date = "2026-01-02", songId = 1, plays = 2, msListened = 1, skips = 0),
+                DailyStat(dateLocal = "2026-01-01", songId = 1, plays = 3, msListened = 1, skips = 0),
+                DailyStat(dateLocal = "2026-01-02", songId = 1, plays = 2, msListened = 1, skips = 0),
             ),
         )
         assertThat(counts).containsExactly(1L, 5)
