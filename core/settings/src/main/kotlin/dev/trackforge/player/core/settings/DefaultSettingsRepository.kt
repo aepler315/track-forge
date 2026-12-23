@@ -21,7 +21,11 @@ class DefaultSettingsRepository @Inject constructor(
         // R19-06: a setting removed by an amendment is ignored on read.
         if (SettingsRegistry.isRemoved(key)) return flowOf("")
         val def = SettingsRegistry.get(key)
-        val default = def?.defaultValue.orEmpty()
+        // R4-15 / R19-04: secrets never come from the settings table (read them from the
+        // SecretStore); a session-only row (R19.13-01) is never persisted.
+        if (def?.secret == true) return flowOf("")
+        if (def?.sessionOnly == true) return flowOf(def.defaultValue)
+        val default = def?.defaultValue ?: SettingsRegistry.internalDefaults[key].orEmpty()
         return settingsDao.observe(key).map { entry ->
             val raw = entry?.value ?: return@map default
             def?.migrateValue(raw) ?: raw
@@ -31,17 +35,26 @@ class DefaultSettingsRepository @Inject constructor(
     override suspend fun setValue(key: String, value: String) {
         if (SettingsRegistry.isRemoved(key)) return
         val def = SettingsRegistry.get(key)
+        // R4-15: a secret is never written to the settings table; R19.13-01: session-only.
+        if (def?.secret == true || def?.sessionOnly == true) return
         val sanitized = def?.let { SettingsSanitizer.sanitize(it, value) } ?: value
         settingsDao.upsert(SettingEntry(key, sanitized))
     }
 
     override suspend fun purgeRemovedKeys() {
-        // SettingsDao has no delete (P1 schema); blanking the row erases the value, and reads of
-        // removed keys are already ignored. Untouched when nothing is stored, so no table churn.
-        for (key in SettingsRegistry.purgeOnUpgrade) {
+        for (key in SettingsRegistry.purgeOnUpgrade) settingsDao.delete(key)
+    }
+
+    override suspend fun legacySecretValues(): Map<String, String> = buildMap {
+        for (key in SettingsRegistry.secretKeys) {
             val stored = settingsDao.observe(key).first()?.value ?: continue
-            if (stored.isNotEmpty()) settingsDao.upsert(SettingEntry(key, ""))
+            if (stored.isNotEmpty()) put(key, stored)
         }
+    }
+
+    override suspend fun eraseLegacySecret(key: String) {
+        require(SettingsRegistry.isSecret(key)) { "not a secret key: $key" }
+        settingsDao.delete(key)
     }
 
     override val instrumentalSuffixes: Flow<List<String>> =

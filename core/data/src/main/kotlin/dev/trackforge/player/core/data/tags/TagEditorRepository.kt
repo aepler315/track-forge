@@ -7,9 +7,6 @@ import dev.trackforge.player.core.database.dao.SongTagValueDao
 import dev.trackforge.player.core.data.search.SearchIndexMaintainer
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.model.SongTagValue
-import dev.trackforge.player.core.settings.SettingsKeys
-import dev.trackforge.player.core.settings.SettingsRepository
-import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -29,7 +26,6 @@ interface TagEditorRepository {
 class DefaultTagEditorRepository @Inject constructor(
     private val songDao: SongDao,
     private val backups: TagBackupStore,
-    private val settings: SettingsRepository,
     private val lookup: MetadataLookup,
     /** §4 `song_tag_values` follow every edit of the scalar list columns (§5 [R5-28]; null in tests). */
     private val songTagValueDao: SongTagValueDao? = null,
@@ -42,10 +38,8 @@ class DefaultTagEditorRepository @Inject constructor(
 
     override suspend fun save(songId: Long, fields: TagFields) {
         val song = songDao.getById(songId) ?: return
-        val backupOn = settings.observeValue(SettingsKeys.BACKUP_TAGS_BEFORE_WRITE).first()
-            .ifBlank { "true" }
-            .toBooleanStrictOrNull() ?: true
-        if (backupOn) backups.backUpOnce(song, TagEditor.fromSong(song).encode())
+        // §19.10 [R19.10-06]: unconditional; there is no setting for it (BN-448).
+        backups.backUpOnce(song, TagEditor.fromSong(song).encode())
         writeSong(TagEditor.apply(song, fields))
     }
 
