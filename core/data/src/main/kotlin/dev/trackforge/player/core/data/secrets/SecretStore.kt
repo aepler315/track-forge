@@ -35,7 +35,7 @@ import javax.inject.Singleton
  * `noBackupFilesDir/secrets/` (never in the `settings` table, outside Android Auto Backup and
  * device transfer). They never appear in settings JSON export (only "credential present", via
  * [CredentialPresence]), `.wsbak`, logs or settings-search previews: nothing here logs a value.
- * Only registry keys declared `secret` are accepted.
+ * Only registry keys declared `secret` and [SettingsRegistry.internalSecrets] are accepted.
  */
 interface SecretStore : CredentialPresence {
     suspend fun get(key: String): String?
@@ -175,13 +175,13 @@ class KeystoreSecretStore internal constructor(
 
     /** Call with [lock] held. */
     private fun refreshPresent(): Set<String> {
-        val set = SettingsRegistry.secretKeys.filterTo(mutableSetOf()) { fileFor(it).exists() }
+        val set = (SettingsRegistry.secretKeys + SettingsRegistry.internalSecrets).filterTo(mutableSetOf()) { fileFor(it).exists() }
         present.value = set
         return set
     }
 
     private fun checkKey(key: String) {
-        require(SettingsRegistry.isSecret(key)) { "not a secret setting: $key" }
+        require(SettingsRegistry.isSecret(key) || key in SettingsRegistry.internalSecrets) { "not a secret setting: $key" }
     }
 
     private fun fileFor(key: String) = File(dir, "$key.bin")

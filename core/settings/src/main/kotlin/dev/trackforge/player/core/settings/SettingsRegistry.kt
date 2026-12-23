@@ -73,6 +73,9 @@ object SettingsRegistry {
 
     fun isSecret(key: String): Boolean = key in secretKeys
 
+    /** SecretStore keys without a settings row: written by a sign-in flow, never exported or shown. */
+    val internalSecrets: Set<String> = setOf(SettingsKeys.PLEX_SESSION)
+
     /**
      * Removed keys whose stored value must be erased on upgrade (R19.10-02: the Genius secret).
      * Other removed keys are only ignored (R19-06), so their values stay available to a later

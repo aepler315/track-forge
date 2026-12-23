@@ -1,5 +1,6 @@
 package dev.trackforge.player.core.data.scan
 
+import dev.trackforge.player.core.data.plex.PlexUris
 import dev.trackforge.player.core.model.Root
 import java.net.URI
 import java.net.URLDecoder
@@ -15,8 +16,9 @@ object WatchPolicy {
 
     fun isGlobalWatchEnabled(raw: String): Boolean = raw != "false"
 
+    /** A Plex folder has no change events on this device (BN-460); a rescan picks changes up. */
     fun shouldWatch(globalEnabled: Boolean, root: Root): Boolean =
-        globalEnabled && root.enabled && root.watch
+        globalEnabled && root.enabled && root.watch && !PlexUris.isPlex(root.treeUri)
 
     fun watchableRoots(roots: List<Root>, globalEnabled: Boolean): List<Root> =
         roots.filter { shouldWatch(globalEnabled, it) }

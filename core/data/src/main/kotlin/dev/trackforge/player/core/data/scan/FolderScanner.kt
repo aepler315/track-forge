@@ -771,7 +771,7 @@ class FolderScanner @Inject constructor(
 
     private suspend fun extractTags(docUri: String, session: ScanSession): ExtractedTags? {
         session.tagReads++
-        return tagExtractor.extract(docUri)
+        return tagExtractor.extractForScan(docUri)
     }
 
     /**

@@ -1,5 +1,6 @@
 package dev.trackforge.player.core.data.waveform
 
+import dev.trackforge.player.core.data.plex.PlexUris
 import dev.trackforge.player.core.model.Song
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
@@ -25,6 +26,8 @@ class DefaultWaveformPregenerator @Inject constructor(
         val stereo = settings.observeValue(SettingsKeys.WAVEFORM_LR_SPLIT).first()
             .toBooleanStrictOrNull() ?: false
         for (song in songs) {
+            // Pre-generating would download the whole Plex library (BN-460); those stay on demand.
+            if (PlexUris.isPlex(song.docUri)) continue
             if (song.missing || song.excluded || song.isCueSource || song.docUri.isBlank()) continue
             try {
                 repository.loadPeaks(song, stereo)
