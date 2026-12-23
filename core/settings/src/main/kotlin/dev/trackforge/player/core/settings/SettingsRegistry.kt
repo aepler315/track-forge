@@ -12,12 +12,38 @@ object SettingsRegistry {
 
     /**
      * §19 "internal" keys: registry-declared state with no UI, excluded from settings search,
-     * included in JSON export. Values are opaque strings owned by their store.
+     * included in JSON export unless [deviceLocal]. Values are opaque strings owned by their store.
      */
     val internal: List<String> = listOf(
         SettingsKeys.ACTIVE_STEM_PROFILE_ID,
         SettingsKeys.SETUP_COMPLETED,
         "reverb.library",
+        // §19.11 / §4 [R4-10] [R19.11-04]: Clear history moves this watermark (epoch ms; blank =
+        // never cleared). Recently played reads it; play_events and stats are never deleted.
+        SettingsKeys.HISTORY_CLEARED_BEFORE,
+        // §4 daily_stats [R14-11]: the idempotent rollup job's persisted watermark (epoch ms).
+        SettingsKeys.STATS_ROLLUP_WATERMARK,
+        // §7 [R7-20] / §19.7: typed, versioned recent-searches list (RecentSearches codec).
+        SettingsKeys.RECENT_SEARCH_QUERIES,
+    )
+
+    /**
+     * [internal] keys that JSON export omits and import rejects (§19 types: internal keys are "included
+     * in export only where stated"). The watermarks describe this device's `play_events`, so an
+     * imported one would hide history or make the rollup skip days; recent searches are private.
+     */
+    val deviceLocal: Set<String> = setOf(
+        SettingsKeys.HISTORY_CLEARED_BEFORE,
+        SettingsKeys.STATS_ROLLUP_WATERMARK,
+        SettingsKeys.RECENT_SEARCH_QUERIES,
+    )
+
+    /**
+     * Defaults of the [internal] keys (string-encoded). Keys absent here default to blank.
+     * Kept beside [internal] so the settings inventory (R21.3-42) can assert them.
+     */
+    val internalDefaults: Map<String, String> = mapOf(
+        SettingsKeys.RECENT_SEARCH_QUERIES to RecentSearches.encode(emptyList()),
     )
 
     private val byKey: Map<String, SettingDefinition> = all.associateBy { it.key }
@@ -35,16 +61,24 @@ object SettingsRegistry {
         "meta.geniusKey",
         "library.instrumentalsRoot",
         "library.stemsRoot",
+        // §19.10 [R19.10-06]: tag backups before the first write are unconditional; the toggle
+        // became the always-on info row `meta.backupTagsInfo`.
+        "meta.backupTagsBeforeWrite",
     )
 
     fun isRemoved(key: String): Boolean = key in removed
+
+    /** §19 `secret` keys ([R19-04], [R4-15]): stored only in the Keystore-backed SecretStore. */
+    val secretKeys: Set<String> by lazy { all.filter { it.secret }.map { it.key }.toSet() }
+
+    fun isSecret(key: String): Boolean = key in secretKeys
 
     /**
      * Removed keys whose stored value must be erased on upgrade (R19.10-02: the Genius secret).
      * Other removed keys are only ignored (R19-06), so their values stay available to a later
      * migration (e.g. the old root pickers into typed Music roots).
      */
-    val purgeOnUpgrade: Set<String> = setOf("meta.geniusKey")
+    val purgeOnUpgrade: Set<String> = setOf("meta.geniusKey", "meta.backupTagsBeforeWrite")
 
     fun require(key: String): SettingDefinition =
         byKey[key] ?: error("Unknown setting key: $key")
@@ -219,6 +253,24 @@ object SettingsRegistry {
                 title = "Suffix matching rule",
                 summary = "Suffixes are matched per path segment (folder or file name), case-insensitively",
                 keywords = listOf("suffix", "segment", "matching"),
+            )
+            toggle(
+                key = SettingsKeys.DETECT_STEM_PACKS,
+                title = "Detect stem packs in main roots",
+                default = true,
+                summary = "On: a MAIN folder that looks like a stem pack is listed in Library Health instead of indexed as songs",
+                keywords = listOf("stem", "pack", "health", "main"),
+            )
+            // §19.2 per-item slider stored per instrumental / stem set as offsetSamples (§4); the
+            // registry row carries the range for the editor. "Unset" (scan estimate when
+            // confident, else 0) is the per-item null; 0 is the slider's neutral position.
+            slider(
+                key = SettingsKeys.VARIANT_OFFSET_NUDGE_MS,
+                title = "Variant offset nudge",
+                default = 0,
+                range = -2000..2000,
+                summary = "Per instrumental / stem set, ms; unset uses the scan estimate",
+                keywords = listOf("offset", "nudge", "sync", "latency", "variant"),
             )
             editor("variants.stemRegistry", "Stem Registry", summary = "Names, icons, colors, aliases", keywords = listOf("registry", "vocals", "drums", "bass"))
             dropdown(
@@ -530,17 +582,24 @@ object SettingsRegistry {
             )
             dropdown(
                 key = "ui.density",
-                title = "Per-tab density",
+                title = "Per-view density",
                 default = "comfortable",
                 options = listOf(opt("compact", "Compact"), opt("comfortable", "Comfortable"), opt("spacious", "Spacious")),
                 keywords = listOf("density", "list"),
             )
             dropdown(
                 key = "ui.gridColumns",
-                title = "Grid columns",
+                title = "Per-view grid columns",
                 default = "auto",
                 options = listOf(opt("auto", "Auto"), opt("2", "2"), opt("3", "3"), opt("4", "4")),
                 keywords = listOf("grid", "columns"),
+            )
+            toggle(
+                key = SettingsKeys.IGNORE_ARTICLES,
+                title = "Ignore leading articles",
+                default = true,
+                summary = "The / A / An stripped from sort keys; display text and search are unchanged",
+                keywords = listOf("articles", "the", "sort", "sorting"),
             )
             toggle("ui.fastScroll", "Fast scroll", default = true, keywords = listOf("fast", "scroll", "alpha"))
             toggle("ui.formatBadges", "Format badges", default = true, keywords = listOf("flac", "badge", "format"))
@@ -575,7 +634,13 @@ object SettingsRegistry {
             )
             toggle("ui.gestureLongPressMenu", "Gesture: long-press art quick menu", default = true, keywords = listOf("gesture", "long-press"))
             toggle("ui.gestureFineScrub", "Gesture: seekbar fine scrub", default = true, keywords = listOf("scrub", "seek"))
-            toggle("ui.lockScreenArt", "Lock screen art", default = true, keywords = listOf("lock screen", "art"))
+            toggle(
+                "ui.lockScreenArt",
+                "Artwork on system surfaces",
+                default = true,
+                summary = "Lock screen, notification and Android Auto art; private items always show generic art",
+                keywords = listOf("lock screen", "art", "notification", "artwork"),
+            )
             dropdown(
                 key = "ui.notificationSlot1",
                 title = "Notification custom slot 1",
@@ -683,7 +748,12 @@ object SettingsRegistry {
                 options = listOf(opt("id3v24", "ID3v2.4"), opt("id3v23", "ID3v2.3")),
                 keywords = listOf("id3", "tags", "write"),
             )
-            toggle("meta.backupTagsBeforeWrite", "Back up original tags before first write", default = true, keywords = listOf("backup", "tags"))
+            info(
+                key = "meta.backupTagsInfo",
+                title = "Back up original tags before first write",
+                summary = "Always on: the original tags of a file are saved before its first tag write",
+                keywords = listOf("backup", "tags", "restore"),
+            )
             toggle("meta.ratingWriteBack", "Rating write-back to tags", default = false, keywords = listOf("rating", "popm"))
             dropdown(
                 key = "meta.artWriteMode",
@@ -713,14 +783,37 @@ object SettingsRegistry {
             info(
                 key = "stats.exclusionsInfo",
                 title = "Folder & private exclusions",
-                summary = "EXCL_STATS folders and private/incognito sessions write no play events",
-                keywords = listOf("stats", "private", "exclude"),
+                // §14 [R14-17] [R14-18]: EXCL_STATS is a reversible query-time filter.
+                summary = "Private folders and incognito sessions write nothing. Plays in EXCL_STATS folders are still " +
+                    "recorded but hidden from stats and never scrobbled; turning the flag off shows them again. Plays dropped " +
+                    "by earlier versions are not recoverable",
+                keywords = listOf("stats", "private", "exclude", "incognito"),
+            )
+            info(
+                key = "stats.scrobbleEligibilityInfo",
+                title = "Scrobble eligibility",
+                summary = "Track longer than 30 s, at least min(50%, 4 min) of source time, once per load; never practice, " +
+                    "incognito, private or EXCL_STATS plays",
+                keywords = listOf("scrobble", "eligibility", "last.fm", "listenbrainz"),
             )
             toggle("stats.milestoneNotifications", "Milestone notifications", default = true, keywords = listOf("milestone", "badge"))
             toggle("stats.recapCards", "Recap cards", default = true, summary = "Monthly + yearly PNG share", keywords = listOf("recap", "share"))
             action("stats.export", "Export stats", summary = "CSV / JSON", keywords = listOf("export", "csv", "json"))
             action("stats.reset", "Reset stats", summary = "Confirm-gated", keywords = listOf("reset", "clear"))
+            action(
+                key = SettingsKeys.CLEAR_HISTORY,
+                title = "Clear history",
+                summary = "Empties Recently played; plays and stats are kept",
+                keywords = listOf("history", "recently played", "clear"),
+            )
             toggle("stats.nowPlayingBroadcast", "Now-playing broadcast (scrobblers)", default = false, keywords = listOf("scrobble", "broadcast"))
+            toggle(
+                key = "stats.scrobbleVariants",
+                title = "Scrobble instrumental/stems plays",
+                default = false,
+                summary = "Main plays are always eligible",
+                keywords = listOf("scrobble", "instrumental", "stems"),
+            )
             text("stats.listenBrainzToken", "ListenBrainz token", masked = true, keywords = listOf("listenbrainz", "scrobble"))
             text("stats.lastfmKey", "Last.fm API key", masked = true, keywords = listOf("lastfm", "last.fm"))
             text("stats.lastfmSecret", "Last.fm API secret", masked = true, keywords = listOf("lastfm", "secret"))
@@ -760,6 +853,13 @@ object SettingsRegistry {
                 options = headsetButtonOptions(),
                 keywords = listOf("headset", "button"),
             )
+            info(
+                key = "devices.buttonRemapLimitsInfo",
+                title = "Button remap limits",
+                summary = "Remapping applies only to raw headset hook / play-pause presses; firmware next/previous pass " +
+                    "through; long-press may be taken by the assistant",
+                keywords = listOf("headset", "button", "remap", "limits"),
+            )
             dropdown(
                 key = "devices.transientFocus",
                 title = "Transient focus loss",
@@ -780,7 +880,6 @@ object SettingsRegistry {
                     opt("albums", "Albums"),
                     opt("playlists", "Playlists"),
                     opt("songs", "Songs"),
-                    opt("folders", "Folders"),
                 ),
                 keywords = listOf("android auto", "browse"),
             )
@@ -788,6 +887,19 @@ object SettingsRegistry {
 
         // --- 19.13 Privacy ------------------------------------------------------
         section(SettingsSection.PRIVACY) {
+            // §19.13 / §16 [R19.13-01]: session-scoped, held in memory by the privacy controller.
+            add(
+                SettingDefinition(
+                    key = SettingsKeys.PRIVACY_REVEAL_PRIVATE,
+                    section = SettingsSection.PRIVACY,
+                    title = "Reveal private folders",
+                    keywords = listOf("reveal", "private", "show", "hidden"),
+                    type = SettingControlType.TOGGLE,
+                    defaultValue = "false",
+                    summary = "For this session only; also on the Music folders screen",
+                    sessionOnly = true,
+                ),
+            )
             editor(
                 key = "privacy.privateFoldersInfo",
                 title = "Private folders",
@@ -806,12 +918,31 @@ object SettingsRegistry {
                 key = "privacy.revealDuration",
                 title = "Reveal duration",
                 default = "until_close",
-                options = listOf(opt("until_close", "Until app close")),
-                keywords = listOf("reveal", "duration"),
+                options = listOf(
+                    opt("until_close", "Until app close"),
+                    opt("5", "5 min"),
+                    opt("15", "15 min"),
+                    opt("60", "60 min"),
+                ),
+                keywords = listOf("reveal", "duration", "timeout"),
+            )
+            info(
+                key = "privacy.threatModelInfo",
+                title = "Privacy threat model",
+                summary = "Hides content from someone briefly borrowing the device and from TrackForge's own external " +
+                    "surfaces; not from other apps, MediaStore or file access. Nothing is encrypted",
+                keywords = listOf("privacy", "threat", "security", "encryption"),
             )
             toggle("privacy.incognito", "Incognito session", default = false, keywords = listOf("incognito", "private"))
             toggle("privacy.autoIncognitoWhenRevealed", "Auto-incognito while private revealed", default = true, keywords = listOf("incognito", "private"))
             toggle("privacy.hideInRecents", "Hide in recents screen", default = false, keywords = listOf("recents", "flag_secure"))
+            toggle(
+                key = SettingsKeys.PRIVACY_BLOCK_SCREENSHOTS,
+                title = "Block screenshots",
+                default = false,
+                summary = "FLAG_SECURE on every screen",
+                keywords = listOf("screenshot", "flag_secure", "screen recording"),
+            )
         }
 
         // --- 19.14 Backup -------------------------------------------------------
@@ -820,14 +951,20 @@ object SettingsRegistry {
             multiSelect(
                 key = "backup.components",
                 title = "Components",
-                default = """["settings","database","playlists","stem_profiles","eq_presets","viz_presets"]""",
+                // §19.14 / §20 [R20-03]: component names map 1:1 to the .wsbak manifest.
+                default = """["settings","library_rules","ratings","stats","practice","stems","presets","output","lyrics","tag_backups","playlists"]""",
                 options = listOf(
                     opt("settings", "Settings"),
-                    opt("database", "Database (ratings/stats/practice)"),
-                    opt("playlists", "Playlists (m3u8 mirror)"),
-                    opt("stem_profiles", "Stem profiles"),
-                    opt("eq_presets", "EQ presets"),
-                    opt("viz_presets", "Visualizer presets"),
+                    opt("library_rules", "Library rules"),
+                    opt("ratings", "Ratings & favorites"),
+                    opt("stats", "Stats"),
+                    opt("practice", "Practice"),
+                    opt("stems", "Stems"),
+                    opt("presets", "Presets"),
+                    opt("output", "Output"),
+                    opt("lyrics", "Lyrics"),
+                    opt("tag_backups", "Tag backups"),
+                    opt("playlists", "Playlists"),
                 ),
                 keywords = listOf("backup", "components"),
             )
@@ -841,6 +978,13 @@ object SettingsRegistry {
             slider("backup.versionsKept", "Versions kept", default = 5, range = 1..20, keywords = listOf("versions", "rotation"))
             action("backup.now", "Back up now", keywords = listOf("backup", "now"))
             action("backup.restore", "Restore", summary = "Per-component restore picker", keywords = listOf("restore"))
+            info(
+                key = "backup.credentialsInfo",
+                title = "Credentials & system backup",
+                summary = "API keys and tokens are never backed up (re-enter them after a restore); Android system backup " +
+                    "holds only non-sensitive preferences; the art cache is never backed up",
+                keywords = listOf("backup", "credentials", "token", "auto backup"),
+            )
         }
 
         // --- 19.15 Advanced -----------------------------------------------------
@@ -1095,7 +1239,7 @@ object SettingsRegistry {
             ),
         )
 
-        private fun add(def: SettingDefinition) {
+        fun add(def: SettingDefinition) {
             out += def
         }
     }

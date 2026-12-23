@@ -20,6 +20,7 @@ import dev.trackforge.player.core.data.privacy.PrivacyController
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.playback.NativeLibraryPreload
 import dev.trackforge.player.core.data.scan.LibraryChangeWatcher
+import dev.trackforge.player.core.data.secrets.SecretStore
 import dev.trackforge.player.core.data.scan.LibraryScanTriggers
 import dev.trackforge.player.core.data.stats.StatsScheduler
 import dev.trackforge.player.core.data.search.SearchIndexMaintainer
@@ -64,6 +65,9 @@ class TrackForgeApplication : Application(), Configuration.Provider {
     @Inject lateinit var libraryChangeWatcher: LibraryChangeWatcher
 
     @Inject lateinit var settings: SettingsRepository
+
+    /** §4 [R4-15]: M1 plaintext secrets move out of the settings table at launch (M2-A4). */
+    @Inject lateinit var secretStore: SecretStore
 
     /** §19.15 Logging (BN-266): buffers redacted log lines while advanced.logging is on. */
     @Inject lateinit var appLog: AppLogController
@@ -117,6 +121,11 @@ class TrackForgeApplication : Application(), Configuration.Provider {
                 settings.purgeRemovedKeys()
             } catch (t: Throwable) {
                 Timber.e(t, "Purging removed settings failed")
+            }
+            try {
+                secretStore.migrateFromSettings(settings)
+            } catch (t: Throwable) {
+                Timber.e("Moving legacy secrets failed: %s", t.javaClass.simpleName)
             }
         }
         // One-shot work the v13 migration leaves behind (BN-400): fill the search index, move tag

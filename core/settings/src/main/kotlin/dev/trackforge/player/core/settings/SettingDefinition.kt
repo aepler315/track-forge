@@ -27,14 +27,28 @@ data class SettingDefinition(
      * "Deferred" label for every control type, so nothing silently does nothing.
      */
     val availability: SettingAvailability = SettingAvailability.Available,
-    /** Mask text input (API tokens). */
+    /**
+     * §19 `secret` type ([R19-04], [R4-15], [R19.10-01]): masked text whose value lives as
+     * Keystore AES-GCM ciphertext in the SecretStore (core:data), never in the `settings` table,
+     * JSON export, logs or settings-search previews. A secret row is a TEXT control with
+     * `masked = true`; [secret] reads the same flag.
+     */
     val masked: Boolean = false,
+    /**
+     * Session-scoped value ([R19.13-01]: Reveal private folders): held in memory by its owner,
+     * never persisted, never exported. The settings repository ignores writes to it.
+     */
+    val sessionOnly: Boolean = false,
     /**
      * Legacy stored values that map onto the current encoding (R19-06 "migrate its value"):
      * applied on read and on write, e.g. lyrics font size `m` → `16`.
      */
     val legacyValues: Map<String, String> = emptyMap(),
 ) {
+    /** §19 `secret` row ([R19-04]): stored outside the settings table. */
+    val secret: Boolean
+        get() = masked
+
     /** True when the control is interactive (availability = available). */
     val enabled: Boolean
         get() = availability == SettingAvailability.Available

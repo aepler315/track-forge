@@ -14,6 +14,9 @@ interface SettingsDao {
     @Query("SELECT value FROM settings WHERE settingKey = :key")
     suspend fun getValue(key: String): String?
 
+    @Query("DELETE FROM settings WHERE settingKey = :key")
+    suspend fun delete(key: String)
+
     @Upsert
     suspend fun upsert(entry: SettingEntry)
 }

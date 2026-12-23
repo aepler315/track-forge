@@ -12,8 +12,11 @@ class SettingsSanitizerTest {
     fun `multi-select keeps only known options as a JSON array`() {
         assertThat(sanitize("devices.androidAutoTabs", """["songs","bogus","albums","songs"]"""))
             .isEqualTo("""["songs","albums"]""")
+        assertThat(sanitize("devices.androidAutoTabs", "songs, playlists"))
+            .isEqualTo("""["songs","playlists"]""")
+        // §19.12 offers no Folders tab any more (BN-447).
         assertThat(sanitize("devices.androidAutoTabs", "songs, folders"))
-            .isEqualTo("""["songs","folders"]""")
+            .isEqualTo("""["songs"]""")
         assertThat(sanitize("devices.androidAutoTabs", """{"x":1}"""))
             .isEqualTo(SettingsRegistry.require("devices.androidAutoTabs").defaultValue)
     }

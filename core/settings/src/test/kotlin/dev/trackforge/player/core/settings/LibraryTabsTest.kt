@@ -3,6 +3,11 @@ package dev.trackforge.player.core.settings
 import com.google.common.truth.Truth.assertThat
 import org.junit.jupiter.api.Test
 
+/**
+ * §18.1 [R18.1-02] / §19.8 [R19.8-01]: at least one Library view stays visible (the last one
+ * cannot be hidden). §18.1 [R18.1-03] / §19.8 [R19.8-02]: legacy six-tab values are read without
+ * loss; folders, playlists and queue entries are ignored, never deleted.
+ */
 class LibraryTabsTest {
 
     @Test
@@ -102,6 +107,18 @@ class LibraryTabsTest {
             "songs", "artists", "albums", "folders", "playlists", "queue",
         ).inOrder()
         assertThat(tabs.filter { it.id != "songs" }.all { it.enabled }).isTrue()
+    }
+
+    /** R18.1-03 / R19.8-02: legacy ids survive a parse/encode round trip but never drive views. */
+    @Test
+    fun `legacy six-tab value keeps its non-view ids while only views reach the strip`() {
+        val legacy = """[{"id":"folders","on":true},{"id":"queue","on":true},{"id":"albums","on":false},""" +
+            """{"id":"songs","on":true},{"id":"playlists","on":true},{"id":"artists","on":true}]"""
+        val tabs = LibraryTabs.parse(legacy)
+        assertThat(LibraryTabs.libraryViews(tabs).map { it.id }).containsExactly("songs", "artists").inOrder()
+        assertThat(LibraryTabs.parse(LibraryTabs.encode(tabs)).map { it.id to it.enabled })
+            .containsExactlyElementsIn(tabs.map { it.id to it.enabled }).inOrder()
+        assertThat(tabs.filter { it.enabled }.map { it.id }).containsAtLeast("folders", "queue", "playlists")
     }
 
     @Test

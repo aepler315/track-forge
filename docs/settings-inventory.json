@@ -1,0 +1,2823 @@
+{
+  "format": "trackforge.settings-inventory",
+  "version": 1,
+  "plan": "trackforge-design-plan.md v1.1 §19",
+  "note": "Checked by core:settings SettingsInventoryTest (R21.3-42). Derived fields are rewritten with TF_WRITE_SETTINGS_INVENTORY=1; planRow, source and dispositions are hand-kept.",
+  "keys": [
+    {
+      "key": "library.musicRoots",
+      "section": "19.1",
+      "planRow": "Music roots",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.variantMapping",
+      "section": "19.1",
+      "planRow": "Variant mapping",
+      "type": "dropdown",
+      "default": "global",
+      "range": null,
+      "step": null,
+      "options": [
+        "global",
+        "per_root"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "library.runSetup",
+      "section": "19.1",
+      "planRow": "Run setup again",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.quickRescan",
+      "section": "19.1",
+      "planRow": "Quick rescan / Full rescan",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.fullRescan",
+      "section": "19.1",
+      "planRow": "Quick rescan / Full rescan",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.scanOnLaunch",
+      "section": "19.1",
+      "planRow": "Scan on launch",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.watchForChanges",
+      "section": "19.1",
+      "planRow": "Watch for changes",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.respectNoMedia",
+      "section": "19.1",
+      "planRow": "Respect .nomedia",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.ignorePatterns",
+      "section": "19.1",
+      "planRow": "Ignore patterns",
+      "type": "list-editor",
+      "default": "[]",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.minimumDurationFilterEnabled",
+      "section": "19.1",
+      "planRow": "Minimum duration filter",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.minimumDurationSeconds",
+      "section": "19.1",
+      "planRow": "Minimum duration filter",
+      "type": "slider",
+      "default": "0",
+      "range": "0..60",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.preferCueSplit",
+      "section": "19.1",
+      "planRow": "Prefer cue-split tracks",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.hideCueSource",
+      "section": "19.1",
+      "planRow": "Hide cue source file",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.cueSourcePrecedence",
+      "section": "19.1",
+      "planRow": "Cue source precedence",
+      "type": "dropdown",
+      "default": "sidecar",
+      "range": null,
+      "step": null,
+      "options": [
+        "sidecar",
+        "embedded"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "library.folderRules",
+      "section": "19.1",
+      "planRow": "Folder Rules",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.tagMask",
+      "section": "19.1",
+      "planRow": "Tag mask (per folder)",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.compilationDisplay",
+      "section": "19.1",
+      "planRow": "Default compilation display",
+      "type": "dropdown",
+      "default": "auto",
+      "range": null,
+      "step": null,
+      "options": [
+        "auto",
+        "always",
+        "never"
+      ],
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "library.health",
+      "section": "19.1",
+      "planRow": "Library Health",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.stemSilenceThresholdDb",
+      "section": "19.1",
+      "planRow": "Stem silence audit threshold",
+      "type": "slider",
+      "default": "-50",
+      "range": "-90..-20",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.stemSilenceMaxTrimSec",
+      "section": "19.1",
+      "planRow": "Stem silence audit max trim",
+      "type": "slider",
+      "default": "60",
+      "range": "1..300",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.stemSilenceScan",
+      "section": "19.1",
+      "planRow": "Scan stems for reclaimable silence",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "variants.startupMode",
+      "section": "19.2",
+      "planRow": "Startup variant mode",
+      "type": "dropdown",
+      "default": "resume",
+      "range": null,
+      "step": null,
+      "options": [
+        "resume",
+        "main"
+      ],
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "variants.missingBehavior",
+      "section": "19.2",
+      "planRow": "Missing variant behavior",
+      "type": "dropdown",
+      "default": "fallback_main",
+      "range": null,
+      "step": null,
+      "options": [
+        "fallback_main",
+        "skip"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "variants.indicator",
+      "section": "19.2",
+      "planRow": "Variant indicator",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "library.instrumentalSuffixes",
+      "section": "19.2",
+      "planRow": "Instrumental suffixes",
+      "type": "list-editor",
+      "default": "[\" (Instrumental)\"]",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.stemsSuffixes",
+      "section": "19.2",
+      "planRow": "Stems suffixes",
+      "type": "list-editor",
+      "default": "[\" (Stems)\"]",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "library.lenientIgnoreLeadingTrackNumbers",
+      "section": "19.2",
+      "planRow": "Lenient: ignore leading track numbers",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "variants.suffixRuleInfo",
+      "section": "19.2",
+      "planRow": "Instrumental suffixes",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "variants.detectStemPacks",
+      "section": "19.2",
+      "planRow": "Detect stem packs in main roots",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "variants.offsetNudgeMs",
+      "section": "19.2",
+      "planRow": "Variant offset nudge (per instrumental / stem set)",
+      "type": "slider",
+      "default": "0",
+      "range": "-2000..2000",
+      "step": "1",
+      "options": null,
+      "availability": "planned(M3)"
+    },
+    {
+      "key": "variants.stemRegistry",
+      "section": "19.2",
+      "planRow": "Stem Registry",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M3)"
+    },
+    {
+      "key": "variants.unknownStemAppearance",
+      "section": "19.2",
+      "planRow": "Unknown stem appearance",
+      "type": "dropdown",
+      "default": "generic",
+      "range": null,
+      "step": null,
+      "options": [
+        "generic"
+      ],
+      "availability": "planned(M3)"
+    },
+    {
+      "key": "variants.faderOrder",
+      "section": "19.2",
+      "planRow": "Fader order",
+      "type": "dropdown",
+      "default": "registry",
+      "range": null,
+      "step": null,
+      "options": [
+        "registry",
+        "file"
+      ],
+      "availability": "planned(M3)"
+    },
+    {
+      "key": "variants.enterStemsState",
+      "section": "19.2",
+      "planRow": "Enter-Stems state",
+      "type": "dropdown",
+      "default": "saved_else_flat",
+      "range": null,
+      "step": null,
+      "options": [
+        "saved_else_flat",
+        "always_flat"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "variants.soloMode",
+      "section": "19.2",
+      "planRow": "Solo mode",
+      "type": "dropdown",
+      "default": "additive",
+      "range": null,
+      "step": null,
+      "options": [
+        "additive",
+        "exclusive"
+      ],
+      "availability": "planned(M3)"
+    },
+    {
+      "key": "variants.stemProfiles",
+      "section": "19.2",
+      "planRow": "Stem profiles",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "variants.absentStemInfo",
+      "section": "19.2",
+      "planRow": "Stem profiles",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "variants.switchCrossfadeMs",
+      "section": "19.2",
+      "planRow": "Variant-switch crossfade",
+      "type": "slider",
+      "default": "30",
+      "range": "0..200",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.tapAction",
+      "section": "19.3",
+      "planRow": "Tap action on song",
+      "type": "dropdown",
+      "default": "play_in_context",
+      "range": null,
+      "step": null,
+      "options": [
+        "play_in_context",
+        "play_only",
+        "enqueue",
+        "ask"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "playback.playNextInsertion",
+      "section": "19.3",
+      "planRow": "Play-next insertion",
+      "type": "dropdown",
+      "default": "after_last_play_next",
+      "range": null,
+      "step": null,
+      "options": [
+        "after_last_play_next",
+        "immediate"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "playback.persistentQueue",
+      "section": "19.3",
+      "planRow": "Persistent queue",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.autoContinue",
+      "section": "19.3",
+      "planRow": "Auto-continue into context after queue",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.shuffleMode",
+      "section": "19.3",
+      "planRow": "Shuffle mode",
+      "type": "dropdown",
+      "default": "songs",
+      "range": null,
+      "step": null,
+      "options": [
+        "songs",
+        "album_blocks",
+        "artist_blocks",
+        "within_context"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "playback.antiRepeatWindow",
+      "section": "19.3",
+      "planRow": "Anti-repeat window",
+      "type": "slider",
+      "default": "32",
+      "range": "0..500",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.reshuffleOnWrap",
+      "section": "19.3",
+      "planRow": "Reshuffle on wrap",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.shuffleExclusionsInfo",
+      "section": "19.3",
+      "planRow": "Shuffle exclusions",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.repeat",
+      "section": "19.3",
+      "planRow": "Repeat",
+      "type": "dropdown",
+      "default": "off",
+      "range": null,
+      "step": null,
+      "options": [
+        "off",
+        "queue",
+        "one"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "playback.resumeOnLaunch",
+      "section": "19.3",
+      "planRow": "Resume on launch",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.longTrackMemory",
+      "section": "19.3",
+      "planRow": "Long-track position memory",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.longTrackThresholdMin",
+      "section": "19.3",
+      "planRow": "Long-track position memory",
+      "type": "slider",
+      "default": "10",
+      "range": "1..180",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.gapless",
+      "section": "19.3",
+      "planRow": "Gapless",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.crossfadeManualSec",
+      "section": "19.3",
+      "planRow": "Crossfade: manual / shuffle-advance / natural end",
+      "type": "slider",
+      "default": "0",
+      "range": "0..10",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.crossfadeShuffleSec",
+      "section": "19.3",
+      "planRow": "Crossfade: manual / shuffle-advance / natural end",
+      "type": "slider",
+      "default": "0",
+      "range": "0..10",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.crossfadeNaturalSec",
+      "section": "19.3",
+      "planRow": "Crossfade: manual / shuffle-advance / natural end",
+      "type": "slider",
+      "default": "0",
+      "range": "0..10",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.skipCrossfadeGapless",
+      "section": "19.3",
+      "planRow": "Skip crossfade on gapless albums & cue",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.silenceSkip",
+      "section": "19.3",
+      "planRow": "Silence skip",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.silenceThresholdDb",
+      "section": "19.3",
+      "planRow": "Silence skip",
+      "type": "slider",
+      "default": "-60",
+      "range": "-90..-20",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.silenceMaxTrimSec",
+      "section": "19.3",
+      "planRow": "Silence skip",
+      "type": "slider",
+      "default": "5",
+      "range": "0..30",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "playback.sleepTimerDefaults",
+      "section": "19.3",
+      "planRow": "Sleep timer defaults",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "audio.outputProfiles",
+      "section": "19.4",
+      "planRow": "Output profiles",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "audio.volumeInfo",
+      "section": "19.4",
+      "planRow": "Volume",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "audio.aaudioPerfMode",
+      "section": "19.4",
+      "planRow": "AAudio performance mode",
+      "type": "dropdown",
+      "default": "auto",
+      "range": null,
+      "step": null,
+      "options": [
+        "auto",
+        "low_latency",
+        "power_saving"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "audio.sampleRate",
+      "section": "19.4",
+      "planRow": "Sample rate",
+      "type": "dropdown",
+      "default": "match_source",
+      "range": null,
+      "step": null,
+      "options": [
+        "match_source",
+        "44100",
+        "48000",
+        "88200",
+        "96000",
+        "176400",
+        "192000"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "audio.engineRateCapInfo",
+      "section": "19.4",
+      "planRow": "Engine rate cap",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "audio.bitDepth",
+      "section": "19.4",
+      "planRow": "Bit depth",
+      "type": "dropdown",
+      "default": "auto",
+      "range": null,
+      "step": null,
+      "options": [
+        "auto",
+        "16",
+        "24",
+        "32f"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "audio.dither",
+      "section": "19.4",
+      "planRow": "Dither",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "audio.resamplerQuality",
+      "section": "19.4",
+      "planRow": "Resampler quality",
+      "type": "dropdown",
+      "default": "balanced",
+      "range": null,
+      "step": null,
+      "options": [
+        "fast",
+        "balanced",
+        "audiophile"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "audio.bufferSize",
+      "section": "19.4",
+      "planRow": "Buffer size",
+      "type": "dropdown",
+      "default": "auto",
+      "range": null,
+      "step": null,
+      "options": [
+        "auto",
+        "1x",
+        "2x",
+        "4x",
+        "8x"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "audio.replayGainMode",
+      "section": "19.4",
+      "planRow": "ReplayGain mode",
+      "type": "dropdown",
+      "default": "smart",
+      "range": null,
+      "step": null,
+      "options": [
+        "off",
+        "track",
+        "album",
+        "smart"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "audio.rgPreampDb",
+      "section": "19.4",
+      "planRow": "RG preamp / no-RG preamp",
+      "type": "slider",
+      "default": "0.0",
+      "range": "-15.0..15.0",
+      "step": "0.5",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "audio.noRgPreampDb",
+      "section": "19.4",
+      "planRow": "RG preamp / no-RG preamp",
+      "type": "slider",
+      "default": "0.0",
+      "range": "-15.0..15.0",
+      "step": "0.5",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "audio.clipProtection",
+      "section": "19.4",
+      "planRow": "Clip protection",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "audio.r128Support",
+      "section": "19.4",
+      "planRow": "R128 tag support",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "audio.limiter",
+      "section": "19.4",
+      "planRow": "Limiter",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "audio.limiterCeilingDb",
+      "section": "19.4",
+      "planRow": "Limiter",
+      "type": "slider",
+      "default": "-0.5",
+      "range": "-6.0..0.0",
+      "step": "0.1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "audio.processingChainInfo",
+      "section": "19.4",
+      "planRow": "Processing chain",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "eq.enabled",
+      "section": "19.5",
+      "planRow": "Equalizer",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "eq.bandEditor",
+      "section": "19.5",
+      "planRow": "Band editor",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "eq.spectrumOverlay",
+      "section": "19.5",
+      "planRow": "Spectrum overlay",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "eq.presets",
+      "section": "19.5",
+      "planRow": "EQ presets",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "reverb.enabled",
+      "section": "19.5",
+      "planRow": "Reverb",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "reverb.params",
+      "section": "19.5",
+      "planRow": "Reverb preset + params",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "practice.memory",
+      "section": "19.6",
+      "planRow": "Per-song practice memory",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "practice.tempoFineStep",
+      "section": "19.6",
+      "planRow": "Tempo fine step",
+      "type": "dropdown",
+      "default": "0.5",
+      "range": null,
+      "step": null,
+      "options": [
+        "0.5",
+        "1",
+        "2"
+      ],
+      "availability": "planned(M3)"
+    },
+    {
+      "key": "practice.formantPreserve",
+      "section": "19.6",
+      "planRow": "Formant preserve",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "practice.loopNudgeStep",
+      "section": "19.6",
+      "planRow": "Loop nudge step",
+      "type": "dropdown",
+      "default": "10",
+      "range": null,
+      "step": null,
+      "options": [
+        "5",
+        "10",
+        "25",
+        "50"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "practice.defaultLoopCount",
+      "section": "19.6",
+      "planRow": "Default loop count",
+      "type": "dropdown",
+      "default": "inf",
+      "range": null,
+      "step": null,
+      "options": [
+        "inf",
+        "2",
+        "4",
+        "8",
+        "16"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "practice.speedTrainerDefaults",
+      "section": "19.6",
+      "planRow": "Speed trainer defaults",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "practice.countInBars",
+      "section": "19.6",
+      "planRow": "Count-in bars",
+      "type": "dropdown",
+      "default": "1",
+      "range": null,
+      "step": null,
+      "options": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "practice.metronomeSound",
+      "section": "19.6",
+      "planRow": "Metronome sound / volume / visual flash",
+      "type": "dropdown",
+      "default": "woodblock",
+      "range": null,
+      "step": null,
+      "options": [
+        "woodblock",
+        "click",
+        "beep"
+      ],
+      "availability": "planned(M3)"
+    },
+    {
+      "key": "practice.metronomeVolume",
+      "section": "19.6",
+      "planRow": "Metronome sound / volume / visual flash",
+      "type": "slider",
+      "default": "80",
+      "range": "0..100",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "practice.metronomeFlash",
+      "section": "19.6",
+      "planRow": "Metronome sound / volume / visual flash",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M3)"
+    },
+    {
+      "key": "practice.tapTempoSavesBpm",
+      "section": "19.6",
+      "planRow": "Tap-tempo saves BPM",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "practice.waveformGeneration",
+      "section": "19.6",
+      "planRow": "Waveform generation",
+      "type": "dropdown",
+      "default": "on_demand",
+      "range": null,
+      "step": null,
+      "options": [
+        "on_demand",
+        "pregenerate"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "practice.waveformCacheMb",
+      "section": "19.6",
+      "planRow": "Waveform cache limit",
+      "type": "slider",
+      "default": "500",
+      "range": "50..2000",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "practice.waveformLrSplit",
+      "section": "19.6",
+      "planRow": "Waveform L/R split",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "practice.jumpBackSec",
+      "section": "19.6",
+      "planRow": "Jump-back amount",
+      "type": "slider",
+      "default": "5",
+      "range": "1..60",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "search.rankingInfo",
+      "section": "19.7",
+      "planRow": "Ranking / variant collapsing / folder exclusions",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "search.variantCollapsingInfo",
+      "section": "19.7",
+      "planRow": "Ranking / variant collapsing / folder exclusions",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "search.folderExclusionsInfo",
+      "section": "19.7",
+      "planRow": "Ranking / variant collapsing / folder exclusions",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "search.typoTolerance",
+      "section": "19.7",
+      "planRow": "Typo tolerance",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "search.diacriticFolding",
+      "section": "19.7",
+      "planRow": "Diacritic folding",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "search.indexFilenames",
+      "section": "19.7",
+      "planRow": "Index filenames",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "search.recentSearches",
+      "section": "19.7",
+      "planRow": "Recent searches",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "search.clearRecent",
+      "section": "19.7",
+      "planRow": "Recent searches",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "search.liveAsYouType",
+      "section": "19.7",
+      "planRow": "Live search-as-you-type",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "ui.theme",
+      "section": "19.8",
+      "planRow": "Theme",
+      "type": "dropdown",
+      "default": "system",
+      "range": null,
+      "step": null,
+      "options": [
+        "system",
+        "light",
+        "dark"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "ui.amoled",
+      "section": "19.8",
+      "planRow": "AMOLED true black",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.dynamicColor",
+      "section": "19.8",
+      "planRow": "Material You dynamic color",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.accentFromArt",
+      "section": "19.8",
+      "planRow": "Accent from album art",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "ui.libraryTabs",
+      "section": "19.8",
+      "planRow": "Library views",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.density",
+      "section": "19.8",
+      "planRow": "Per-view density / grid columns",
+      "type": "dropdown",
+      "default": "comfortable",
+      "range": null,
+      "step": null,
+      "options": [
+        "compact",
+        "comfortable",
+        "spacious"
+      ],
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "ui.gridColumns",
+      "section": "19.8",
+      "planRow": "Per-view density / grid columns",
+      "type": "dropdown",
+      "default": "auto",
+      "range": null,
+      "step": null,
+      "options": [
+        "auto",
+        "2",
+        "3",
+        "4"
+      ],
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "library.ignoreArticles",
+      "section": "19.8",
+      "planRow": "Ignore leading articles",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "ui.fastScroll",
+      "section": "19.8",
+      "planRow": "Fast scroll",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "ui.formatBadges",
+      "section": "19.8",
+      "planRow": "Format badges",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "ui.npVariantPill",
+      "section": "19.8",
+      "planRow": "NP: variant pill / tech readout / rating / favorite / secondary row / lyrics button / queue peek",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "ui.npTechReadout",
+      "section": "19.8",
+      "planRow": "NP: variant pill / tech readout / rating / favorite / secondary row / lyrics button / queue peek",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.npRating",
+      "section": "19.8",
+      "planRow": "NP: variant pill / tech readout / rating / favorite / secondary row / lyrics button / queue peek",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.npFavorite",
+      "section": "19.8",
+      "planRow": "NP: variant pill / tech readout / rating / favorite / secondary row / lyrics button / queue peek",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.npSecondaryRow",
+      "section": "19.8",
+      "planRow": "NP: variant pill / tech readout / rating / favorite / secondary row / lyrics button / queue peek",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.npLyricsButton",
+      "section": "19.8",
+      "planRow": "NP: variant pill / tech readout / rating / favorite / secondary row / lyrics button / queue peek",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.npQueuePeek",
+      "section": "19.8",
+      "planRow": "NP: variant pill / tech readout / rating / favorite / secondary row / lyrics button / queue peek",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.seekbarStyle",
+      "section": "19.8",
+      "planRow": "NP: seekbar style",
+      "type": "dropdown",
+      "default": "bar",
+      "range": null,
+      "step": null,
+      "options": [
+        "bar",
+        "waveform"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "ui.ambientVisualizer",
+      "section": "19.8",
+      "planRow": "NP: ambient visualizer",
+      "type": "dropdown",
+      "default": "off",
+      "range": null,
+      "step": null,
+      "options": [
+        "off",
+        "behind_art",
+        "full"
+      ],
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "ui.gestureArtSwipe",
+      "section": "19.8",
+      "planRow": "Gesture: art swipe prev-next",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.gestureDoubleTap",
+      "section": "19.8",
+      "planRow": "Gesture: double-tap art",
+      "type": "dropdown",
+      "default": "favorite",
+      "range": null,
+      "step": null,
+      "options": [
+        "favorite",
+        "play_pause",
+        "none"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "ui.gestureLongPressMenu",
+      "section": "19.8",
+      "planRow": "Gesture: long-press art quick menu",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.gestureFineScrub",
+      "section": "19.8",
+      "planRow": "Gesture: seekbar fine scrub",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.lockScreenArt",
+      "section": "19.8",
+      "planRow": "Artwork on system surfaces",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.notificationSlot1",
+      "section": "19.8",
+      "planRow": "Notification custom slots",
+      "type": "dropdown",
+      "default": "jump_back",
+      "range": null,
+      "step": null,
+      "options": [
+        "jump_back",
+        "favorite",
+        "variant_cycle",
+        "none"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "ui.notificationSlot2",
+      "section": "19.8",
+      "planRow": "Notification custom slots",
+      "type": "dropdown",
+      "default": "favorite",
+      "range": null,
+      "step": null,
+      "options": [
+        "jump_back",
+        "favorite",
+        "variant_cycle",
+        "none"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "ui.widgetOptions",
+      "section": "19.8",
+      "planRow": "Widget options",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.haptics",
+      "section": "19.8",
+      "planRow": "Haptics",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "ui.keepScreenOnPractice",
+      "section": "19.8",
+      "planRow": "Keep screen on in practice",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M3)"
+    },
+    {
+      "key": "viz.presetBrowser",
+      "section": "19.9",
+      "planRow": "Preset browser",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "viz.ambientOpacity",
+      "section": "19.9",
+      "planRow": "Ambient opacity",
+      "type": "slider",
+      "default": "25",
+      "range": "0..100",
+      "step": "1",
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "viz.autoCycle",
+      "section": "19.9",
+      "planRow": "Auto-cycle presets",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "viz.autoCycleIntervalSec",
+      "section": "19.9",
+      "planRow": "Auto-cycle presets",
+      "type": "slider",
+      "default": "60",
+      "range": "15..600",
+      "step": "1",
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "viz.beatTransitions",
+      "section": "19.9",
+      "planRow": "Beat-reactive transitions",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "viz.presetEditor",
+      "section": "19.9",
+      "planRow": "Preset editor",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "viz.fpsCap",
+      "section": "19.9",
+      "planRow": "FPS cap / Resolution scale",
+      "type": "dropdown",
+      "default": "60",
+      "range": null,
+      "step": null,
+      "options": [
+        "30",
+        "60",
+        "120"
+      ],
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "viz.resolutionScale",
+      "section": "19.9",
+      "planRow": "FPS cap / Resolution scale",
+      "type": "slider",
+      "default": "100",
+      "range": "50..100",
+      "step": "1",
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "viz.batterySaver",
+      "section": "19.9",
+      "planRow": "Battery saver behavior",
+      "type": "dropdown",
+      "default": "reduce",
+      "range": null,
+      "step": null,
+      "options": [
+        "reduce",
+        "off"
+      ],
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "viz.thermalFallback",
+      "section": "19.9",
+      "planRow": "Thermal auto-fallback",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "viz.photosensitivityInfo",
+      "section": "19.9",
+      "planRow": "Photosensitivity & reduced motion",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "viz.importPreset",
+      "section": "19.9",
+      "planRow": "Import / Export preset",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "viz.exportPreset",
+      "section": "19.9",
+      "planRow": "Import / Export preset",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "meta.musicBrainzInfo",
+      "section": "19.10",
+      "planRow": "MusicBrainz",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "meta.musicBrainzEnabled",
+      "section": "19.10",
+      "planRow": "MusicBrainz",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "meta.discogsToken",
+      "section": "19.10",
+      "planRow": "Discogs personal token",
+      "type": "secret",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "meta.lrclibEnabled",
+      "section": "19.10",
+      "planRow": "LRCLIB",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "meta.musixmatchKey",
+      "section": "19.10",
+      "planRow": "Musixmatch API key",
+      "type": "secret",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "meta.autoFetchLyrics",
+      "section": "19.10",
+      "planRow": "Auto-fetch lyrics",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "meta.saveLrcSidecar",
+      "section": "19.10",
+      "planRow": "Save fetched lyrics as .lrc sidecar",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "meta.syncedHighlight",
+      "section": "19.10",
+      "planRow": "Synced highlighting / tap-line-to-seek",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "meta.tapLineToSeek",
+      "section": "19.10",
+      "planRow": "Synced highlighting / tap-line-to-seek",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "meta.lyricsFontSize",
+      "section": "19.10",
+      "planRow": "Lyrics font size",
+      "type": "slider",
+      "default": "16",
+      "range": "12..32",
+      "step": "2",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "meta.legacyTextEncoding",
+      "section": "19.10",
+      "planRow": "Legacy text encoding",
+      "type": "dropdown",
+      "default": "auto",
+      "range": null,
+      "step": null,
+      "options": [
+        "auto",
+        "windows-1252",
+        "windows-1251",
+        "shift_jis",
+        "gbk",
+        "big5",
+        "euc-kr"
+      ],
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "meta.tagWriteFormat",
+      "section": "19.10",
+      "planRow": "Tag write format",
+      "type": "dropdown",
+      "default": "id3v24",
+      "range": null,
+      "step": null,
+      "options": [
+        "id3v24",
+        "id3v23"
+      ],
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "meta.backupTagsInfo",
+      "section": "19.10",
+      "planRow": "Back up original tags before first write",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "meta.ratingWriteBack",
+      "section": "19.10",
+      "planRow": "Rating write-back to tags",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "meta.artWriteMode",
+      "section": "19.10",
+      "planRow": "Art write mode",
+      "type": "dropdown",
+      "default": "embed",
+      "range": null,
+      "step": null,
+      "options": [
+        "embed",
+        "cover_jpg"
+      ],
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "stats.countThresholdPercent",
+      "section": "19.11",
+      "planRow": "Count threshold",
+      "type": "slider",
+      "default": "50",
+      "range": "1..100",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "stats.countThresholdMinutes",
+      "section": "19.11",
+      "planRow": "Count threshold",
+      "type": "slider",
+      "default": "4",
+      "range": "1..30",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "stats.exclusionsInfo",
+      "section": "19.11",
+      "planRow": "Folder & private exclusions",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "stats.scrobbleEligibilityInfo",
+      "section": "19.11",
+      "planRow": "Scrobble eligibility",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "stats.milestoneNotifications",
+      "section": "19.11",
+      "planRow": "Milestone notifications",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "stats.recapCards",
+      "section": "19.11",
+      "planRow": "Recap cards",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "stats.export",
+      "section": "19.11",
+      "planRow": "Export stats",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "stats.reset",
+      "section": "19.11",
+      "planRow": "Reset stats",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "stats.clearHistory",
+      "section": "19.11",
+      "planRow": "Clear history",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "stats.nowPlayingBroadcast",
+      "section": "19.11",
+      "planRow": "Now-playing broadcast (scrobblers)",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "stats.scrobbleVariants",
+      "section": "19.11",
+      "planRow": "Scrobble instrumental/stems plays",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "stats.listenBrainzToken",
+      "section": "19.11",
+      "planRow": "ListenBrainz token",
+      "type": "secret",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "stats.lastfmKey",
+      "section": "19.11",
+      "planRow": "Last.fm key / secret / connect",
+      "type": "secret",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "stats.lastfmSecret",
+      "section": "19.11",
+      "planRow": "Last.fm key / secret / connect",
+      "type": "secret",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "stats.lastfmConnect",
+      "section": "19.11",
+      "planRow": "Last.fm key / secret / connect",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "devices.perDeviceRules",
+      "section": "19.12",
+      "planRow": "Per-device rules",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "devices.pauseOnDisconnect",
+      "section": "19.12",
+      "planRow": "Pause on disconnect",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "devices.reconnectGraceSec",
+      "section": "19.12",
+      "planRow": "Reconnect grace",
+      "type": "slider",
+      "default": "15",
+      "range": "0..60",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "devices.buttonSingle",
+      "section": "19.12",
+      "planRow": "Button remap single/double/triple/long",
+      "type": "dropdown",
+      "default": "play_pause",
+      "range": null,
+      "step": null,
+      "options": [
+        "play_pause",
+        "next",
+        "previous",
+        "jump_back",
+        "variant_cycle",
+        "favorite",
+        "none"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "devices.buttonDouble",
+      "section": "19.12",
+      "planRow": "Button remap single/double/triple/long",
+      "type": "dropdown",
+      "default": "next",
+      "range": null,
+      "step": null,
+      "options": [
+        "play_pause",
+        "next",
+        "previous",
+        "jump_back",
+        "variant_cycle",
+        "favorite",
+        "none"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "devices.buttonTriple",
+      "section": "19.12",
+      "planRow": "Button remap single/double/triple/long",
+      "type": "dropdown",
+      "default": "previous",
+      "range": null,
+      "step": null,
+      "options": [
+        "play_pause",
+        "next",
+        "previous",
+        "jump_back",
+        "variant_cycle",
+        "favorite",
+        "none"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "devices.buttonLong",
+      "section": "19.12",
+      "planRow": "Button remap single/double/triple/long",
+      "type": "dropdown",
+      "default": "none",
+      "range": null,
+      "step": null,
+      "options": [
+        "play_pause",
+        "next",
+        "previous",
+        "jump_back",
+        "variant_cycle",
+        "favorite",
+        "none"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "devices.buttonRemapLimitsInfo",
+      "section": "19.12",
+      "planRow": "Button remap limits",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "devices.transientFocus",
+      "section": "19.12",
+      "planRow": "Transient focus loss",
+      "type": "dropdown",
+      "default": "duck",
+      "range": null,
+      "step": null,
+      "options": [
+        "duck",
+        "pause"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "devices.duckLevelDb",
+      "section": "19.12",
+      "planRow": "Duck level",
+      "type": "slider",
+      "default": "-12",
+      "range": "-30..0",
+      "step": "1",
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "devices.resumeAfterInterruption",
+      "section": "19.12",
+      "planRow": "Resume after interruption / after call",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "devices.resumeAfterCall",
+      "section": "19.12",
+      "planRow": "Resume after interruption / after call",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "devices.androidAuto",
+      "section": "19.12",
+      "planRow": "Android Auto",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "devices.androidAutoTabs",
+      "section": "19.12",
+      "planRow": "Android Auto",
+      "type": "multi-select",
+      "default": "[\"artists\",\"albums\",\"playlists\",\"songs\"]",
+      "range": null,
+      "step": null,
+      "options": [
+        "artists",
+        "albums",
+        "playlists",
+        "songs"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "privacy.revealPrivate",
+      "section": "19.13",
+      "planRow": "Reveal private folders",
+      "type": "session-toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "privacy.privateFoldersInfo",
+      "section": "19.13",
+      "planRow": "Private folders",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "privacy.revealMethod",
+      "section": "19.13",
+      "planRow": "Reveal method",
+      "type": "dropdown",
+      "default": "session",
+      "range": null,
+      "step": null,
+      "options": [
+        "session",
+        "biometric"
+      ],
+      "availability": "available"
+    },
+    {
+      "key": "privacy.autoHideOnScreenOff",
+      "section": "19.13",
+      "planRow": "Auto-hide on screen off",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "privacy.revealDuration",
+      "section": "19.13",
+      "planRow": "Reveal duration",
+      "type": "dropdown",
+      "default": "until_close",
+      "range": null,
+      "step": null,
+      "options": [
+        "until_close",
+        "5",
+        "15",
+        "60"
+      ],
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "privacy.threatModelInfo",
+      "section": "19.13",
+      "planRow": "Privacy threat model",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "privacy.incognito",
+      "section": "19.13",
+      "planRow": "Incognito session",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "privacy.autoIncognitoWhenRevealed",
+      "section": "19.13",
+      "planRow": "Auto-incognito while private revealed",
+      "type": "toggle",
+      "default": "true",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "privacy.hideInRecents",
+      "section": "19.13",
+      "planRow": "Hide in recents screen",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "privacy.blockScreenshots",
+      "section": "19.13",
+      "planRow": "Block screenshots",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "backup.folder",
+      "section": "19.14",
+      "planRow": "Backup folder",
+      "type": "folder-picker",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "backup.components",
+      "section": "19.14",
+      "planRow": "Components",
+      "type": "multi-select",
+      "default": "[\"settings\",\"library_rules\",\"ratings\",\"stats\",\"practice\",\"stems\",\"presets\",\"output\",\"lyrics\",\"tag_backups\",\"playlists\"]",
+      "range": null,
+      "step": null,
+      "options": [
+        "settings",
+        "library_rules",
+        "ratings",
+        "stats",
+        "practice",
+        "stems",
+        "presets",
+        "output",
+        "lyrics",
+        "tag_backups",
+        "playlists"
+      ],
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "backup.schedule",
+      "section": "19.14",
+      "planRow": "Schedule",
+      "type": "dropdown",
+      "default": "off",
+      "range": null,
+      "step": null,
+      "options": [
+        "off",
+        "daily",
+        "weekly"
+      ],
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "backup.versionsKept",
+      "section": "19.14",
+      "planRow": "Versions kept",
+      "type": "slider",
+      "default": "5",
+      "range": "1..20",
+      "step": "1",
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "backup.now",
+      "section": "19.14",
+      "planRow": "Back up now / Restore",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "backup.restore",
+      "section": "19.14",
+      "planRow": "Back up now / Restore",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M4)"
+    },
+    {
+      "key": "backup.credentialsInfo",
+      "section": "19.14",
+      "planRow": "Credentials & system backup",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "advanced.rebuildSearchIndex",
+      "section": "19.15",
+      "planRow": "Rebuild search index / Verify & vacuum DB / Clear waveform cache / Clear art cache",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "advanced.vacuumDb",
+      "section": "19.15",
+      "planRow": "Rebuild search index / Verify & vacuum DB / Clear waveform cache / Clear art cache",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "advanced.clearWaveformCache",
+      "section": "19.15",
+      "planRow": "Rebuild search index / Verify & vacuum DB / Clear waveform cache / Clear art cache",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "advanced.clearArtCache",
+      "section": "19.15",
+      "planRow": "Rebuild search index / Verify & vacuum DB / Clear waveform cache / Clear art cache",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "advanced.logging",
+      "section": "19.15",
+      "planRow": "Logging",
+      "type": "toggle",
+      "default": "false",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "advanced.exportLogs",
+      "section": "19.15",
+      "planRow": "Logging",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "advanced.experimental",
+      "section": "19.15",
+      "planRow": "Experimental flags",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "advanced.batteryOptimization",
+      "section": "19.15",
+      "planRow": "Battery optimization helper",
+      "type": "action",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "planned(M2)"
+    },
+    {
+      "key": "advanced.midi",
+      "section": "19.15",
+      "planRow": "**MIDI (DEFERRED)**",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "deferred"
+    },
+    {
+      "key": "about.appVersion",
+      "section": "19.16",
+      "planRow": "App version",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "about.ffmpegNotice",
+      "section": "19.16",
+      "planRow": "FFmpeg notice",
+      "type": "info",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "about.licenses",
+      "section": "19.16",
+      "planRow": "Open-source licenses",
+      "type": "editor",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "available"
+    },
+    {
+      "key": "variants.activeStemProfileId",
+      "section": "19.2",
+      "planRow": "Global profile (all songs)",
+      "type": "internal",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "internal"
+    },
+    {
+      "key": "setup.completed",
+      "section": "internal",
+      "planRow": null,
+      "source": "§18.0 [R18.0-01]: set once Setup is finished or skipped",
+      "type": "internal",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "internal"
+    },
+    {
+      "key": "reverb.library",
+      "section": "internal",
+      "planRow": null,
+      "source": "§4 reverb_presets: settings JSON `reverb.library` (§12)",
+      "type": "internal",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "internal"
+    },
+    {
+      "key": "history.clearedBefore",
+      "section": "19.11",
+      "planRow": "`history.clearedBefore`",
+      "type": "internal",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "internal"
+    },
+    {
+      "key": "stats.rollupWatermark",
+      "section": "internal",
+      "planRow": null,
+      "source": "§4 daily_stats: idempotent watermark-based rollup job (R14-11)",
+      "type": "internal",
+      "default": "",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "internal"
+    },
+    {
+      "key": "search.recentQueries",
+      "section": "19.7",
+      "planRow": "Recent searches",
+      "type": "internal",
+      "default": "{\"version\":1,\"queries\":[]}",
+      "range": null,
+      "step": null,
+      "options": null,
+      "availability": "internal"
+    }
+  ],
+  "dispositions": [
+    {
+      "section": "19.1",
+      "planRow": "Folder compilation mode (per folder)",
+      "disposition": "per-item value in folder_rules.compilationMode (§4); payload of library.folderRules"
+    },
+    {
+      "section": "19.4",
+      "planRow": "Output latency offset (per output profile)",
+      "disposition": "per-item value latencyOffsetMs of each output profile (§4); payload of audio.outputProfiles"
+    },
+    {
+      "section": "19.5",
+      "planRow": "EQ preamp",
+      "disposition": "slider inside the band editor; payload of eq.bandEditor"
+    },
+    {
+      "section": "19.5",
+      "planRow": "Reverb decay",
+      "disposition": "slider inside the reverb editor; payload of reverb.params"
+    },
+    {
+      "section": "19.5",
+      "planRow": "Reverb size",
+      "disposition": "slider inside the reverb editor; payload of reverb.params"
+    },
+    {
+      "section": "19.5",
+      "planRow": "Reverb pre-delay",
+      "disposition": "slider inside the reverb editor; payload of reverb.params"
+    },
+    {
+      "section": "19.5",
+      "planRow": "Reverb damping",
+      "disposition": "slider inside the reverb editor; payload of reverb.params"
+    },
+    {
+      "section": "19.5",
+      "planRow": "Reverb diffusion",
+      "disposition": "slider inside the reverb editor; payload of reverb.params"
+    },
+    {
+      "section": "19.5",
+      "planRow": "Reverb wet / dry",
+      "disposition": "sliders inside the reverb editor; payload of reverb.params"
+    },
+    {
+      "section": "19.5",
+      "planRow": "Reverb wet low-cut",
+      "disposition": "slider inside the reverb editor; payload of reverb.params"
+    },
+    {
+      "section": "19.5",
+      "planRow": "Reverb presets",
+      "disposition": "Save as / rename / delete live in the reverb editor; presets stored in internal reverb.library; payload of reverb.params"
+    },
+    {
+      "section": "19.10",
+      "planRow": "~~Genius API key~~",
+      "disposition": "REMOVED: meta.geniusKey is in SettingsRegistry.removed and purged on upgrade (R19.10-02)"
+    },
+    {
+      "section": "19.12",
+      "planRow": "· Auto-resume on connect",
+      "disposition": "rule field autoResume; payload of devices.perDeviceRules"
+    },
+    {
+      "section": "19.12",
+      "planRow": "· Autoplay on connect",
+      "disposition": "rule fields autoplay + cdmAssociationId; payload of devices.perDeviceRules"
+    },
+    {
+      "section": "19.12",
+      "planRow": "· Start source",
+      "disposition": "rule fields startSource + startPlaylistId; payload of devices.perDeviceRules"
+    },
+    {
+      "section": "19.12",
+      "planRow": "· Profile binding",
+      "disposition": "rule field profileKey; payload of devices.perDeviceRules"
+    },
+    {
+      "section": "19.12",
+      "planRow": "· Volume preset",
+      "disposition": "rule field volumePercent; payload of devices.perDeviceRules"
+    },
+    {
+      "section": "19.12",
+      "planRow": "· Connect delay",
+      "disposition": "rule field connectDelayMs (0-5000 ms, migrated from delaySec); payload of devices.perDeviceRules"
+    }
+  ]
+}

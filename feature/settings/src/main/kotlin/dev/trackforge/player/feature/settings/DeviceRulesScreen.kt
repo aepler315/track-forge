@@ -242,7 +242,7 @@ private fun DeviceRuleEditor(
             Text("Connect delay: ${draft.delaySec}s", modifier = Modifier.padding(top = 12.dp))
             Slider(
                 value = draft.delaySec.toFloat(),
-                onValueChange = { draft = draft.copy(delaySec = it.roundToInt()) },
+                onValueChange = { draft = draft.copy(connectDelayMs = it.roundToInt() * 1_000) },
                 valueRange = 0f..5f,
                 steps = 4,
             )
