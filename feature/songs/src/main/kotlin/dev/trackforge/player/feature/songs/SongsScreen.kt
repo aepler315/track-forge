@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
@@ -58,7 +59,8 @@ fun SongsScreen(
     val uiState by viewModel.uiState.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
     var menuSong by remember { mutableStateOf<Song?>(null) }
-    var editingSongId by remember { mutableStateOf<Long?>(null) }
+    // §18.0a [R18.0a-04]: an open tag editor survives rotation, fold/unfold and resize.
+    var editingSongId by rememberSaveable { mutableStateOf<Long?>(null) }
     val editing = editingSongId
     BackHandler(enabled = uiState.detailTitle != null && editing == null, onBack = viewModel::closeSearchDetail)
     BackHandler(enabled = editing != null) { editingSongId = null }

@@ -16,12 +16,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    testOptions { unitTests.all { it.useJUnitPlatform() } }
 }
 
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:data"))
     implementation(project(":core:common"))
+    // M2-A2: adaptive list-detail (R18.0a-02).
+    implementation(project(":core:ui"))
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
@@ -41,5 +44,8 @@ dependencies {
     debugImplementation(libs.compose.ui.tooling)
 
     testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
     testImplementation(libs.truth)
+    testImplementation(libs.mockk)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

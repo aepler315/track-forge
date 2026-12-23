@@ -49,7 +49,18 @@ android {
         }
     }
 
-    testOptions { unitTests.isIncludeAndroidResources = true; unitTests.all { it.useJUnitPlatform() } }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            it.useJUnitPlatform()
+            // M2-A2 (BN-416): Roborazzi records the screenshot matrix on every run; comparing
+            // against committed goldens is opt-in (-Ptrackforge.roborazzi.verify=true), because
+            // Windows-rendered goldens do not match Linux CI.
+            val verify = providers.gradleProperty("trackforge.roborazzi.verify").orNull.toBoolean()
+            it.systemProperty(if (verify) "roborazzi.test.verify" else "roborazzi.test.record", "true")
+            it.maxHeapSize = "2g"
+        }
+    }
 
     // R2.1-01 / RB-05 (BN-192): personal sideload ships one APK per release ABI, with no universal
     // APK and no x86. -Ptrackforge.universalApk=true adds a 3-ABI universal APK for local use only;
@@ -115,6 +126,9 @@ dependencies {
     implementation(project(":feature:settings"))
     implementation(project(":feature:playlists"))
     implementation(project(":feature:browse"))
+    // M2-A2: Search route module (R18.1-01) and the adaptive shell (R18.0a-02).
+    implementation(project(":feature:search"))
+    implementation(project(":core:ui"))
 
     // Compose
     implementation(platform(libs.compose.bom))
@@ -125,6 +139,9 @@ dependencies {
     implementation(libs.compose.material.icons)
     implementation(libs.compose.animation)
     implementation(libs.compose.foundation)
+    implementation(libs.compose.material3.adaptive.navigation.suite)
+    implementation(libs.compose.material3.windowsizeclass)
+    implementation(libs.material3.adaptive)
 
     // AndroidX
     implementation(libs.androidx.activity.compose)
@@ -166,6 +183,9 @@ dependencies {
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
+    // M2-A2: screenshot matrix + accessibility checks (R21.3-52, R18.9-07) and nav tests.
+    testImplementation(project(":core:testing"))
+    testImplementation(libs.androidx.navigation.testing)
 
     // Instrumented tests — re-added alongside the first real androidTest sources
     // (app/src/androidTest/.../MainActivitySmokeTest.kt). These deps were removed

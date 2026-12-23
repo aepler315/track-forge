@@ -15,7 +15,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.swipe
@@ -23,6 +25,7 @@ import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
 import com.google.common.truth.Truth.assertThat
+import dev.trackforge.player.app.nav.NOW_PLAYING_PANE_TAG
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.database.dao.FolderDao
 import dev.trackforge.player.core.database.dao.RootDao
@@ -95,6 +98,7 @@ class LibraryPlaybackFlowTest {
 
     @After
     fun tearDown(): Unit = runBlocking {
+        WindowWidth.reset()
         runCatching { clearLibrary() }
         mainFile?.delete()
         instFile?.delete()
@@ -203,12 +207,15 @@ class LibraryPlaybackFlowTest {
         // MiniPlayer.swipe: a tap with no movement expands Now Playing. The bar's
         // title area sits left of the transport icons at the same vertical center;
         // the icon is a sibling subtree, so it can't be matched as an ancestor.
-        val pauseNode = compose.onNodeWithContentDescription("Pause").fetchSemanticsNode()
-        val screenWidth = compose.onRoot().fetchSemanticsNode().boundsInRoot.width
-        compose.onRoot().performTouchInput {
-            click(Offset(screenWidth * 0.4f, pauseNode.boundsInRoot.center.y))
+        // Expanded widths (EMU-X) have no mini player: the Now Playing pane is already open.
+        if (compose.onAllNodesWithTag(NOW_PLAYING_PANE_TAG).fetchSemanticsNodes().isEmpty()) {
+            val pauseNode = compose.onNodeWithContentDescription("Pause").fetchSemanticsNode()
+            val screenWidth = compose.onRoot().fetchSemanticsNode().boundsInRoot.width
+            compose.onRoot().performTouchInput {
+                click(Offset(screenWidth * 0.4f, pauseNode.boundsInRoot.center.y))
+            }
+            waitUntilDesc("Minimize") // Now Playing header
         }
-        waitUntilDesc("Minimize") // Now Playing header
         waitUntilText("Main")
         compose.onNodeWithText("Main").assertIsSelected()
         compose.onNodeWithText("Inst").performClick()
@@ -240,6 +247,33 @@ class LibraryPlaybackFlowTest {
         // Playback survived the DSP tempo re-apply — practice chain is live end-to-end.
         val stillPlaying = compose.onAllNodesWithContentDescription("Pause").fetchSemanticsNodes()
         assertThat(stillPlaying).isNotEmpty()
+    }
+
+    /** §18.0a [R18.0a-05]: a resize keeps playback, the queue and the browse position. */
+    @Test
+    fun resize_keepsPlaybackQueueAndBrowsePosition() {
+        waitUntilText("Songs")
+        compose.onNodeWithText("Songs").performClick()
+        waitUntilText("The Black")
+        compose.onNodeWithText("The Black").performClick()
+        waitUntilDesc("Pause")
+        val controller = appGraph["PlaybackController"] as PlaybackController
+        val songId = controller.session.value.currentSong?.id
+        assertThat(songId).isNotNull()
+
+        listOf(400, 700, 1000, 400).forEach { widthDp ->
+            WindowWidth.set(widthDp)
+            compose.waitUntil(20_000) {
+                runCatching {
+                    val expanded = compose.onAllNodesWithTag(NOW_PLAYING_PANE_TAG).fetchSemanticsNodes().isNotEmpty()
+                    // The tab: the pane's "playing from" line can say Songs too.
+                    compose.onNode(hasText("Songs") and isSelectable()).assertIsSelected()
+                    expanded == (widthDp >= 840)
+                }.getOrDefault(false)
+            }
+            assertThat(controller.session.value.currentSong?.id).isEqualTo(songId)
+            assertThat(controller.session.value.isPlaying).isTrue()
+        }
     }
 
     private fun waitUntilText(text: String, timeoutMs: Long = 10_000) {

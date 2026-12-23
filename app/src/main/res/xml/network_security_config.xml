@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- §15 [R15-08] / §19.10 [R19.10-05]: all provider traffic is HTTPS; cleartext is disabled
+     app-wide, including on API 26-27 where the platform default still allowed it. Only the
+     system trust store is used (no user-added CAs). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
