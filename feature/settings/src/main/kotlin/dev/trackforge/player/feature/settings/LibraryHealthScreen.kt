@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import dev.trackforge.player.core.data.folders.MusicRoots
 import dev.trackforge.player.core.data.health.LibraryHealth
+import dev.trackforge.player.core.data.plex.PlexUris
 import dev.trackforge.player.core.model.LibraryHealthIssue
 import dev.trackforge.player.core.model.Song
 
@@ -132,18 +133,26 @@ fun LibraryHealthScreen(
                         )
                     }
                     items(uiState.accessLost, key = { "r-${it.id}" }) { root ->
+                        val onPlex = PlexUris.isPlex(root.treeUri)
                         ListItem(
                             headlineContent = { Text(MusicRoots.displayLabel(root.treeUri)) },
                             supportingContent = {
-                                Text("${MusicRoots.typeLabel(root.type)} folder - re-pick it to restore access; songs and history are kept.")
+                                val fix = if (onPlex) {
+                                    "sign in to Plex again under Settings, Library, Music folders"
+                                } else {
+                                    "re-pick it to restore access"
+                                }
+                                Text("${MusicRoots.typeLabel(root.type)} folder - $fix; songs and history are kept.")
                             },
                             trailingContent = {
-                                TextButton(
-                                    onClick = {
-                                        repickRootId = root.id
-                                        repickLauncher.launch(Uri.parse(root.treeUri))
-                                    },
-                                ) { Text("Re-pick") }
+                                if (!onPlex) {
+                                    TextButton(
+                                        onClick = {
+                                            repickRootId = root.id
+                                            repickLauncher.launch(Uri.parse(root.treeUri))
+                                        },
+                                    ) { Text("Re-pick") }
+                                }
                             },
                         )
                     }

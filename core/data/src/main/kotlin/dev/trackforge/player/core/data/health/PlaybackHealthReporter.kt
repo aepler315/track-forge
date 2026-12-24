@@ -1,5 +1,6 @@
 package dev.trackforge.player.core.data.health
 
+import dev.trackforge.player.core.data.plex.PlexUris
 import dev.trackforge.player.core.database.dao.LibraryHealthDao
 import dev.trackforge.player.core.model.HealthIssueType
 import dev.trackforge.player.core.model.LibraryHealthIssue
@@ -39,6 +40,9 @@ class LibraryHealthPlaybackReporter @Inject constructor(
     private val libraryHealthDao: LibraryHealthDao,
 ) : PlaybackHealthReporter {
     override suspend fun recordDecodeFailure(song: Song, playedUri: String) {
+        // A Plex file that would not open almost always means the server is off, not a broken
+        // file (BN-460).
+        if (PlexUris.isPlex(playedUri)) return
         libraryHealthDao.insertIfAbsent(PlaybackHealthReporter.issueFor(song, playedUri, System.currentTimeMillis()))
     }
 }

@@ -26,6 +26,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -36,6 +37,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import dev.trackforge.player.core.data.folders.MusicRoots
+import dev.trackforge.player.core.data.plex.PlexUris
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootAvailability
 import dev.trackforge.player.core.model.RootType
@@ -57,6 +60,7 @@ fun MusicRootsScreen(
     val context = LocalContext.current
     val roots by viewModel.roots.collectAsState()
     var pendingType by remember { mutableStateOf(RootType.MAIN) }
+    var showPlex by rememberSaveable { mutableStateOf(false) }
     var repickRootId by remember { mutableStateOf<Long?>(null) }
 
     // §5 R5-06: re-pick rebinds the existing root row (and its files, by relPath).
@@ -86,6 +90,11 @@ fun MusicRootsScreen(
             )
             viewModel.addRoot(uri.toString(), pendingType)
         }
+    }
+
+    if (showPlex) {
+        PlexScreen(onBack = { showPlex = false })
+        return
     }
 
     Scaffold(
@@ -128,6 +137,9 @@ fun MusicRootsScreen(
                 Button(onClick = { pickerLauncher.launch(null) }) {
                     Text("Add folder…")
                 }
+                OutlinedButton(onClick = { showPlex = true }) {
+                    Text("Add from a Plex server…")
+                }
             }
             if (roots.isEmpty()) {
                 item {
@@ -149,8 +161,12 @@ fun MusicRootsScreen(
                         onMove = { from, to -> viewModel.move(from, to) },
                         onRemove = { viewModel.removeRoot(root.id) },
                         onRepick = {
-                            repickRootId = root.id
-                            repickLauncher.launch(Uri.parse(root.treeUri))
+                            if (PlexUris.isPlex(root.treeUri)) {
+                                showPlex = true
+                            } else {
+                                repickRootId = root.id
+                                repickLauncher.launch(Uri.parse(root.treeUri))
+                            }
                         },
                     )
                 }
@@ -171,6 +187,7 @@ private fun MusicRootRow(
     onRemove: () -> Unit,
     onRepick: () -> Unit,
 ) {
+    val onPlex = PlexUris.isPlex(root.treeUri)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -193,8 +210,8 @@ private fun MusicRootRow(
                     label = {
                         Text(
                             when (root.availability) {
-                                RootAvailability.PERMISSION_LOST -> "Access lost"
-                                RootAvailability.UNMOUNTED -> "Unmounted"
+                                RootAvailability.PERMISSION_LOST -> if (onPlex) "Signed out" else "Access lost"
+                                RootAvailability.UNMOUNTED -> if (onPlex) "Server unreachable" else "Unmounted"
                                 RootAvailability.OK -> "OK"
                             },
                         )
@@ -203,11 +220,11 @@ private fun MusicRootRow(
                         labelColor = MaterialTheme.colorScheme.error,
                     ),
                 )
-                TextButton(onClick = onRepick) { Text("Re-pick") }
+                TextButton(onClick = onRepick) { Text(if (onPlex) "Plex sign-in" else "Re-pick") }
             }
         }
         Text(
-            root.treeUri,
+            MusicRoots.displayLocation(root.treeUri),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 2,
@@ -234,12 +251,15 @@ private fun MusicRootRow(
                 onCheckedChange = onEnabled,
                 modifier = Modifier.padding(start = 4.dp, end = 12.dp),
             )
-            Text("Watch", style = MaterialTheme.typography.bodyMedium)
-            Switch(
-                checked = root.watch,
-                onCheckedChange = onWatch,
-                modifier = Modifier.padding(start = 4.dp),
-            )
+            // A server folder sends no change events (BN-460).
+            if (!onPlex) {
+                Text("Watch", style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = root.watch,
+                    onCheckedChange = onWatch,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
             Spacer(modifier = Modifier.weight(1f))
             IconButton(
                 onClick = { onMove(index, index - 1) },

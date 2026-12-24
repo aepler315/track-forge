@@ -32,6 +32,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -56,6 +57,7 @@ fun SetupScreen(
     val flow by viewModel.flow.collectAsState()
     val hasMain by viewModel.hasMainRoot.collectAsState()
     val summary by viewModel.summary.collectAsState()
+    var showPlex by rememberSaveable { mutableStateOf(false) }
     var pendingType by remember { mutableStateOf(RootType.MAIN) }
     // A tree that already had a persisted grant (an existing root) keeps it when its preview is cancelled.
     var pendingWasGranted by remember { mutableStateOf(false) }
@@ -86,6 +88,10 @@ fun SetupScreen(
         cancelPending()
         viewModel.markCompleted()
         onExit()
+    }
+    if (showPlex) {
+        PlexScreen(onBack = { showPlex = false })
+        return
     }
     // System back: drop a pending pick first, otherwise leave like Skip (BN-262).
     BackHandler {
@@ -119,6 +125,7 @@ fun SetupScreen(
                     hasMain = hasMain,
                     added = flow.mainAdded,
                     onPick = { pick(RootType.MAIN) },
+                    onPlex = { showPlex = true },
                     onNext = viewModel::next,
                     onSkip = leave,
                 )
@@ -136,7 +143,7 @@ fun SetupScreen(
 }
 
 @Composable
-private fun Welcome(hasMain: Boolean, added: Int, onPick: () -> Unit, onNext: () -> Unit, onSkip: () -> Unit) {
+private fun Welcome(hasMain: Boolean, added: Int, onPick: () -> Unit, onPlex: () -> Unit, onNext: () -> Unit, onSkip: () -> Unit) {
     Text("Welcome to TrackForge", style = MaterialTheme.typography.headlineSmall)
     Text(
         "TrackForge plays music from folders you choose. Your main music folder holds your songs. " +
@@ -146,6 +153,7 @@ private fun Welcome(hasMain: Boolean, added: Int, onPick: () -> Unit, onNext: ()
     )
     Text("Step 1: pick your main music folder.", style = MaterialTheme.typography.titleMedium)
     Button(onClick = onPick) { Text(if (added > 0) "Add another main folder" else "Pick music folder") }
+    OutlinedButton(onClick = onPlex) { Text("Use a Plex server") }
     if (added > 0) Text("$added main folder(s) added. Scanning has started.", style = MaterialTheme.typography.bodySmall)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = onNext, enabled = hasMain) { Text("Continue") }

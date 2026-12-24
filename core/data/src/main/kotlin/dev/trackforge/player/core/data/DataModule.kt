@@ -15,16 +15,16 @@ import dev.trackforge.player.core.data.health.PlaybackHealthReporter
 import dev.trackforge.player.core.data.playback.ApplicationScope
 import dev.trackforge.player.core.data.playback.AudioEngine
 import dev.trackforge.player.core.data.playback.NativeAudioEngine
+import dev.trackforge.player.core.data.plex.RoutingFileTreeSource
+import dev.trackforge.player.core.data.plex.RoutingRootAccess
+import dev.trackforge.player.core.data.plex.RoutingTagExtractor
 import dev.trackforge.player.core.data.scan.FileTreeSource
-import dev.trackforge.player.core.data.scan.TagLibTagExtractor
-import dev.trackforge.player.core.data.scan.SafFileTreeSource
 import dev.trackforge.player.core.data.scan.BroadcastVolumeMountSource
 import dev.trackforge.player.core.data.scan.DefaultRootRecovery
 import dev.trackforge.player.core.data.scan.RootAccess
 import dev.trackforge.player.core.data.scan.RootRecovery
 import dev.trackforge.player.core.data.scan.VolumeMountSource
 import dev.trackforge.player.core.data.scan.RoomScanTransactionRunner
-import dev.trackforge.player.core.data.scan.SafRootAccess
 import dev.trackforge.player.core.data.scan.ScanTransactionRunner
 import dev.trackforge.player.core.data.scan.TagExtractor
 import dev.trackforge.player.core.data.search.DefaultSearchRepository
@@ -77,10 +77,10 @@ abstract class DataModule {
     abstract fun bindPracticeRepository(impl: DefaultPracticeRepository): PracticeRepository
 
     @Binds
-    abstract fun bindFileTreeSource(impl: SafFileTreeSource): FileTreeSource
+    abstract fun bindFileTreeSource(impl: RoutingFileTreeSource): FileTreeSource
 
     @Binds
-    abstract fun bindRootAccess(impl: SafRootAccess): RootAccess
+    abstract fun bindRootAccess(impl: RoutingRootAccess): RootAccess
 
     @Binds
     abstract fun bindRootRecovery(impl: DefaultRootRecovery): RootRecovery
@@ -95,7 +95,7 @@ abstract class DataModule {
     abstract fun bindScanTransactionRunner(impl: RoomScanTransactionRunner): ScanTransactionRunner
 
     @Binds
-    abstract fun bindTagExtractor(impl: TagLibTagExtractor): TagExtractor
+    abstract fun bindTagExtractor(impl: RoutingTagExtractor): TagExtractor
 
     @Binds
     abstract fun bindWaveformPregenerator(impl: DefaultWaveformPregenerator): WaveformPregenerator

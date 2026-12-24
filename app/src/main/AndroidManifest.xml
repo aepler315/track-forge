@@ -100,6 +100,12 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- BN-460: opens files of the user's Plex server as read-only descriptors, for this app only. -->
+        <provider
+            android:name="dev.trackforge.player.core.data.plex.PlexFileProvider"
+            android:authorities="${applicationId}.plexmusic"
+            android:exported="false" />
+
         <!-- External Media3/Auto controllers need to discover this service. Session
              connections are authorized in LibraryCallback.onConnect, not by a
              manifest permission that would block legitimate media controllers. -->

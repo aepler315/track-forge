@@ -118,7 +118,7 @@ fun VariantMappingScreen(
                             style = MaterialTheme.typography.titleSmall,
                         )
                         Text(
-                            row.main.treeUri,
+                            MusicRoots.displayLocation(row.main.treeUri),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

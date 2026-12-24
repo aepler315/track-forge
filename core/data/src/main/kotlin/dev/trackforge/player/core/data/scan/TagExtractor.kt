@@ -79,4 +79,10 @@ data class EmbeddedCue(
 interface TagExtractor {
     /** Returns null when the file can't be opened/decoded rather than throwing — scans should skip, not abort. */
     suspend fun extract(docUri: String): ExtractedTags?
+
+    /**
+     * [extract] for the scanner. A remote source throws [TreeQueryException] when its server went
+     * away, so the scan leaves the root alone instead of storing rows without tags (BN-460).
+     */
+    suspend fun extractForScan(docUri: String): ExtractedTags? = extract(docUri)
 }

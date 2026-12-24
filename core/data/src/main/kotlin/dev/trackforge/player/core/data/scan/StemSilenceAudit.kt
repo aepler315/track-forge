@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.trackforge.player.core.data.plex.PlexUris
 import dev.trackforge.player.core.common.SilenceMeasure
 import dev.trackforge.player.core.common.StemSilenceEstimator
 import dev.trackforge.player.core.data.playback.SilenceScanner
@@ -60,7 +61,8 @@ class StemSilenceAudit @Inject constructor(
         val maxTrimMs = maxTrimSec.coerceIn(1, 300) * 1000L
 
         val roots = rootDao.observeAll().first()
-            .filter { it.type == RootType.STEMS && it.enabled }
+            // The audit writes its log into the root, and Plex folders are read-only (BN-460).
+            .filter { it.type == RootType.STEMS && it.enabled && !PlexUris.isPlex(it.treeUri) }
         var totalEntries = 0
         var totalSavings = 0L
         var written = 0
@@ -68,7 +70,7 @@ class StemSilenceAudit @Inject constructor(
         // All stem sets are under some stems root; we rewrite the same log into each root
         // (sets without a matching tree URI still appear in every root log is wasteful).
         // Prefer one combined log per root filtered by dirDocUri tree membership.
-        val allSets = stemSetDao.getAll()
+        val allSets = stemSetDao.getAll().filterNot { PlexUris.isPlex(it.dirDocUri) }
         val allStems = stemDao.getAll()
         val bySet = allStems.groupBy { it.stemSetId }
 

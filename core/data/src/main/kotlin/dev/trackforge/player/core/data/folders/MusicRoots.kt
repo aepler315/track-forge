@@ -1,5 +1,6 @@
 package dev.trackforge.player.core.data.folders
 
+import dev.trackforge.player.core.data.plex.PlexUris
 import dev.trackforge.player.core.model.Root
 import dev.trackforge.player.core.model.RootKeys
 import dev.trackforge.player.core.model.RootType
@@ -20,12 +21,17 @@ object MusicRoots {
     /** Last path segment of a SAF tree / file URI, percent-decoded. */
     fun displayLabel(treeUri: String): String {
         if (treeUri.isBlank()) return "(unset)"
+        PlexUris.parse(treeUri)?.let { return it.path.substringAfterLast('/').ifBlank { "Plex" } }
         val decoded = runCatching {
             URLDecoder.decode(treeUri.replace("+", "%2B"), Charsets.UTF_8.name())
         }.getOrDefault(treeUri)
         val last = decoded.trimEnd('/').substringAfterLast('/').substringAfterLast(':')
         return last.ifBlank { treeUri }
     }
+
+    /** Second line of a root row: the URI, or where a Plex folder is on the server (BN-460). */
+    fun displayLocation(treeUri: String): String =
+        PlexUris.parse(treeUri)?.let { "Plex server: ${it.path}" } ?: treeUri
 
     fun reindex(roots: List<Root>): List<Root> =
         roots.mapIndexed { index, root -> root.copy(sortOrder = index) }

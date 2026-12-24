@@ -152,6 +152,12 @@ object SettingsKeys {
     /** §19.10 secrets ([R19.10-01], [R15-05]): values live in the SecretStore, never in settings. */
     const val DISCOGS_TOKEN = "meta.discogsToken"
     const val MUSIXMATCH_KEY = "meta.musixmatchKey"
+
+    /**
+     * Plex sign-in (BN-460): SecretStore only. Not a registry row, because the user never types
+     * it; see [SettingsRegistry.internalSecrets].
+     */
+    const val PLEX_SESSION = "plex.session"
     const val LEGACY_TEXT_ENCODING = "meta.legacyTextEncoding"
     const val TAG_WRITE_FORMAT = "meta.tagWriteFormat"
     const val RATING_WRITE_BACK = "meta.ratingWriteBack"

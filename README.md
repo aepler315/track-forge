@@ -22,6 +22,14 @@ Kotlin/C++ code comments cite its `§` sections throughout.
 | `:engine:audio` | C++ Oboe engine (`libtrackforge_engine.so`) + JNI surface, published to `:app` via prefab |
 | `:feature:*` | Compose screens + ViewModels per tab |
 
+## Playing from a Plex server
+
+Settings → Library → Music folders → **Add from a Plex server…** signs in to Plex and lists the
+folders of the server's music libraries; choose which are Main, Instrumentals and Stems. The
+folders must belong to a Plex *music* library, and the server's *Secure connections* setting must
+be Preferred or Required (TrackForge uses HTTPS only). Limits: BN-460 and BN-461 in
+[`docs/build-notes.md`](docs/build-notes.md).
+
 ## Building
 
 Prerequisites (see `gradle/libs.versions.toml` for pinned versions):
