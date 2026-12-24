@@ -36,7 +36,9 @@ import dev.trackforge.player.feature.queue.QueueScreen
 import dev.trackforge.player.feature.search.SearchScreen
 import dev.trackforge.player.feature.settings.SettingsScreen
 import dev.trackforge.player.feature.songs.SongsScreen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
 /**
  * Navigation operations of the shell, shared by [TrackForgeNavHost] and the Back-order tests.
@@ -57,6 +59,15 @@ class ShellNavigator(private val navController: NavHostController) {
     /** Opens a covering route (Now Playing, Queue, Settings…) above the browse context. */
     fun open(route: String) {
         navController.navigate(route) { launchSingleTop = true }
+    }
+
+    /**
+     * [open] for a coroutine that may run before the graph is set (that happens during
+     * composition) or resume off the main thread, where navigating corrupts the back stack.
+     */
+    suspend fun openWhenReady(route: String) = withContext(Dispatchers.Main.immediate) {
+        navController.currentBackStackEntryFlow.first()
+        open(route)
     }
 
     fun close() {
@@ -131,9 +142,7 @@ fun TrackForgeNavHost(
         val roots = library.observeRoots().first()
         val completed = settings.observeValue(SettingsKeys.SETUP_COMPLETED).first()
         if (SetupFlow.shouldAutoOpen(roots, completed)) {
-            // The NavHost graph is set during composition; wait for its first entry before navigating.
-            navController.currentBackStackEntryFlow.first()
-            navigator.open(SETUP_ROUTE)
+            navigator.openWhenReady(SETUP_ROUTE)
         }
     }
     val onAddMusic = { navigator.open(TopLevelDestination.MusicFolders.route) }
