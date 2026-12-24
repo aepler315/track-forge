@@ -466,7 +466,7 @@ fun VariantPill(
                             VariantMode.INST -> "Inst"
                             VariantMode.STEMS -> "Stems"
                         },
-                        style = MaterialTheme.typography.labelLarge,
+                        style = if (showIcons) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium,
                         textDecoration = if (!available && !showIcons) TextDecoration.LineThrough else null,
                         maxLines = 1,
                     )
