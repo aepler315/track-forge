@@ -223,30 +223,34 @@ class LibraryPlaybackFlowTest {
         // Engine re-prepared on the instrumental file and the transport recovered.
         waitUntilDesc("Pause")
 
-        // The toggle is below the transport on tall-art layouts; scroll it into view first.
-        compose.onNodeWithText("Show Practice Tools").performScrollTo()
-        // Click can race recomposition from the live position ticker — retry until the toggle flips.
-        var practiceOpen = false
-        repeat(3) {
-            if (practiceOpen) return@repeat
-            runCatching { compose.onNodeWithText("Show Practice Tools").performClick() }
-            practiceOpen = runCatching {
-                compose.waitUntil(6_000) {
-                    compose.onAllNodesWithText("Hide Practice Tools").fetchSemanticsNodes().isNotEmpty()
-                }
-                true
-            }.getOrDefault(false)
-        }
-        check(practiceOpen) {
-            "Practice tools did not open; tree:\n" + compose.onRoot().printToString().take(3000)
-        }
-        compose.onNodeWithTag("practice-tools").performScrollTo()
+        openPracticeTools()
         compose.onNodeWithTag("practice-tools").performScrollToNode(hasText("75%"))
         compose.onNodeWithText("75%").performClick()
         waitUntilSelected("75%")
         // Playback survived the DSP tempo re-apply — practice chain is live end-to-end.
         val stillPlaying = compose.onAllNodesWithContentDescription("Pause").fetchSemanticsNodes()
         assertThat(stillPlaying).isNotEmpty()
+    }
+
+    /** The practice button, or its menu item on screens too short for the secondary row (R18.4-11). */
+    private fun openPracticeTools() {
+        // Click can race recomposition from the live position ticker, so retry until the tools show.
+        repeat(3) {
+            runCatching {
+                if (compose.onAllNodesWithContentDescription("Show practice tools").fetchSemanticsNodes().isNotEmpty()) {
+                    compose.onNodeWithContentDescription("Show practice tools").performClick()
+                } else {
+                    compose.onNodeWithContentDescription("More options").performClick()
+                    waitUntilText("Practice tools", 3_000)
+                    compose.onNodeWithText("Practice tools").performClick()
+                }
+            }
+            val open = runCatching {
+                compose.waitUntil(6_000) { compose.onAllNodesWithTag("practice-tools").fetchSemanticsNodes().isNotEmpty() }
+            }.isSuccess
+            if (open) return
+        }
+        error("Practice tools did not open; tree:\n" + compose.onRoot().printToString().take(3000))
     }
 
     /** §18.0a [R18.0a-05]: a resize keeps playback, the queue and the browse position. */

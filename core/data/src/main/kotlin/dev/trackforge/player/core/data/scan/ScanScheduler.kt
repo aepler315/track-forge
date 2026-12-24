@@ -36,12 +36,21 @@ class ScanScheduler @Inject constructor(
 ) {
     private var pendingDebounced: Job? = null
 
-    fun scan(mode: ScanMode = ScanMode.QUICK, trigger: ScanTrigger = ScanTrigger.BACKGROUND) {
+    /**
+     * [foreground]: R5-14 keeps user quick scans in the background, where Android stops a job after
+     * ten minutes. The first scan of a remote folder reads every file over the network, so that
+     * caller asks for a foreground run (BN-462).
+     */
+    fun scan(
+        mode: ScanMode = ScanMode.QUICK,
+        trigger: ScanTrigger = ScanTrigger.BACKGROUND,
+        foreground: Boolean = trigger == ScanTrigger.USER && mode == ScanMode.FULL,
+    ) {
         val policy = when (trigger) {
             ScanTrigger.BACKGROUND -> ExistingWorkPolicy.KEEP
             ScanTrigger.USER -> ExistingWorkPolicy.APPEND_OR_REPLACE
         }
-        workManager.enqueueUniqueWork(ScanWorker.UNIQUE_WORK_NAME, policy, request(mode, trigger))
+        workManager.enqueueUniqueWork(ScanWorker.UNIQUE_WORK_NAME, policy, request(mode, trigger, foreground))
     }
 
     /**
@@ -68,13 +77,17 @@ class ScanScheduler @Inject constructor(
     companion object {
         const val DEBOUNCE_MS = 1_500L
 
-        internal fun request(mode: ScanMode, trigger: ScanTrigger): OneTimeWorkRequest =
+        internal fun request(
+            mode: ScanMode,
+            trigger: ScanTrigger,
+            foreground: Boolean = trigger == ScanTrigger.USER && mode == ScanMode.FULL,
+        ): OneTimeWorkRequest =
             OneTimeWorkRequestBuilder<ScanWorker>()
                 .setInputData(
                     workDataOf(
                         ScanWorker.KEY_MODE to mode.name,
-                        // R5-14: only user-initiated full scans run as a foreground (dataSync) worker.
-                        ScanWorker.KEY_FOREGROUND to (trigger == ScanTrigger.USER && mode == ScanMode.FULL),
+                        // R5-14: by default only user-initiated full scans run as a foreground (dataSync) worker.
+                        ScanWorker.KEY_FOREGROUND to foreground,
                     ),
                 )
                 .addTag(ScanWorker.TAG)

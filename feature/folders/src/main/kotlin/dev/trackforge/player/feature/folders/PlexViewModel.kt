@@ -171,7 +171,7 @@ class PlexViewModel internal constructor(
                 library.addRoot(restored.copy(type = type))
             }
         }
-        scanScheduler.scan(ScanMode.QUICK, ScanTrigger.USER)
+        scanScheduler.scan(ScanMode.QUICK, ScanTrigger.USER, foreground = true)
         onSaved()
     }
 

@@ -66,7 +66,7 @@ class NowPlayingSessionTickTest {
                 every { running } returns MutableStateFlow(false)
                 every { remainingMs } returns MutableStateFlow(0L)
             }
-            val np = NowPlayingViewModel(controller, projection, library, practice, wave, settings, lyrics, privacy, sleep)
+            val np = NowPlayingViewModel(controller, projection, library, practice, wave, settings, lyrics, privacy, sleep, mockk(relaxed = true))
             store.put("np", np)
             runCurrent()
             assertThat(np.uiState.value.currentSong?.title).isEqualTo("A")

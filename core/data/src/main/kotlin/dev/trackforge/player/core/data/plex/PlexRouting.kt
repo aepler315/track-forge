@@ -84,6 +84,12 @@ class RoutingTagExtractor internal constructor(
     override suspend fun extractForScan(docUri: String): ExtractedTags? =
         if (PlexUris.isPlex(docUri)) extractPlex(docUri, scanning = true) else reader.extractForScan(docUri)
 
+    /** Plex lists the duration, so matching thousands of stems opens none of them (BN-462). */
+    override suspend fun extractForVariantScan(docUri: String): ExtractedTags? {
+        if (!PlexUris.isPlex(docUri)) return reader.extractForVariantScan(docUri)
+        return plex.part(docUri)?.takeIf { it.durationMs > 0 }?.toTags() ?: extractForScan(docUri)
+    }
+
     private suspend fun extractPlex(docUri: String, scanning: Boolean): ExtractedTags? {
         val failuresBefore = plex.readFailures.get()
         val tags = reader.extract(docUri)

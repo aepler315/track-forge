@@ -85,4 +85,10 @@ interface TagExtractor {
      * away, so the scan leaves the root alone instead of storing rows without tags (BN-460).
      */
     suspend fun extractForScan(docUri: String): ExtractedTags? = extract(docUri)
+
+    /**
+     * [extractForScan] for an instrumental or stem file, of which the scan keeps little more than
+     * the duration. A remote source answers from its listing instead of opening the file (BN-462).
+     */
+    suspend fun extractForVariantScan(docUri: String): ExtractedTags? = extractForScan(docUri)
 }

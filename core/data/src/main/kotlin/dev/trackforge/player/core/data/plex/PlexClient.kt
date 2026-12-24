@@ -17,6 +17,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.decodeFromStream
 import timber.log.Timber
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
@@ -130,6 +131,7 @@ class PlexClient internal constructor(
                     album = track.parentTitle,
                     trackNo = track.index,
                     discNo = track.parentIndex,
+                    thumb = (track.thumb ?: track.parentThumb)?.takeIf { it.startsWith("/") },
                 )
             }
             start += page.metadata.size
@@ -160,6 +162,20 @@ class PlexClient internal constructor(
                 readExactly(body, length)
             }
         }
+
+    /** A cover image ([PlexPart.thumb]); null when it is larger than [MAX_IMAGE_BYTES]. */
+    suspend fun image(serverId: String, path: String): ByteArray? = onServer(serverId) { base, headers ->
+        send(PlexRequest(base + path, headers + mapOf("Accept" to "image/*"))) { _, _, body ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            while (out.size() <= MAX_IMAGE_BYTES) {
+                val n = body.read(buffer)
+                if (n < 0) return@send out.toByteArray().takeIf { it.isNotEmpty() }
+                out.write(buffer, 0, n)
+            }
+            null
+        }
+    }
 
     /** True when the server answers and still accepts the token. */
     suspend fun isReachable(serverId: String): Boolean = try {
@@ -308,6 +324,7 @@ class PlexClient internal constructor(
         private const val PLEX_TV = "https://plex.tv/api/v2"
         private const val TYPE_TRACK = 10
         private const val PAGE_SIZE = 1_000
+        private const val MAX_IMAGE_BYTES = 12 * 1024 * 1024
         private const val PROBE_TIMEOUT_MS = 3_000
         private const val UNREACHABLE_MEMORY_MS = 5_000L
         private const val REFRESH_INTERVAL_MS = 30_000L

@@ -22,6 +22,12 @@ Kotlin/C++ code comments cite its `§` sections throughout.
 | `:engine:audio` | C++ Oboe engine (`libtrackforge_engine.so`) + JNI surface, published to `:app` via prefab |
 | `:feature:*` | Compose screens + ViewModels per tab |
 
+## Getting an APK
+
+Every green build of `main` has a debug APK attached: [Actions → CI](https://github.com/aepler315/track-forge/actions/workflows/ci.yml?query=branch%3Amain),
+open the newest run, and download `TrackForge-debug-apk-…` under Artifacts. See
+[docs/ci.md](docs/ci.md) for installing one build over another.
+
 ## Playing from a Plex server
 
 Settings → Library → Music folders → **Add from a Plex server…** signs in to Plex and lists the

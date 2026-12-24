@@ -55,6 +55,14 @@ class ScanSchedulerTest {
     }
 
     @Test
+    fun `a quick scan of a remote folder can ask for the foreground`() {
+        scheduler.scan(ScanMode.QUICK, ScanTrigger.USER, foreground = true)
+        val (_, request) = captured()
+        assertThat(request.workSpec.input.getString(ScanWorker.KEY_MODE)).isEqualTo("QUICK")
+        assertThat(request.workSpec.input.getBoolean(ScanWorker.KEY_FOREGROUND, false)).isTrue()
+    }
+
+    @Test
     fun `a burst of debounced requests enqueues one scan`() {
         repeat(5) { scheduler.scanDebounced(ScanMode.FULL, ScanTrigger.USER) }
         scope.advanceTimeBy(ScanScheduler.DEBOUNCE_MS - 1)

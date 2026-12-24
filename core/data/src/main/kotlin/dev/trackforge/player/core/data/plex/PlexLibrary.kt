@@ -107,6 +107,12 @@ class PlexLibrary internal constructor(
         return client.range(ref.serverId, part, offset, length)
     }
 
+    /** The cover Plex shows for a file; null when it has none. */
+    suspend fun cover(uri: String): ByteArray? {
+        val ref = PlexUris.parse(uri) ?: return null
+        return part(uri)?.thumb?.let { client.image(ref.serverId, it) }
+    }
+
     suspend fun isReachable(uri: String): Boolean = PlexUris.parse(uri)?.let { client.isReachable(it.serverId) } ?: false
 
     private suspend fun tree(ref: PlexRef, refresh: Boolean): PlexTree = lock.withLock {

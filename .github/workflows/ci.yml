@@ -1,7 +1,7 @@
 # TrackForge CI (plan v1.1 §21.3 / §21.4, gap test-ci-and-native-harness, BN-084 / BN-161).
 # Runs on every push and pull request. Needs no secrets: debug builds plus the unsigned release
-# APKs the release native gates read (BN-250), no signing, no uploads on success (failure-only
-# reports, BN-180). Recommended required checks (a repository setting the owner applies): docs/ci.md.
+# APKs the release native gates read (BN-250), no release signing. A push to main uploads the
+# debug APK (BN-467); otherwise only failure reports are uploaded (BN-180). Recommended required checks (a repository setting the owner applies): docs/ci.md.
 name: CI
 
 on:
@@ -98,6 +98,21 @@ jobs:
       - name: Make the Gradle wrapper executable
         run: chmod +x ./gradlew
 
+      # Optional: without the secret every runner makes its own debug key, and Android then refuses
+      # to install one build over another. Only main pushes see the key (BN-467, docs/ci.md).
+      - name: Use the shared debug signing key
+        if: matrix.java == '21' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -z "$DEBUG_KEYSTORE_BASE64" ]]; then
+            echo "::notice::DEBUG_KEYSTORE_BASE64 is not set: this APK will not install over an earlier one."
+            exit 0
+          fi
+          dir="${ANDROID_USER_HOME:-$HOME/.android}"
+          mkdir -p "$dir"
+          base64 --decode <<< "$DEBUG_KEYSTORE_BASE64" > "$dir/debug.keystore"
+
       # JDK 17 also runs the native host suite through the Gradle task that `check` uses, so the
       # wiring itself is exercised in CI (required there: missing tools fail instead of skipping).
       # It also builds the unsigned release APKs and runs the release native gates (R21.3-48,
@@ -113,6 +128,20 @@ jobs:
           fi
           ./gradlew testDebugUnitTest :app:assembleDebug lintDebug "${extra[@]}" \
             -Ptrackforge.ccache=true --continue --stacktrace
+
+      # BN-467: only from a green main build. A quota or network failure of the upload shows on
+      # the step but does not turn the build red (BN-180).
+      - name: Upload the debug APK
+        if: matrix.java == '21' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: TrackForge-debug-apk-${{ github.run_number }}
+          path: |
+            app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+            app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
+          if-no-files-found: error
+          retention-days: 30
 
       - name: ccache statistics
         if: always()

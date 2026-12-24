@@ -21,7 +21,12 @@ android {
         // Robolectric Compose tests (SeekSliderTest) need the merged resources and run on
         // the JUnit vintage engine next to the Jupiter tests.
         unitTests.isIncludeAndroidResources = true
-        unitTests.all { it.useJUnitPlatform() }
+        unitTests.all {
+            it.useJUnitPlatform()
+            // Screenshots are recorded on every run, never compared (BN-416).
+            it.systemProperty("roborazzi.test.record", "true")
+            it.maxHeapSize = "2g"
+        }
     }
 }
 
@@ -51,6 +56,7 @@ dependencies {
     implementation(libs.timber)
     debugImplementation(libs.compose.ui.tooling)
 
+    testImplementation(project(":core:testing"))
     testImplementation(libs.mockk)
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.platform.launcher)

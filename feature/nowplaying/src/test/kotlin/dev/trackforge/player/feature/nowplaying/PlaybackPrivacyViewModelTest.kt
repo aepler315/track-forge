@@ -58,7 +58,7 @@ class PlaybackPrivacyViewModelTest {
                 every { running } returns MutableStateFlow(false)
                 every { remainingMs } returns MutableStateFlow(0L)
             }
-            val np=NowPlayingViewModel(controller,projection,library,practice,wave,settings,lyrics,privacy,sleep)
+            val np=NowPlayingViewModel(controller,projection,library,practice,wave,settings,lyrics,privacy,sleep, mockk(relaxed = true))
             val mini=MiniPlayerViewModel(controller,projection)
             store.put("np",np);store.put("mini",mini)
             runCurrent()

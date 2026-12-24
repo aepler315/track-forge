@@ -167,6 +167,7 @@ fun TrackForgeNavHost(
             NowPlayingQueuePane(
                 onOpenContext = navigator::go,
                 onOpenEq = { navigator.open(EQ_ROUTE) },
+                onManageFolders = { navigator.open(TopLevelDestination.MusicFolders.route) },
             )
         },
     ) {
@@ -196,6 +197,7 @@ fun TrackForgeNavHost(
                     onMinimize = navigator::close,
                     onOpenQueue = { navigator.open(TopLevelDestination.Queue.route) },
                     onOpenEq = { navigator.open(EQ_ROUTE) },
+                    onManageFolders = { navigator.open(TopLevelDestination.MusicFolders.route) },
                 )
             }
             composable(PRACTICE_ROUTE) {
@@ -205,6 +207,7 @@ fun TrackForgeNavHost(
                     openPractice = true,
                     onOpenQueue = { navigator.open(TopLevelDestination.Queue.route) },
                     onOpenEq = { navigator.open(EQ_ROUTE) },
+                    onManageFolders = { navigator.open(TopLevelDestination.MusicFolders.route) },
                 )
             }
             composable(TopLevelDestination.Settings.route) {

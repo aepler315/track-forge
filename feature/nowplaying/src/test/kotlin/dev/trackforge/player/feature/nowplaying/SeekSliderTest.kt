@@ -73,9 +73,9 @@ class SeekSliderTest {
         assertThat(seeks.single()).isIn(near(0.2f))
     }
 
-    /** Within 4 % of the track: the test's touch box and the slider's track differ by a few px. */
+    /** Within 4 % of the track, which starts and ends half a 16 dp thumb inside the 320 dp bar. */
     private fun near(fraction: Float): LongRange {
-        val ms = (fraction * durationMs).toLong()
+        val ms = ((fraction * 320 - 8) / (320 - 16) * durationMs).toLong()
         return (ms - 480L)..(ms + 480L)
     }
 

@@ -7,6 +7,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.StrictMode
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import dev.trackforge.player.core.data.art.EmbeddedArtReader
+import dev.trackforge.player.app.art.EmbeddedArtFetcher
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import dagger.hilt.android.HiltAndroidApp
@@ -34,7 +38,7 @@ import timber.log.Timber
 import javax.inject.Inject
 
 @HiltAndroidApp
-class TrackForgeApplication : Application(), Configuration.Provider {
+class TrackForgeApplication : Application(), Configuration.Provider, ImageLoaderFactory {
 
     @Inject lateinit var workerFactory: HiltWorkerFactory
 
@@ -76,6 +80,9 @@ class TrackForgeApplication : Application(), Configuration.Provider {
 
     @Inject lateinit var tagBackups: TagBackupStore
 
+    /** Lazy: covers are first needed when a song is shown. */
+    @Inject lateinit var embeddedArt: dagger.Lazy<EmbeddedArtReader>
+
     @Inject @ApplicationScope lateinit var appScope: CoroutineScope
 
     private val screenOffReceiver = object : BroadcastReceiver() {
@@ -83,6 +90,14 @@ class TrackForgeApplication : Application(), Configuration.Provider {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) privacyController.onScreenOff()
         }
     }
+
+    /** Coil's app-wide loader, which also reads covers out of audio files (§15, BN-464). */
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .components {
+            add(EmbeddedArtFetcher.Keys)
+            add(EmbeddedArtFetcher.Factory(embeddedArt))
+        }
+        .build()
 
     override fun onCreate() {
         // §21.1 [R21.1-10] / BN-210: System.loadLibrary for the engine runs on its own thread,

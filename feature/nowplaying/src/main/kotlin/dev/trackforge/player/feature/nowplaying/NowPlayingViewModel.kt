@@ -15,6 +15,9 @@ import dev.trackforge.player.core.common.ReplayGain
 import dev.trackforge.player.core.common.SongRating
 import dev.trackforge.player.core.common.SpeedTrainer
 import dev.trackforge.player.core.common.TechReadout
+import dev.trackforge.player.core.data.health.VariantCandidate
+import dev.trackforge.player.core.data.health.VariantGap
+import dev.trackforge.player.core.data.health.VariantGapFinder
 import dev.trackforge.player.core.data.playback.PlaybackContext
 import dev.trackforge.player.core.data.playback.PlaybackController
 import dev.trackforge.player.core.data.playback.PlaybackPresentation
@@ -116,6 +119,7 @@ class NowPlayingViewModel @Inject constructor(
     private val lyricsRepository: LyricsRepository,
     private val privacy: PrivacyController,
     private val sleepTimer: SleepTimerController,
+    private val variantGaps: VariantGapFinder,
 ) : ViewModel() {
 
     private val pendingLoopA = MutableStateFlow<Long?>(null)
@@ -340,6 +344,39 @@ class NowPlayingViewModel @Inject constructor(
     fun cancelSleepTimer() = sleepTimer.cancel()
     
     fun setVariantMode(mode: VariantMode) = playbackController.setVariantMode(mode)
+
+    private val _variantGap = MutableStateFlow<VariantGap?>(null)
+
+    /** Set while the user is being told why the song has no instrumental or stems (BN-465). */
+    val variantGap: StateFlow<VariantGap?> = _variantGap
+
+    fun explainVariant(mode: VariantMode) {
+        val song = uiState.value.currentSong ?: return
+        viewModelScope.launch { _variantGap.value = variantGaps.explain(song, mode) }
+    }
+
+    fun dismissVariantGap() {
+        _variantGap.value = null
+    }
+
+    /** Uses the picked file for the playing song and switches to it. */
+    fun attachVariant(candidate: VariantCandidate) {
+        val gap = _variantGap.value ?: return
+        val song = uiState.value.currentSong ?: return
+        viewModelScope.launch {
+            if (variantGaps.attach(candidate, song.id)) {
+                _variantGap.value = null
+                setVariantMode(gap.mode)
+            } else {
+                _variantGap.value = gap.copy(reason = VariantGap.Reason.FOLDER_UNAVAILABLE)
+            }
+        }
+    }
+
+    fun rescanForVariants() {
+        variantGaps.rescan()
+        _variantGap.value = _variantGap.value?.copy(reason = VariantGap.Reason.SCANNING)
+    }
 
     fun updateStemMix(stemName: String, rule: StemMixRule) {
         playbackController.updateStemMix(stemName, rule)

@@ -143,6 +143,8 @@ dependencies {
     implementation(libs.compose.material3.windowsizeclass)
     implementation(libs.material3.adaptive)
 
+    implementation(libs.coil.compose)
+
     // AndroidX
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)

@@ -5,9 +5,11 @@ import dev.trackforge.player.core.common.ArtSource
 import dev.trackforge.player.core.common.CueSheet
 import dev.trackforge.player.core.common.CueSheetParser
 import dev.trackforge.player.core.common.FolderImage
+import dev.trackforge.player.core.common.LooseVariantMatcher
 import dev.trackforge.player.core.common.StemPackDetector
 import dev.trackforge.player.core.common.VariantMatching
 import dev.trackforge.player.core.data.folders.VariantMapping
+import dev.trackforge.player.core.data.plex.PlexUris
 import dev.trackforge.player.core.data.waveform.WaveformPregenerator
 import dev.trackforge.player.core.data.search.SearchIndexMaintainer
 import dev.trackforge.player.core.database.DefaultStemRegistry
@@ -61,6 +63,9 @@ private val AUDIO_EXTENSIONS = setOf(
 
 /** SQLite's default bound-variable limit is 999; chunk IN (...) writes well below it. */
 private const val SQL_CHUNK = 500
+
+/** Pause between two early variant passes during a slow main scan (BN-462). */
+private const val EARLY_VARIANT_INTERVAL_MS = 180_000L
 
 /** §4 [R4-01] relPath form: original case, Unicode NFC, `/`-separated (walk paths already use `/`). */
 internal fun portableRelPath(relPath: String): String = Normalizer.normalize(relPath, Normalizer.Form.NFC)
@@ -148,6 +153,12 @@ private class NormKeyIndex(rows: List<SongKeyRow>) {
 
     fun firstPresent(normKey: String): SongKeyRow? = byKey[normKey]?.firstOrNull { !it.missing }
 
+    /** (normKey, id) of every present song, in one root or in all: the loose matcher's input. */
+    fun present(rootId: Long?): List<Pair<String, Long>> =
+        byId.values.filter { !it.missing && (rootId == null || it.rootId == rootId) }.map { it.normKey to it.id }
+
+    val isEmpty: Boolean get() = byId.isEmpty()
+
     fun firstInRoot(normKey: String, rootId: Long): SongKeyRow? = byKey[normKey]?.firstOrNull { it.rootId == rootId }
 }
 
@@ -175,6 +186,11 @@ private class HealthWriter(private val dao: LibraryHealthDao, existing: List<Lib
         if (present.remove(type to docUri)) dao.deleteByTypeAndDocUri(type, docUri)
     }
 
+    /** The user's Ignore decisions survive rescans, so an ignored file is not matched by guesswork. */
+    private val ignored = existing.filter { it.ignored }.mapTo(HashSet()) { it.type to it.docUri }
+
+    fun isIgnored(type: HealthIssueType, docUri: String): Boolean = (type to docUri) in ignored
+
     /** Rows of [type] under [rootId] that existed before this scan. */
     fun preexisting(type: HealthIssueType, rootId: Long): List<LibraryHealthIssue> =
         byType[type].orEmpty().filter { it.rootId == rootId }
@@ -194,6 +210,9 @@ private class ScanSession(
     var markedExcluded = 0
     var moved = 0
     val skippedRoots = LinkedHashMap<Long, RootAvailability?>()
+
+    /** BN-462: matches remote instrumentals and stems between the commits of a slow main scan. */
+    var earlyVariantPass: (suspend () -> Unit)? = null
 }
 
 /**
@@ -259,6 +278,20 @@ class FolderScanner @Inject constructor(
             roots.filter { it.type == RootType.INSTRUMENTAL } +
             roots.filter { it.type == RootType.STEMS }
         val enumeratedMain = mutableListOf<Root>()
+        // BN-462: reading the tags of a remote main library takes long, while matching a remote
+        // variant root needs only the server's listing. So those roots are also matched at the
+        // start and every few minutes, against the songs known by then; the ordinary pass at the
+        // end stays the one that reports orphans.
+        val remoteVariants = ordered.filter { it.type != RootType.MAIN && PlexUris.isPlex(it.treeUri) }
+        if (remoteVariants.isNotEmpty()) {
+            var lastPass = 0L
+            session.earlyVariantPass = pass@{
+                val now = System.nanoTime() / 1_000_000
+                if (session.index.isEmpty || (lastPass != 0L && now - lastPass < EARLY_VARIANT_INTERVAL_MS)) return@pass
+                for (root in remoteVariants) scanVariantRoot(root, session, finalPass = false) { _, _ -> }
+                lastPass = System.nanoTime() / 1_000_000
+            }
+        }
         ordered.forEachIndexed { rootIndex, root ->
             val progress: suspend (Int, Int) -> Unit = { done, total ->
                 onProgress(ScanProgress(rootIndex, ordered.size, done, total))
@@ -267,8 +300,7 @@ class FolderScanner @Inject constructor(
             try {
                 val ok = when (root.type) {
                     RootType.MAIN -> scanMainRoot(root, session, progress)
-                    RootType.INSTRUMENTAL -> scanInstrumentalRoot(root, session, progress)
-                    RootType.STEMS -> scanStemsRoot(root, session, progress)
+                    RootType.INSTRUMENTAL, RootType.STEMS -> scanVariantRoot(root, session, finalPass = true, progress)
                 }
                 if (ok && root.type == RootType.MAIN) enumeratedMain += root
             } catch (e: CancellationException) {
@@ -292,6 +324,28 @@ class FolderScanner @Inject constructor(
             moved = session.moved,
             markedExcluded = session.markedExcluded,
         )
+    }
+
+    /** [finalPass] false is a BN-462 early pass: exact matches only, no orphan reports, never fatal. */
+    private suspend fun scanVariantRoot(
+        root: Root,
+        session: ScanSession,
+        finalPass: Boolean,
+        progress: suspend (Int, Int) -> Unit,
+    ): Boolean {
+        suspend fun run() = when (root.type) {
+            RootType.STEMS -> scanStemsRoot(root, session, finalPass, progress)
+            else -> scanInstrumentalRoot(root, session, finalPass, progress)
+        }
+        if (finalPass) return run()
+        return try {
+            run()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e, "Early match of root %d failed; the pass after the main scan repeats it", root.id)
+            false
+        }
     }
 
     private suspend fun loadScanSettings() = ScanSettings(
@@ -338,6 +392,7 @@ class FolderScanner @Inject constructor(
             session.skippedRoots[root.id] = null
             return null
         }
+        session.skippedRoots.remove(root.id) // an early variant pass may have failed
         return walk
     }
 
@@ -472,6 +527,7 @@ class FolderScanner @Inject constructor(
         val state = MainRootState()
         var done = 0
         progress(0, pending.size)
+        session.earlyVariantPass?.invoke()
         for ((folderRelPath, files) in pending.groupBy { parentOf(it.node.relPath) }) {
             val tagsFor = HashMap<String, ExtractedTags?>()
             for (file in files) {
@@ -490,6 +546,7 @@ class FolderScanner @Inject constructor(
             }
             done += files.size
             progress(done, pending.size)
+            session.earlyVariantPass?.invoke()
         }
 
         if (settings.preferCueSplit) {
@@ -774,6 +831,11 @@ class FolderScanner @Inject constructor(
         return tagExtractor.extractForScan(docUri)
     }
 
+    private suspend fun extractVariantTags(docUri: String, session: ScanSession): ExtractedTags? {
+        session.tagReads++
+        return tagExtractor.extractForVariantScan(docUri)
+    }
+
     /**
      * §5 cue support (R5-34..R5-38). Sidecar `.cue` files and embedded cues (FLAC CUESHEET
      * block, then a CUESHEET tag) both become one child [Song] per TRACK with cueStartMs/
@@ -1033,6 +1095,31 @@ class FolderScanner @Inject constructor(
         return index.first(normKey)?.id ?: existingSongId?.takeIf { index.get(it) != null }
     }
 
+    /**
+     * BN-463: second chance for variant files and stem folders whose normKey equals no main's
+     * ([LooseVariantMatcher]). [files] maps docUri to normKey, of which the ones without an exact
+     * match are tried; the result maps docUri to song. A song that has an exact match, or a variant
+     * from another root ([taken]), is never offered, and neither is one that two files want.
+     */
+    private fun looseMatches(
+        files: Map<String, String>,
+        taken: Set<Long>,
+        type: HealthIssueType,
+        variantRoot: Root,
+        session: ScanSession,
+    ): Map<String, Long> {
+        val tried = files.filterKeys { !session.health.isIgnored(type, it) }
+        if (tried.isEmpty()) return emptyMap()
+        val perRoot = VariantMapping.isPerRoot(session.settings.variantMapping)
+        if (perRoot && variantRoot.mappedMainRootId == null) return emptyMap()
+        val matcher = LooseVariantMatcher(session.index.present(variantRoot.mappedMainRootId.takeIf { perRoot }))
+        val found = tried.mapNotNull { (docUri, normKey) ->
+            matcher.match(normKey)?.takeIf { it !in taken }?.let { docUri to it }
+        }
+        val claims = found.groupingBy { it.second }.eachCount()
+        return found.filter { claims[it.second] == 1 }.toMap()
+    }
+
     /** Songs only come from MAIN: hide song rows still hanging off a retyped (non-MAIN) root. */
     private suspend fun hideStraySongs(root: Root, session: ScanSession) {
         val stray = songDao.getByRootForScan(root.id).filter { !it.missing }
@@ -1045,34 +1132,48 @@ class FolderScanner @Inject constructor(
     private suspend fun scanInstrumentalRoot(
         root: Root,
         session: ScanSession,
+        finalPass: Boolean,
         progress: suspend (Int, Int) -> Unit,
     ): Boolean {
         val settings = session.settings
-        val existingVariants = variantDao.getAll().filter { it.rootId == root.id }
+        val allVariants = variantDao.getAll()
+        val existingVariants = allVariants.filter { it.rootId == root.id }
         val walk = enumerate(root, settings.filter, session, hadContent = existingVariants.isNotEmpty()) ?: return false
         hideStraySongs(root, session)
 
         val byRelPath = existingVariants.filter { it.relPath != null }.associateBy { it.relPath!! }
         val byDocUri = existingVariants.associateBy { it.docUri }
         val audioFiles = walk.files.filter { isAudioFile(it.relPath) }
+        fun existingFor(node: TreeNode) = byRelPath[portableRelPath(node.relPath)] ?: byDocUri[node.docUri]
+        val normKeys = audioFiles.associate { node ->
+            node.docUri to VariantMatching.normalizeRelPath(
+                node.relPath,
+                settings.instrumentalSuffixes,
+                stripLeadingTrackNumber = settings.lenientLeadingTrackNumbers,
+            )
+        }
+        val mainIds = HashMap<String, Long>()
+        for (node in audioFiles) {
+            resolveMainSongId(normKeys.getValue(node.docUri), root, existingFor(node)?.songId, session)?.let { mainIds[node.docUri] = it }
+        }
+        if (finalPass) {
+            val taken = mainIds.values.toHashSet()
+            allVariants.filter { it.type == VariantType.INSTRUMENTAL && it.rootId != root.id }.mapTo(taken) { it.songId }
+            mainIds += looseMatches(normKeys - mainIds.keys, taken, HealthIssueType.ORPHAN_INSTRUMENTAL, root, session)
+        }
         progress(0, audioFiles.size)
         audioFiles.chunked(64).forEachIndexed { chunkIndex, chunk ->
             val prepared = chunk.map { node ->
                 val relPath = portableRelPath(node.relPath)
-                val normKey = VariantMatching.normalizeRelPath(
-                    node.relPath,
-                    settings.instrumentalSuffixes,
-                    stripLeadingTrackNumber = settings.lenientLeadingTrackNumbers,
-                )
-                val existing = byRelPath[relPath] ?: byDocUri[node.docUri]
-                val mainId = resolveMainSongId(normKey, root, existing?.songId, session)
+                val existing = existingFor(node)
+                val mainId = mainIds[node.docUri]
                 // §5 R5-10 quick diff (BN-069): same docUri, a known duration, and — once recorded
                 // — the same (size, mtime). A pre-v11 row without a stat keeps the old rule and has
                 // its stat recorded below without a tag read.
                 val skip = mainId != null && session.mode == ScanMode.QUICK && existing != null &&
                     existing.songId == mainId && existing.docUri == node.docUri && existing.durationMs != null &&
                     existing.statUnchanged(node)
-                val tags = if (mainId == null || skip) null else extractTags(node.docUri, session)
+                val tags = if (mainId == null || skip) null else extractVariantTags(node.docUri, session)
                 InstrumentalFile(node, relPath, mainId, existing, skip, tags)
             }
             transactions.run {
@@ -1080,7 +1181,7 @@ class FolderScanner @Inject constructor(
                     val node = file.node
                     if (file.mainId == null) {
                         // §5/§6: orphans go to Library Health, never into the library.
-                        session.health.flag(HealthIssueType.ORPHAN_INSTRUMENTAL, node.docUri, node.relPath, root.id)
+                        if (finalPass) session.health.flag(HealthIssueType.ORPHAN_INSTRUMENTAL, node.docUri, node.relPath, root.id)
                         continue
                     }
                     // Matched (possibly after its main appeared on a later scan): clear any orphan flag.
@@ -1130,6 +1231,7 @@ class FolderScanner @Inject constructor(
     private suspend fun scanStemsRoot(
         root: Root,
         session: ScanSession,
+        finalPass: Boolean,
         progress: suspend (Int, Int) -> Unit,
     ): Boolean {
         val settings = session.settings
@@ -1142,6 +1244,25 @@ class FolderScanner @Inject constructor(
         val stemsBySet = stemDao.getAll().groupBy { it.stemSetId }
         val filesByDir = walk.files.filter { isAudioFile(it.relPath) }.groupBy { parentOf(it.relPath) }
         val dirs = walk.directories
+        // stripLastSegmentExtension = false: a directory has no real extension to strip (see
+        // VariantMatching.normalizeRelPath kdoc).
+        val normKeys = dirs.filter { !filesByDir[it.relPath].isNullOrEmpty() }.associate { dir ->
+            dir.docUri to VariantMatching.normalizeRelPath(
+                dir.relPath,
+                settings.stemsSuffixes,
+                stripLeadingTrackNumber = settings.lenientLeadingTrackNumbers,
+                stripLastSegmentExtension = false,
+            )
+        }
+        val mainIds = HashMap<String, Long>()
+        for ((docUri, normKey) in normKeys) {
+            resolveMainSongId(normKey, root, setsByDirDocUri[docUri]?.songId, session)?.let { mainIds[docUri] = it }
+        }
+        if (finalPass) {
+            val taken = mainIds.values.toHashSet()
+            allSets.filter { it.rootId != root.id }.mapTo(taken) { it.songId }
+            mainIds += looseMatches(normKeys - mainIds.keys, taken, HealthIssueType.ORPHAN_STEM_SET, root, session)
+        }
         progress(0, dirs.size)
 
         dirs.forEachIndexed { dirIndex, dirNode ->
@@ -1150,16 +1271,9 @@ class FolderScanner @Inject constructor(
             val stemFiles = filesByDir[dirNode.relPath].orEmpty()
             if (stemFiles.isEmpty()) return@forEachIndexed
 
-            // stripLastSegmentExtension = false: dirNode.relPath names a directory, not a file —
-            // it has no real extension to strip (see VariantMatching.normalizeRelPath kdoc).
-            val normKey = VariantMatching.normalizeRelPath(
-                dirNode.relPath,
-                settings.stemsSuffixes,
-                stripLeadingTrackNumber = settings.lenientLeadingTrackNumbers,
-                stripLastSegmentExtension = false,
-            )
-            val mainId = resolveMainSongId(normKey, root, setsByDirDocUri[dirNode.docUri]?.songId, session)
+            val mainId = mainIds[dirNode.docUri]
             if (mainId == null) {
+                if (!finalPass) return@forEachIndexed
                 transactions.run {
                     // Unmatched-stem flags only apply inside a matched set (§5).
                     for (file in stemFiles) session.health.clear(HealthIssueType.UNMATCHED_STEM_FILE, file.docUri)
@@ -1196,7 +1310,7 @@ class FolderScanner @Inject constructor(
             val durations = if (unchanged) {
                 emptyMap()
             } else {
-                winners.associate { (file, _, _) -> file.docUri to extractTags(file.docUri, session)?.durationMs }
+                winners.associate { (file, _, _) -> file.docUri to extractVariantTags(file.docUri, session)?.durationMs }
             }
 
             transactions.run {
