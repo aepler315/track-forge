@@ -469,6 +469,9 @@ fun VariantPill(
                         style = if (showIcons) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium,
                         textDecoration = if (!available && !showIcons) TextDecoration.LineThrough else null,
                         maxLines = 1,
+                        // Rather into the segment's own padding than a lost last letter.
+                        softWrap = false,
+                        overflow = TextOverflow.Visible,
                     )
                 },
             )
