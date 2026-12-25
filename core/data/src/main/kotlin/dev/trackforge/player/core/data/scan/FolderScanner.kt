@@ -49,6 +49,13 @@ import dev.trackforge.player.core.model.VariantType
 import dev.trackforge.player.core.settings.SettingsKeys
 import dev.trackforge.player.core.settings.SettingsRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.flow.first
 import timber.log.Timber
 import java.text.Normalizer
@@ -64,8 +71,9 @@ private val AUDIO_EXTENSIONS = setOf(
 /** SQLite's default bound-variable limit is 999; chunk IN (...) writes well below it. */
 private const val SQL_CHUNK = 500
 
-/** Pause between two early variant passes during a slow main scan (BN-462). */
-private const val EARLY_VARIANT_INTERVAL_MS = 180_000L
+/** BN-468: remote files read at the same time, and how many are read before they are stored. */
+private const val REMOTE_READERS = 6
+private const val REMOTE_READ_BATCH = 48
 
 /** §4 [R4-01] relPath form: original case, Unicode NFC, `/`-separated (walk paths already use `/`). */
 internal fun portableRelPath(relPath: String): String = Normalizer.normalize(relPath, Normalizer.Form.NFC)
@@ -108,7 +116,14 @@ private data class ScanSettings(
 }
 
 /** Progress of a running scan, for the worker's progress data and foreground notification. */
-data class ScanProgress(val rootIndex: Int, val rootCount: Int, val done: Int, val total: Int)
+data class ScanProgress(
+    val rootIndex: Int,
+    val rootCount: Int,
+    val done: Int,
+    val total: Int,
+    /** The songs of a remote root are in the library already; their files are now read (BN-468). */
+    val readingDetails: Boolean = false,
+)
 
 /** What one [FolderScanner.scanAll] run did — observability and test assertions. */
 data class ScanReport(
@@ -135,7 +150,12 @@ private class NormKeyIndex(rows: List<SongKeyRow>) {
         rows.forEach { put(it) }
     }
 
+    /** Moves whenever a variant could match differently than before. */
+    var revision = 0
+        private set
+
     fun put(row: SongKeyRow) {
+        if (byId[row.id] != row) revision++
         byId.put(row.id, row)?.let { old -> byKey[old.normKey]?.removeAll { it.id == row.id } }
         val list = byKey.getOrPut(row.normKey) { mutableListOf() }
         val at = list.indexOfFirst { it.id > row.id }.let { if (it < 0) list.size else it }
@@ -156,8 +176,6 @@ private class NormKeyIndex(rows: List<SongKeyRow>) {
     /** (normKey, id) of every present song, in one root or in all: the loose matcher's input. */
     fun present(rootId: Long?): List<Pair<String, Long>> =
         byId.values.filter { !it.missing && (rootId == null || it.rootId == rootId) }.map { it.normKey to it.id }
-
-    val isEmpty: Boolean get() = byId.isEmpty()
 
     fun firstInRoot(normKey: String, rootId: Long): SongKeyRow? = byKey[normKey]?.firstOrNull { it.rootId == rootId }
 }
@@ -210,9 +228,6 @@ private class ScanSession(
     var markedExcluded = 0
     var moved = 0
     val skippedRoots = LinkedHashMap<Long, RootAvailability?>()
-
-    /** BN-462: matches remote instrumentals and stems between the commits of a slow main scan. */
-    var earlyVariantPass: (suspend () -> Unit)? = null
 }
 
 /**
@@ -254,6 +269,7 @@ class FolderScanner @Inject constructor(
         mode: ScanMode = ScanMode.FULL,
         onProgress: suspend (ScanProgress) -> Unit = {},
     ): ScanReport {
+        fileTreeSource.beginScan()
         val roots = rootDao.getAllEnabled()
         // The Room onCreate callback seeds the registry fire-and-forget (DatabaseModule); a scan
         // that races ahead of it would otherwise see an empty registry and skip canonical-name
@@ -278,37 +294,53 @@ class FolderScanner @Inject constructor(
             roots.filter { it.type == RootType.INSTRUMENTAL } +
             roots.filter { it.type == RootType.STEMS }
         val enumeratedMain = mutableListOf<Root>()
-        // BN-462: reading the tags of a remote main library takes long, while matching a remote
-        // variant root needs only the server's listing. So those roots are also matched at the
-        // start and every few minutes, against the songs known by then; the ordinary pass at the
-        // end stays the one that reports orphans.
-        val remoteVariants = ordered.filter { it.type != RootType.MAIN && PlexUris.isPlex(it.treeUri) }
-        if (remoteVariants.isNotEmpty()) {
-            var lastPass = 0L
-            session.earlyVariantPass = pass@{
-                val now = System.nanoTime() / 1_000_000
-                if (session.index.isEmpty || (lastPass != 0L && now - lastPass < EARLY_VARIANT_INTERVAL_MS)) return@pass
-                for (root in remoteVariants) scanVariantRoot(root, session, finalPass = false) { _, _ -> }
-                lastPass = System.nanoTime() / 1_000_000
+        // One root's failure never aborts the others (§5 R5-05); its rows stay unchanged.
+        suspend fun guarded(root: Root, step: suspend () -> Unit) = try {
+            step()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.e(e, "Scan of root %d failed; its rows are left unchanged", root.id)
+            session.skippedRoots[root.id] = null
+        }
+        fun progressOf(root: Root, details: Boolean = false): suspend (Int, Int) -> Unit = { done, total ->
+            onProgress(ScanProgress(ordered.indexOf(root), ordered.size, done, total, details))
+        }
+        suspend fun scanVariants() = ordered.filter { it.type != RootType.MAIN }.forEach { root ->
+            guarded(root) {
+                if (root.type == RootType.STEMS) {
+                    scanStemsRoot(root, session, progressOf(root))
+                } else {
+                    scanInstrumentalRoot(root, session, progressOf(root))
+                }
             }
         }
-        ordered.forEachIndexed { rootIndex, root ->
-            val progress: suspend (Int, Int) -> Unit = { done, total ->
-                onProgress(ScanProgress(rootIndex, ordered.size, done, total))
-            }
-            // One root's failure never aborts the others (§5 R5-05); its rows stay unchanged.
-            try {
-                val ok = when (root.type) {
-                    RootType.MAIN -> scanMainRoot(root, session, progress)
-                    RootType.INSTRUMENTAL, RootType.STEMS -> scanVariantRoot(root, session, finalPass = true, progress)
+
+        // BN-468: a remote main root is stored from its listing first, then the variants are
+        // matched, and only then are its files read, which takes long.
+        val unfinished = mutableListOf<Pair<Root, suspend () -> Unit>>()
+        for (root in ordered.filter { it.type == RootType.MAIN }) {
+            guarded(root) {
+                val finish = scanMainRoot(root, session, progressOf(root), progressOf(root, details = true)) ?: return@guarded
+                if (PlexUris.isPlex(root.treeUri)) {
+                    unfinished += root to finish
+                } else {
+                    finish()
+                    enumeratedMain += root
                 }
-                if (ok && root.type == RootType.MAIN) enumeratedMain += root
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Timber.e(e, "Scan of root %d failed; its rows are left unchanged", root.id)
-                session.skippedRoots[root.id] = null
             }
+        }
+        scanVariants()
+        if (unfinished.isNotEmpty()) {
+            val matched = session.index.revision
+            for ((root, finish) in unfinished) {
+                guarded(root) {
+                    finish()
+                    enumeratedMain += root
+                }
+            }
+            // Reading added or renamed something a variant may belong to (a cue track, a new key).
+            if (session.index.revision != matched) scanVariants()
         }
 
         val playable = enumeratedMain
@@ -324,28 +356,6 @@ class FolderScanner @Inject constructor(
             moved = session.moved,
             markedExcluded = session.markedExcluded,
         )
-    }
-
-    /** [finalPass] false is a BN-462 early pass: exact matches only, no orphan reports, never fatal. */
-    private suspend fun scanVariantRoot(
-        root: Root,
-        session: ScanSession,
-        finalPass: Boolean,
-        progress: suspend (Int, Int) -> Unit,
-    ): Boolean {
-        suspend fun run() = when (root.type) {
-            RootType.STEMS -> scanStemsRoot(root, session, finalPass, progress)
-            else -> scanInstrumentalRoot(root, session, finalPass, progress)
-        }
-        if (finalPass) return run()
-        return try {
-            run()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Timber.w(e, "Early match of root %d failed; the pass after the main scan repeats it", root.id)
-            false
-        }
     }
 
     private suspend fun loadScanSettings() = ScanSettings(
@@ -392,7 +402,7 @@ class FolderScanner @Inject constructor(
             session.skippedRoots[root.id] = null
             return null
         }
-        session.skippedRoots.remove(root.id) // an early variant pass may have failed
+        session.skippedRoots.remove(root.id) // a first variant pass may have failed
         return walk
     }
 
@@ -414,17 +424,24 @@ class FolderScanner @Inject constructor(
         var existing: Song?,
         val unchanged: Boolean,
         var movedFromRelPath: String? = null,
+        /** BN-468: nothing is left to read of this remote file. */
+        var done: Boolean = false,
     )
 
+    /**
+     * Null when the root was skipped, else the rest of the scan. For a local root everything
+     * worth waiting for is in that rest; a remote one has its songs stored when this returns.
+     */
     private suspend fun scanMainRoot(
         root: Root,
         session: ScanSession,
         progress: suspend (Int, Int) -> Unit,
-    ): Boolean {
+        detailProgress: suspend (Int, Int) -> Unit,
+    ): (suspend () -> Unit)? {
         val settings = session.settings
         val existingRows = songDao.getByRootForScan(root.id)
         val walk = enumerate(root, settings.filter, session, hadContent = existingRows.any { !it.missing && !it.excluded })
-            ?: return false
+            ?: return null
 
         val byIdentity = HashMap<Pair<String, Int>, Song>()
         val byDocUri = HashMap<String, Song>()
@@ -471,8 +488,10 @@ class FolderScanner @Inject constructor(
         if (vanished.isNotEmpty()) {
             val sizes = vanished.mapTo(HashSet()) { it.fileSize }
             val fresh = pending.filter { it.existing == null && it.node.size in sizes }
+            val remote = PlexUris.isPlex(root.treeUri)
+            for (batch in fresh.chunked(if (remote) REMOTE_READ_BATCH else 1)) tagCache += readTags(batch, session)
             val freshKeys = fresh.mapNotNull { file ->
-                val tags = extractTags(file.node.docUri, session).also { tagCache[file.node.docUri] = it } ?: return@mapNotNull null
+                val tags = tagCache[file.node.docUri] ?: return@mapNotNull null
                 MovePairing.Fresh(
                     relPath = file.relPath,
                     fileSize = file.node.size,
@@ -525,30 +544,99 @@ class FolderScanner @Inject constructor(
         // R5-19: portable relPaths dropped by the minimum-duration rule in this scan.
         val durationExcluded = HashSet<String>()
         val state = MainRootState()
-        var done = 0
-        progress(0, pending.size)
-        session.earlyVariantPass?.invoke()
-        for ((folderRelPath, files) in pending.groupBy { parentOf(it.node.relPath) }) {
-            val tagsFor = HashMap<String, ExtractedTags?>()
-            for (file in files) {
-                if (file.unchanged) continue
-                val uri = file.node.docUri
-                tagsFor[uri] = if (tagCache.containsKey(uri)) tagCache[uri] else extractTags(uri, session)
-            }
+        suspend fun persist(folderRelPath: String, files: List<PendingFile>, tagsFor: Map<String, ExtractedTags?>, listed: Boolean = false) =
             transactions.run {
                 val folder = folders.getOrCreate(folderRelPath)
                 for (file in files) {
                     persistMainFile(
                         root, file, folder, folders, tagsFor[file.node.docUri], imagesByFolder, byIdentity, session,
-                        seenIds, present, durationExcluded, state,
+                        seenIds, present, durationExcluded, state, listed && !file.unchanged && file.node.docUri !in tagCache,
                     )
                 }
             }
-            done += files.size
-            progress(done, pending.size)
-            session.earlyVariantPass?.invoke()
+
+        val byFolder = pending.groupBy { parentOf(it.node.relPath) }
+        val remote = PlexUris.isPlex(root.treeUri)
+        if (remote) {
+            var done = 0
+            progress(0, pending.size)
+            for ((folderRelPath, files) in byFolder) {
+                val tagsFor = HashMap<String, ExtractedTags?>()
+                val now = files.filter { file ->
+                    val uri = file.node.docUri
+                    if (file.unchanged) return@filter true
+                    val tags = if (uri in tagCache) tagCache[uri] else if (file.existing == null) tagExtractor.extractListed(uri) else null
+                    tagsFor[uri] = tags
+                    tags != null
+                }
+                persist(folderRelPath, now, tagsFor, listed = true)
+                for (file in now) {
+                    // A new file without a row is a duplicate or too short: reading it changes nothing.
+                    file.done = file.unchanged || file.node.docUri in tagCache || present[file.relPath] == null
+                    if (!file.done) file.existing = present[file.relPath]
+                }
+                done += files.size
+                progress(done, pending.size)
+            }
         }
 
+        suspend fun readAndStore() {
+            if (remote) {
+                val todo = byFolder.values.flatten().filter { !it.done }
+                var done = 0
+                if (todo.isNotEmpty()) detailProgress(0, todo.size)
+                for (batch in todo.chunked(REMOTE_READ_BATCH)) {
+                    val tagsFor = readTags(batch, session)
+                    for ((folderRelPath, files) in batch.groupBy { parentOf(it.node.relPath) }) {
+                        // The rows are in use meanwhile: keep a rating or favorite set since.
+                        val rows = songDao.getByIds(files.mapNotNull { it.existing?.id }).associateBy { it.id }
+                        for (file in files) file.existing = file.existing?.let { rows[it.id] ?: it }
+                        persist(folderRelPath, files, tagsFor)
+                    }
+                    done += batch.size
+                    detailProgress(done, todo.size)
+                }
+                return
+            }
+            var done = 0
+            progress(0, pending.size)
+            for ((folderRelPath, files) in byFolder) {
+                val tagsFor = HashMap<String, ExtractedTags?>()
+                for (file in files) {
+                    if (file.unchanged) continue
+                    val uri = file.node.docUri
+                    tagsFor[uri] = if (tagCache.containsKey(uri)) tagCache[uri] else extractTags(uri, session)
+                }
+                persist(folderRelPath, files, tagsFor)
+                done += files.size
+                progress(done, pending.size)
+            }
+        }
+
+        return {
+            readAndStore()
+            reconcileMainRoot(
+                root, walk, audioFiles, existingRows, byIdentity, byDocUri, present, seenIds, durationExcluded, folders, session, state,
+            )
+        }
+    }
+
+    /** What follows once every file of a MAIN root is stored: cue sheets, missing files, folders. */
+    private suspend fun reconcileMainRoot(
+        root: Root,
+        walk: TreeWalk,
+        audioFiles: List<TreeNode>,
+        existingRows: List<Song>,
+        byIdentity: HashMap<Pair<String, Int>, Song>,
+        byDocUri: Map<String, Song>,
+        present: MutableMap<String, Song>,
+        seenIds: MutableSet<Long>,
+        durationExcluded: Set<String>,
+        folders: FolderCache,
+        session: ScanSession,
+        state: MainRootState,
+    ) {
+        val settings = session.settings
         if (settings.preferCueSplit) {
             resolveCueSheets(root, walk, audioFiles, byIdentity, byDocUri, present, seenIds, session, state)
         } else {
@@ -582,7 +670,20 @@ class FolderScanner @Inject constructor(
 
         pruneFolders(root, walk, folders)
         rootDao.markEnumerated(root.id, System.currentTimeMillis())
-        return true
+    }
+
+    /** Tags by docUri. Files of a Plex server mostly wait for the network, so they are read side by side. */
+    private suspend fun readTags(files: List<PendingFile>, session: ScanSession): Map<String, ExtractedTags?> {
+        session.tagReads += files.size
+        val gate = Semaphore(REMOTE_READERS)
+        return coroutineScope {
+            files.map { file ->
+                val uri = file.node.docUri
+                async(if (files.size > 1) Dispatchers.IO else EmptyCoroutineContext) {
+                    gate.withPermit { uri to tagExtractor.extractForScan(uri) }
+                }
+            }.awaitAll().toMap()
+        }
     }
 
     private suspend fun persistMainFile(
@@ -598,6 +699,8 @@ class FolderScanner @Inject constructor(
         present: MutableMap<String, Song>,
         durationExcluded: MutableSet<String>,
         state: MainRootState,
+        /** [tags] come from the server's listing: the row stays due for a real read (BN-468). */
+        listedOnly: Boolean,
     ) {
         val settings = session.settings
         val node = file.node
@@ -726,7 +829,8 @@ class FolderScanner @Inject constructor(
             addedAt = existing?.addedAt ?: System.currentTimeMillis(),
             artSource = artSource,
             fileMtime = node.mtime,
-            fileSize = node.size,
+            // 0 never equals the file's size, so a quick scan after an interruption reads this file.
+            fileSize = if (listedOnly) 0 else node.size,
             missing = false,
             rootId = root.id,
             relPath = relPath,
@@ -1132,7 +1236,6 @@ class FolderScanner @Inject constructor(
     private suspend fun scanInstrumentalRoot(
         root: Root,
         session: ScanSession,
-        finalPass: Boolean,
         progress: suspend (Int, Int) -> Unit,
     ): Boolean {
         val settings = session.settings
@@ -1156,11 +1259,9 @@ class FolderScanner @Inject constructor(
         for (node in audioFiles) {
             resolveMainSongId(normKeys.getValue(node.docUri), root, existingFor(node)?.songId, session)?.let { mainIds[node.docUri] = it }
         }
-        if (finalPass) {
-            val taken = mainIds.values.toHashSet()
-            allVariants.filter { it.type == VariantType.INSTRUMENTAL && it.rootId != root.id }.mapTo(taken) { it.songId }
-            mainIds += looseMatches(normKeys - mainIds.keys, taken, HealthIssueType.ORPHAN_INSTRUMENTAL, root, session)
-        }
+        val taken = mainIds.values.toHashSet()
+        allVariants.filter { it.type == VariantType.INSTRUMENTAL && it.rootId != root.id }.mapTo(taken) { it.songId }
+        mainIds += looseMatches(normKeys - mainIds.keys, taken, HealthIssueType.ORPHAN_INSTRUMENTAL, root, session)
         progress(0, audioFiles.size)
         audioFiles.chunked(64).forEachIndexed { chunkIndex, chunk ->
             val prepared = chunk.map { node ->
@@ -1181,7 +1282,7 @@ class FolderScanner @Inject constructor(
                     val node = file.node
                     if (file.mainId == null) {
                         // §5/§6: orphans go to Library Health, never into the library.
-                        if (finalPass) session.health.flag(HealthIssueType.ORPHAN_INSTRUMENTAL, node.docUri, node.relPath, root.id)
+                        session.health.flag(HealthIssueType.ORPHAN_INSTRUMENTAL, node.docUri, node.relPath, root.id)
                         continue
                     }
                     // Matched (possibly after its main appeared on a later scan): clear any orphan flag.
@@ -1231,7 +1332,6 @@ class FolderScanner @Inject constructor(
     private suspend fun scanStemsRoot(
         root: Root,
         session: ScanSession,
-        finalPass: Boolean,
         progress: suspend (Int, Int) -> Unit,
     ): Boolean {
         val settings = session.settings
@@ -1258,11 +1358,9 @@ class FolderScanner @Inject constructor(
         for ((docUri, normKey) in normKeys) {
             resolveMainSongId(normKey, root, setsByDirDocUri[docUri]?.songId, session)?.let { mainIds[docUri] = it }
         }
-        if (finalPass) {
-            val taken = mainIds.values.toHashSet()
-            allSets.filter { it.rootId != root.id }.mapTo(taken) { it.songId }
-            mainIds += looseMatches(normKeys - mainIds.keys, taken, HealthIssueType.ORPHAN_STEM_SET, root, session)
-        }
+        val taken = mainIds.values.toHashSet()
+        allSets.filter { it.rootId != root.id }.mapTo(taken) { it.songId }
+        mainIds += looseMatches(normKeys - mainIds.keys, taken, HealthIssueType.ORPHAN_STEM_SET, root, session)
         progress(0, dirs.size)
 
         dirs.forEachIndexed { dirIndex, dirNode ->
@@ -1273,7 +1371,6 @@ class FolderScanner @Inject constructor(
 
             val mainId = mainIds[dirNode.docUri]
             if (mainId == null) {
-                if (!finalPass) return@forEachIndexed
                 transactions.run {
                     // Unmatched-stem flags only apply inside a matched set (§5).
                     for (file in stemFiles) session.health.clear(HealthIssueType.UNMATCHED_STEM_FILE, file.docUri)

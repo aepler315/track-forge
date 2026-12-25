@@ -106,7 +106,13 @@ class ScanWorker @AssistedInject constructor(
             .setOnlyAlertOnce(true)
             .setSilent(true)
         if (progress != null && progress.total > 0) {
-            builder.setContentText("Folder ${progress.rootIndex + 1} of ${progress.rootCount}: ${progress.done} / ${progress.total} files")
+            builder.setContentText(
+                if (progress.readingDetails) {
+                    "Songs are ready to play. Reading details: ${progress.done} / ${progress.total}"
+                } else {
+                    "Folder ${progress.rootIndex + 1} of ${progress.rootCount}: ${progress.done} / ${progress.total} files"
+                },
+            )
             builder.setProgress(progress.total, progress.done, false)
         } else {
             builder.setProgress(0, 0, true)

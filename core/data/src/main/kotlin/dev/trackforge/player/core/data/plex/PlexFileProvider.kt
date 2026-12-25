@@ -55,7 +55,7 @@ class PlexFileProvider : ContentProvider() {
         try {
             return storage.openProxyFileDescriptor(
                 ParcelFileDescriptor.MODE_READ_ONLY,
-                Callback(reader, thread) { library.readFailures.incrementAndGet() },
+                Callback(reader, thread) { library.recordReadFailure(docUri) },
                 Handler(thread.looper),
             )
         } catch (e: IOException) {

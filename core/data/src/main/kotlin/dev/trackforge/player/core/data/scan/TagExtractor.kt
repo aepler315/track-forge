@@ -87,6 +87,12 @@ interface TagExtractor {
     suspend fun extractForScan(docUri: String): ExtractedTags? = extract(docUri)
 
     /**
+     * What the listing of a remote source says about a file, without opening it (BN-468). Null for
+     * local files, which are quick to read.
+     */
+    suspend fun extractListed(docUri: String): ExtractedTags? = null
+
+    /**
      * [extractForScan] for an instrumental or stem file, of which the scan keeps little more than
      * the duration. A remote source answers from its listing instead of opening the file (BN-462).
      */

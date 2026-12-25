@@ -53,6 +53,7 @@ class ScanDryRun @Inject constructor(
     suspend fun preview(treeUri: String, type: RootType): ScanDryRunPreview {
         val rules = rules()
         return try {
+            fileTreeSource.beginScan()
             val walk = fileTreeSource.walkFiltered(treeUri, rules.filter)
             val mainKeys = if (type == RootType.MAIN) {
                 emptySet()

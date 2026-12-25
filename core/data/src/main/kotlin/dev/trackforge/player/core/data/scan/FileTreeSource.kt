@@ -27,6 +27,9 @@ class TreeQueryException(
  * so scan/matching logic can be exercised with a fake tree in unit tests, without SAF or Robolectric.
  */
 interface FileTreeSource {
+    /** A scan starts: listings a remote source remembered from an earlier one are out of date (BN-468). */
+    suspend fun beginScan() = Unit
+
     /**
      * Immediate children of [treeUri] (a root's tree URI, or a child directory's document URI).
      * Throws [TreeQueryException] when the query fails (null cursor, revoked grant, provider
