@@ -70,11 +70,12 @@ internal class FakePlex(files: List<String> = emptyList()) : PlexHttp {
                 val size = minOf(PAGE, request.headers.getValue("X-Plex-Container-Size").toInt())
                 val page = tracks.withIndex().drop(start).take(size).joinToString(",") { (i, t) ->
                     val file = t.file.replace("\\", "\\\\")
-                    """{"ratingKey":"$i","title":"Plex title $i","grandparentTitle":"Plex artist","parentTitle":"Plex album","index":4,
+                    """{"ratingKey":"$i","title":"Plex title $i","grandparentTitle":"Plex artist","parentTitle":"Plex album","index":4,"parentThumb":"/library/metadata/$i/thumb/1",
                     "duration":61000,"Media":[{"id":$i,"Part":[{"id":$i,"key":"/library/parts/$i/${t.stamp}/file.flac","duration":60500,"file":"$file","size":${t.content.size}}]}]}"""
                 }
                 reply("""{"MediaContainer":{"size":1,"totalSize":${tracks.size + announcedExtra},"Metadata":[$page]}}""")
             }
+            path.endsWith("/thumb/1") -> reply(200, "cover ${path.split('/')[3]}".toByteArray())
             path.startsWith("/library/parts/") -> {
                 if (failNextRange) { failNextRange = false; throw IOException("reset") }
                 val content = tracks[path.split('/')[3].toInt()].content

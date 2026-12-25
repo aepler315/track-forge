@@ -1,5 +1,16 @@
 package dev.trackforge.player.feature.nowplaying
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.material3.Slider
@@ -29,6 +40,7 @@ import kotlin.math.max
  * The bar is always laid out left to right (§18.11 [R18.11-02]: the seekbar is exempt from RTL
  * mirroring). That also keeps the Slider's drags and this tap path on the same axis (BN-286).
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SeekSlider(
     positionMs: Long,
@@ -43,13 +55,30 @@ internal fun SeekSlider(
             value = positionMs.coerceIn(0L, duration).toFloat(),
             onValueChange = { onSeek(it.toLong()) },
             valueRange = 0f..duration.toFloat(),
-            modifier = modifier.seekOnTap(duration) { currentOnSeek(it) },
+            thumb = {
+                Box(Modifier.size(SeekThumbWidth).background(MaterialTheme.colorScheme.primary, CircleShape))
+            },
+            track = { state ->
+                SliderDefaults.Track(
+                    sliderState = state,
+                    modifier = Modifier.height(4.dp),
+                    drawStopIndicator = null,
+                    thumbTrackGapSize = 0.dp,
+                    trackInsideCornerSize = 0.dp,
+                )
+            },
+            modifier = modifier
+                .seekOnTap(duration) { currentOnSeek(it) }
+                .semantics {
+                    contentDescription = "Position"
+                    stateDescription = "${formatMs(positionMs)} of ${formatMs(durationMs)}"
+                },
         )
     }
 }
 
-/** Material3's slider thumb (handle) width; the track runs between its two half-widths. */
-internal val SeekThumbWidth = 4.dp
+/** The thumb's width; the track runs between its two half-widths. */
+internal val SeekThumbWidth = 16.dp
 
 /** The position for a tap at [x] on a slider [width] px wide whose thumb is [thumbPx] wide. */
 internal fun seekMsForTap(x: Float, width: Float, thumbPx: Float, durationMs: Long): Long {

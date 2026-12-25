@@ -3,6 +3,8 @@ package dev.trackforge.player.core.data.plex
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
+import dev.trackforge.player.core.data.art.EmbeddedArt
+import dev.trackforge.player.core.data.art.SongArt
 import dev.trackforge.player.core.data.browse.SongDelete
 import dev.trackforge.player.core.data.folders.MusicRoots
 import dev.trackforge.player.core.data.scan.CountingTagExtractor
@@ -147,6 +149,69 @@ class PlexScanRoomTest {
         assertThat(intro.title).isEqualTo("Plex title 0")
         assertThat(intro.artist).isEqualTo("Plex artist")
         assertThat(intro.durationMs).isEqualTo(60_500)
+    }
+
+    /** Calls [onRead] before each tag read of a main file. */
+    private inner class WatchingReader(val onRead: suspend () -> Unit) : TagExtractor {
+        private val inner = CountingTagExtractor()
+        val read = mutableListOf<String>()
+        override suspend fun extract(docUri: String): ExtractedTags? {
+            read += PlexUris.parse(docUri)!!.path
+            onRead()
+            return inner.extract(docUri)
+        }
+    }
+
+    @Test
+    fun `instrumentals and stems are matched from the listing, before slow main reads`() = runBlocking<Unit> {
+        // The state an interrupted first scan leaves: songs are there, their variants are not.
+        scanner().scanAll(ScanMode.QUICK)
+        listOf("variants", "stems", "stem_sets").forEach { db.openHelper.writableDatabase.execSQL("DELETE FROM $it") }
+        plex.tracks = plex.tracks.map { if (it.file == song) it.copy(stamp = it.stamp + 60) else it }
+
+        val seen = mutableListOf<Pair<Int, Int>>()
+        val reader = WatchingReader { seen += db.variantDao().getAll().size to db.stemSetDao().getAll().size }
+        scanner(reader).scanAll(ScanMode.QUICK)
+        assertThat(seen).containsExactly(1 to 1)
+        // Only the changed main file was opened, no stem and no instrumental.
+        assertThat(reader.read).containsExactly("D:/Music/Artists/Muse/Absolution/01 Intro.flac")
+        assertThat(db.variantDao().getAll().single().durationMs).isEqualTo(60_500)
+        assertThat(db.libraryHealthDao().getAll()).isEmpty()
+    }
+
+    @Test
+    fun `differently named instrumentals and stems still find their song`() = runBlocking<Unit> {
+        plex.tracks = plex.tracks.filter { "Artists" in it.file } + listOf(
+            "D:\\Music\\Instrumentals\\Muse\\Hysteria [Instrumental].flac",
+            "D:\\Music\\Instrumentals\\Muse\\Absolution\\Unknown Song.flac",
+            "D:\\Music\\Stems\\Muse\\Absolution\\Hysteria\\drums.flac",
+            "D:\\Music\\Stems\\Muse\\Absolution\\Hysteria\\bass.flac",
+        ).map { FakePlex.Track(it, it.toByteArray()) }
+        repeat(2) { // the second scan keeps the match
+            scanner().scanAll(ScanMode.QUICK)
+            val hysteria = songs().single { it.relPath == "Muse/Absolution/02 Hysteria.flac" }
+            assertThat(db.variantDao().getAll().single().songId).isEqualTo(hysteria.id)
+            assertThat(db.stemSetDao().getAll().single().songId).isEqualTo(hysteria.id)
+            assertThat(db.libraryHealthDao().getAll().map { it.relPath }).containsExactly("Muse/Absolution/Unknown Song.flac")
+        }
+    }
+
+    @Test
+    fun `an exact match beats a similar name in the same folder`() = runBlocking<Unit> {
+        val similar = "D:\\Music\\Instrumentals\\Muse\\Absolution\\Hysteria - Instrumental.flac"
+        plex.tracks = plex.tracks + FakePlex.Track(similar, similar.toByteArray())
+        scanner().scanAll(ScanMode.QUICK)
+        assertThat(db.variantDao().getAll().single().relPath).isEqualTo("Muse/Absolution/02 Hysteria (Instrumental).flac")
+        assertThat(db.libraryHealthDao().getAll().map { it.relPath }).containsExactly("Muse/Absolution/Hysteria - Instrumental.flac")
+    }
+
+    @Test
+    fun `the cover comes from the server, with the token in a header only`() = runBlocking<Unit> {
+        scanner().scanAll(ScanMode.QUICK)
+        val hysteria = songs().single { it.relPath == "Muse/Absolution/02 Hysteria.flac" }
+        assertThat(fx.library.cover(hysteria.docUri)!!.decodeToString()).isEqualTo("cover 1")
+        assertThat(plex.requests.last().url).doesNotContain(plex.serverToken)
+        assertThat(SongArt.model(hysteria)).isEqualTo(EmbeddedArt(hysteria.docUri, hysteria.fileMtime))
     }
 
     @Test

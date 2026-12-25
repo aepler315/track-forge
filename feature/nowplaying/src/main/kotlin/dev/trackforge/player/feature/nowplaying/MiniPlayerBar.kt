@@ -36,7 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
-import dev.trackforge.player.core.common.ArtSource
+import dev.trackforge.player.core.data.art.SongArt
 import dev.trackforge.player.core.common.MiniPlayer
 
 /** Persistent mini-player above the tab bar (§18.6). */
@@ -52,7 +52,7 @@ fun MiniPlayerBar(
     MiniPlayerBarContent(
         title = song.title ?: song.fileName,
         artist = song.artist ?: "Unknown artist",
-        artModel = ArtSource.coilModel(song.artSource),
+        artModel = SongArt.model(song),
         isPlaying = uiState.isPlaying,
         progress = MiniPlayer.progress(uiState.positionMs, uiState.durationMs),
         badge = MiniPlayer.badge(uiState.variantMode.name, uiState.stemsAltered),
@@ -68,7 +68,7 @@ fun MiniPlayerBar(
 internal fun MiniPlayerBarContent(
     title: String,
     artist: String,
-    artModel: String?,
+    artModel: Any?,
     isPlaying: Boolean,
     progress: Float,
     badge: String?,

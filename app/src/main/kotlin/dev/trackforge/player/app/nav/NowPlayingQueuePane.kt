@@ -31,6 +31,7 @@ import dev.trackforge.player.feature.queue.QueueScreen
 fun NowPlayingQueuePane(
     onOpenContext: (String) -> Unit,
     onOpenEq: () -> Unit,
+    onManageFolders: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     // The status-bar padding here also consumes it for the screens below, so their own top bars
@@ -44,6 +45,7 @@ fun NowPlayingQueuePane(
                     showMinimize = false,
                     onOpenQueue = { tab = 1 },
                     onOpenEq = onOpenEq,
+                    onManageFolders = onManageFolders,
                 )
             } else {
                 QueueScreen(onBack = { tab = 0 })

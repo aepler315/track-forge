@@ -1,11 +1,25 @@
 # Continuous integration
 
 `.github/workflows/ci.yml` runs on every push, pull request and manual dispatch. It needs no
-secrets: it builds debug plus the unsigned release APKs that the release native gates read,
-signs nothing and uploads only test, lint and native-gate reports as workflow artifacts (kept for
-14 days), and only from a failed Gradle job; a failed upload never fails the job. The Gradle daemon runs on JDK 21 of any vendor, so each Gradle job installs Temurin 21
+secrets: it builds debug plus the unsigned release APKs that the release native gates read and
+signs no release. A green build of `main` uploads the debug APKs (see below); a failed Gradle job
+uploads its test, lint and native-gate reports (kept for 14 days). A failed upload never fails the
+job. The Gradle daemon runs on JDK 21 of any vendor, so each Gradle job installs Temurin 21
 next to its matrix JDK. History and deviations: BN-084, BN-160, BN-161, BN-180 in
 `docs/build-notes.md`.
+
+## Debug APK of every `main` build (BN-467)
+
+Open the run under Actions → CI → the push to `main` and download `TrackForge-debug-apk-<run>`
+(sign-in to GitHub needed; the repository is public, so anyone signed in can). The zip holds
+`app-arm64-v8a-debug.apk` for almost every phone and `app-armeabi-v7a-debug.apk` for old 32-bit
+ones, and is kept for 30 days.
+
+Android installs one build over another only when both have the same signing key. Set the
+repository secret `DEBUG_KEYSTORE_BASE64` to the base64 of a debug keystore (store and key password
+`android`, alias `androiddebugkey`) and every APK uses it. Without the secret each run signs with a
+new key, so the previous build has to be uninstalled first. Never commit the keystore: the
+repository is public.
 
 ## Jobs
 

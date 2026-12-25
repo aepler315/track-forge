@@ -103,7 +103,7 @@ class PlexViewModelTest {
         assertThat(saved).isTrue()
         assertThat(roots.value.map { it.type }).containsExactly(RootType.MAIN, RootType.INSTRUMENTAL, RootType.STEMS).inOrder()
         assertThat(roots.value.map { it.sortOrder }).containsExactly(0, 1, 2).inOrder()
-        verify(exactly = 1) { scheduler.scan(ScanMode.QUICK, ScanTrigger.USER) }
+        verify(exactly = 1) { scheduler.scan(ScanMode.QUICK, ScanTrigger.USER, foreground = true) }
     }
 
     @Test

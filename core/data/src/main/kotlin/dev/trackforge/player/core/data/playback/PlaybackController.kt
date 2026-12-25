@@ -975,6 +975,12 @@ class PlaybackController @Inject constructor(
             if (skipMissingVariantIfNeeded(current)) return@launch
             if (!swapOrPrepareVariant(current, session.value.positionMs, mode)) {
                 queueRepository.setVariantMode(previous)
+                val what = when (mode) {
+                    VariantMode.MAIN -> "main version"
+                    VariantMode.INST -> "instrumental"
+                    VariantMode.STEMS -> "stems"
+                }
+                _notices.tryEmit("Could not open the $what of this song.")
             }
         }
     }
