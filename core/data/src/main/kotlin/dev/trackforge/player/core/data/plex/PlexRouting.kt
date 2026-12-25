@@ -25,6 +25,11 @@ class RoutingFileTreeSource internal constructor(
     @Inject
     constructor(local: SafFileTreeSource, plex: PlexLibrary) : this(local as FileTreeSource, plex)
 
+    override suspend fun beginScan() {
+        plex.beginScan()
+        local.beginScan()
+    }
+
     override suspend fun listChildren(treeUri: String): List<FileTreeEntry> =
         if (PlexUris.isPlex(treeUri)) plex.listChildren(treeUri) else local.listChildren(treeUri)
 
@@ -84,16 +89,19 @@ class RoutingTagExtractor internal constructor(
     override suspend fun extractForScan(docUri: String): ExtractedTags? =
         if (PlexUris.isPlex(docUri)) extractPlex(docUri, scanning = true) else reader.extractForScan(docUri)
 
+    override suspend fun extractListed(docUri: String): ExtractedTags? =
+        if (PlexUris.isPlex(docUri)) plex.part(docUri)?.takeIf { it.durationMs > 0 }?.toTags() else null
+
     /** Plex lists the duration, so matching thousands of stems opens none of them (BN-462). */
     override suspend fun extractForVariantScan(docUri: String): ExtractedTags? {
         if (!PlexUris.isPlex(docUri)) return reader.extractForVariantScan(docUri)
-        return plex.part(docUri)?.takeIf { it.durationMs > 0 }?.toTags() ?: extractForScan(docUri)
+        return extractListed(docUri) ?: extractForScan(docUri)
     }
 
     private suspend fun extractPlex(docUri: String, scanning: Boolean): ExtractedTags? {
-        val failuresBefore = plex.readFailures.get()
+        val failuresBefore = plex.readFailures(docUri)
         val tags = reader.extract(docUri)
-        val complete = plex.readFailures.get() == failuresBefore
+        val complete = plex.readFailures(docUri) == failuresBefore
         if (tags != null && complete && tags.durationMs > 0) return tags
         // The server going away mid-scan must stop the scan of this root: writing rows without
         // tags would look like finished work to the next quick scan ([R5-10], [R5-17]).
@@ -106,9 +114,9 @@ class RoutingTagExtractor internal constructor(
     }
 
     private fun PlexPart.toTags() = ExtractedTags(
-        title = title, artist = artist, albumArtist = null, album = album,
+        title = title, artist = artist, albumArtist = albumArtist, album = album,
         trackNo = trackNo, trackTotal = null, discNo = discNo, year = null,
         genre = null, composer = null, comment = null, durationMs = durationMs,
-        codec = null, sampleRate = null, bitrate = null, channels = null,
+        codec = null, sampleRate = null, bitrate = null, channels = null, hasEmbeddedArt = thumb != null,
     )
 }

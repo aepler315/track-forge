@@ -25,6 +25,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.File
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * BN-460: the Artists, Instrumentals and Stems folders of one Plex library on a Windows PC scan
@@ -131,15 +135,72 @@ class PlexScanRoomTest {
     private inner class FailingReader(val serverGoesDown: Boolean) : TagExtractor {
         override suspend fun extract(docUri: String): ExtractedTags? {
             if (serverGoesDown) plex.serverUp = false
-            fx.library.readFailures.incrementAndGet()
+            fx.library.recordReadFailure(docUri)
             return null
         }
     }
 
     @Test
-    fun `the server vanishing mid-scan stores no untagged rows`() = runBlocking<Unit> {
-        scanner(FailingReader(serverGoesDown = true)).scanAll(ScanMode.QUICK)
-        assertThat(songs()).isEmpty()
+    fun `the server vanishing mid-scan keeps the listed songs and reads them next time`() = runBlocking<Unit> {
+        val report = scanner(FailingReader(serverGoesDown = true)).scanAll(ScanMode.QUICK)
+        assertThat(report.skippedRoots.keys).containsExactly(1L)
+        assertThat(songs().map { it.title }).containsExactly("Plex title 0", "Plex title 1")
+        assertThat(db.variantDao().getAll()).hasSize(1)
+        plex.serverUp = true
+        fx.now += 60_000
+        val reader = CountingTagExtractor()
+        assertThat(scanner(reader).scanAll(ScanMode.QUICK).tagReads).isEqualTo(2)
+        assertThat(songs().map { it.title }).doesNotContain("Plex title 0")
+        assertThat(scanner().scanAll(ScanMode.QUICK).tagReads).isEqualTo(0)
+    }
+
+    @Test
+    fun `songs, instrumentals and stems are there before the first file is read`() = runBlocking<Unit> {
+        val seen = Collections.synchronizedList(mutableListOf<List<Any?>>())
+        val reader = WatchingReader {
+            seen += listOf(songs().map { it.title }.sortedBy { it }, db.variantDao().getAll().size, db.stemSetDao().getAll().size)
+            // Set while the files are being read, so it must survive the row being rewritten.
+            songs().forEach { db.songDao().setFavorite(it.id, true) }
+        }
+        val listings = { plex.requests.count { "all?type=10" in it.url && it.headers["X-Plex-Container-Start"] == "0" } }
+        val before = listings()
+        val details = mutableListOf<Boolean>()
+        scanner(reader).scanAll(ScanMode.QUICK) { details += it.readingDetails }
+        assertThat(seen.toSet()).containsExactly(listOf(listOf("Plex title 0", "Plex title 1"), 1, 1))
+        assertThat(reader.read).hasSize(2)
+        assertThat(listings() - before).isEqualTo(1)
+        assertThat(details.first()).isFalse()
+        assertThat(details.last()).isTrue()
+        assertThat(songs().none { it.title.orEmpty().startsWith("Plex") }).isTrue()
+        assertThat(songs().all { it.favorite && it.fileSize > 0 }).isTrue()
+    }
+
+    @Test
+    fun `several files are read at the same time, but not all of them`() = runBlocking<Unit> {
+        plex.tracks = List(20) { "D:\\Music\\Artists\\Muse\\Showbiz\\Song $it.flac" }.map { FakePlex.Track(it, it.toByteArray()) }
+        val running = AtomicInteger()
+        val most = AtomicInteger()
+        val six = CountDownLatch(6)
+        val reader = WatchingReader {
+            most.accumulateAndGet(running.incrementAndGet(), ::maxOf)
+            six.countDown()
+            six.await(5, TimeUnit.SECONDS)
+            running.decrementAndGet()
+        }
+        assertThat(scanner(reader).scanAll(ScanMode.QUICK).tagReads).isEqualTo(20)
+        assertThat(most.get()).isEqualTo(6)
+        assertThat(songs()).hasSize(20)
+    }
+
+    @Test
+    fun `a duplicate song is not opened again on every scan`() = runBlocking<Unit> {
+        plex.tracks = plex.tracks + FakePlex.Track("D:\\Music\\Artists\\Muse\\Absolution\\01 Intro.mp3", byteArrayOf(1))
+        val reader = CountingTagExtractor()
+        repeat(2) {
+            scanner(reader).scanAll(ScanMode.QUICK)
+            assertThat(reader.reads).hasSize(2)
+        }
+        assertThat(songs()).hasSize(2)
     }
 
     @Test
@@ -154,7 +215,7 @@ class PlexScanRoomTest {
     /** Calls [onRead] before each tag read of a main file. */
     private inner class WatchingReader(val onRead: suspend () -> Unit) : TagExtractor {
         private val inner = CountingTagExtractor()
-        val read = mutableListOf<String>()
+        val read: MutableList<String> = Collections.synchronizedList(mutableListOf())
         override suspend fun extract(docUri: String): ExtractedTags? {
             read += PlexUris.parse(docUri)!!.path
             onRead()

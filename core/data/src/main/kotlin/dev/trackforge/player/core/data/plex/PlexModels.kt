@@ -57,6 +57,7 @@ data class PlexPart(
     @SerialName("c") val discNo: Int? = null,
     /** Cover image path on the server: the track's own, else the album's. */
     @SerialName("i") val thumb: String? = null,
+    @SerialName("g") val albumArtist: String? = null,
 ) {
     /** The part key's change stamp (epoch seconds); it moves when the file does. 0 when absent. */
     val mtime: Long

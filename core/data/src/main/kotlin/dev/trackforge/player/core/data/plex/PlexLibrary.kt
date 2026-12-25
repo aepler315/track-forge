@@ -15,7 +15,7 @@ import kotlinx.serialization.json.encodeToStream
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -65,14 +65,26 @@ class PlexLibrary internal constructor(
     private val lock = Mutex()
     private val trees = HashMap<String, PlexTree>()
 
-    /** Range reads that failed for good since process start (see `RoutingTagExtractor`). */
-    val readFailures = AtomicLong()
+    /** When each library was last listed (`nanoTime`), as far as it counts for the running scan. */
+    private val listedAt = HashMap<String, Long>()
+    private val failures = ConcurrentHashMap<String, Int>()
 
-    /** Children of a tree or folder URI. Listing the tree itself first re-reads the library. */
+    /** A range read of the file failed for good. */
+    fun recordReadFailure(uri: String) {
+        failures.merge(uri, 1, Int::plus)
+    }
+
+    /** Failed reads of the file since process start; files are read in parallel (`RoutingTagExtractor`). */
+    fun readFailures(uri: String): Int = failures[uri] ?: 0
+
+    /** The next listing of each library is a new one; the scan's other folders in it then share it. */
+    suspend fun beginScan() = lock.withLock { listedAt.clear() }
+
+    /** Children of a tree or folder URI. The tree itself is listed anew unless this scan just did. */
     suspend fun listChildren(uri: String): List<FileTreeEntry> {
         val ref = PlexUris.parse(uri) ?: throw TreeQueryException(TreeQueryException.Kind.UNAVAILABLE, "Not a Plex folder")
         val tree = try {
-            tree(ref, refresh = ref.isTree)
+            tree(ref, refresh = ref.isTree, reuse = true)
         } catch (e: PlexException) {
             val kind = when (e.kind) {
                 PlexException.Kind.UNAUTHORIZED -> TreeQueryException.Kind.PERMISSION_LOST
@@ -115,15 +127,19 @@ class PlexLibrary internal constructor(
 
     suspend fun isReachable(uri: String): Boolean = PlexUris.parse(uri)?.let { client.isReachable(it.serverId) } ?: false
 
-    private suspend fun tree(ref: PlexRef, refresh: Boolean): PlexTree = lock.withLock {
+    private suspend fun tree(ref: PlexRef, refresh: Boolean, reuse: Boolean = false): PlexTree = lock.withLock {
         val key = "${ref.serverId}.${ref.sectionId}"
-        if (!refresh) {
+        val fresh = reuse && listedAt[key]?.let { System.nanoTime() - it < REUSE_NANOS } == true
+        if (!refresh || fresh) {
             trees[key]?.let { return@withLock it }
             load(key)?.let { parts -> return@withLock PlexTree(parts).also { trees[key] = it } }
         }
         val parts = client.parts(ref.serverId, ref.sectionId)
         save(key, parts)
-        withContext(Dispatchers.Default) { PlexTree(parts) }.also { trees[key] = it }
+        withContext(Dispatchers.Default) { PlexTree(parts) }.also {
+            trees[key] = it
+            listedAt[key] = System.nanoTime()
+        }
     }
 
     private fun fileFor(key: String) = File(dir(), key.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".json")
@@ -150,6 +166,7 @@ class PlexLibrary internal constructor(
     }
 
     private companion object {
+        const val REUSE_NANOS = 15 * 60 * 1_000_000_000L
         val PARTS = ListSerializer(PlexPart.serializer())
     }
 }

@@ -36,7 +36,7 @@ internal class CountingTagExtractor(
     private val byDocUri: Map<String, ExtractedTags?> = emptyMap(),
     private val default: ExtractedTags? = tags(),
 ) : TagExtractor {
-    val reads = mutableListOf<String>()
+    val reads: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
     override suspend fun extract(docUri: String): ExtractedTags? {
         reads += docUri
         return if (byDocUri.containsKey(docUri)) byDocUri[docUri] else default

@@ -9,7 +9,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -105,43 +107,61 @@ class PlexClient internal constructor(
      * Every audio file of a music library. All or nothing: a listing that ends short of the
      * announced total throws, because a missing entry would read as a deleted file ([R5-17]).
      */
-    suspend fun parts(serverId: String, sectionId: String): List<PlexPart> {
+    suspend fun parts(serverId: String, sectionId: String): List<PlexPart> = coroutineScope {
+        val first = page(serverId, sectionId, 0, PAGE_SIZE)
+        val total = first.totalSize ?: first.metadata.size
+        val step = first.metadata.size
+        if (step == 0 && total > 0) throw endedShort(0, total)
+        // The rest a few pages at a time: a big library is many slow pages (BN-468).
+        val gate = Semaphore(PARALLEL_PAGES)
+        val rest = if (step == 0) emptyList() else (step until total step step).map { from ->
+            async { gate.withPermit { tracks(serverId, sectionId, from, minOf(from + step, total), total) } }
+        }.awaitAll()
         val parts = LinkedHashMap<String, PlexPart>()
-        var start = 0
-        while (true) {
-            val page = onServer(serverId) { base, headers ->
-                json(
-                    PlexRequest(
-                        "$base/library/sections/$sectionId/all?type=$TYPE_TRACK",
-                        headers + mapOf("X-Plex-Container-Start" to "$start", "X-Plex-Container-Size" to "$PAGE_SIZE"),
-                    ),
-                    WireEnvelope.serializer(),
-                ).container
-            }
-            for (track in page.metadata) for (part in track.media.flatMap { it.parts }) {
-                if (part.file.isBlank() || !part.key.startsWith("/")) continue
-                val path = PlexUris.normalizePath(part.file)
-                parts[path] = PlexPart(
-                    path = path,
-                    key = part.key,
-                    size = part.size,
-                    durationMs = part.duration.takeIf { it > 0 } ?: track.duration,
-                    title = track.title,
-                    artist = track.originalTitle ?: track.grandparentTitle,
-                    album = track.parentTitle,
-                    trackNo = track.index,
-                    discNo = track.parentIndex,
-                    thumb = (track.thumb ?: track.parentThumb)?.takeIf { it.startsWith("/") },
-                )
-            }
-            start += page.metadata.size
-            val total = page.totalSize ?: start
-            if (start >= total) return parts.values.toList()
-            if (page.metadata.isEmpty()) {
-                throw PlexException(PlexException.Kind.SERVER_ERROR, "Library listing stopped at $start of $total tracks")
-            }
+        for (track in first.metadata + rest.flatten()) for (part in track.media.flatMap { it.parts }) {
+            if (part.file.isBlank() || !part.key.startsWith("/")) continue
+            val path = PlexUris.normalizePath(part.file)
+            parts[path] = PlexPart(
+                path = path,
+                key = part.key,
+                size = part.size,
+                durationMs = part.duration.takeIf { it > 0 } ?: track.duration,
+                title = track.title,
+                artist = track.originalTitle ?: track.grandparentTitle,
+                album = track.parentTitle,
+                trackNo = track.index,
+                discNo = track.parentIndex,
+                thumb = (track.thumb ?: track.parentThumb)?.takeIf { it.startsWith("/") },
+                albumArtist = track.grandparentTitle,
+            )
         }
+        parts.values.toList()
     }
+
+    /** Tracks [from] until [to]; a server may answer with fewer per page than it was asked for. */
+    private suspend fun tracks(serverId: String, sectionId: String, from: Int, to: Int, total: Int): List<WireTrack> {
+        val tracks = ArrayList<WireTrack>(to - from)
+        while (from + tracks.size < to) {
+            val page = page(serverId, sectionId, from + tracks.size, to - from - tracks.size).metadata
+            if (page.isEmpty()) throw endedShort(from + tracks.size, total)
+            tracks += page
+        }
+        return tracks
+    }
+
+    private fun endedShort(at: Int, total: Int) =
+        PlexException(PlexException.Kind.SERVER_ERROR, "Library listing stopped at $at of $total tracks")
+
+    private suspend fun page(serverId: String, sectionId: String, start: Int, size: Int): WireContainer =
+        onServer(serverId) { base, headers ->
+            json(
+                PlexRequest(
+                    "$base/library/sections/$sectionId/all?type=$TYPE_TRACK",
+                    headers + mapOf("X-Plex-Container-Start" to "$start", "X-Plex-Container-Size" to "$size"),
+                ),
+                WireEnvelope.serializer(),
+            ).container
+        }
 
     /** Exactly [length] bytes of the original file from [offset]. */
     suspend fun range(serverId: String, part: PlexPart, offset: Long, length: Int): ByteArray =
@@ -324,6 +344,7 @@ class PlexClient internal constructor(
         private const val PLEX_TV = "https://plex.tv/api/v2"
         private const val TYPE_TRACK = 10
         private const val PAGE_SIZE = 1_000
+        private const val PARALLEL_PAGES = 3
         private const val MAX_IMAGE_BYTES = 12 * 1024 * 1024
         private const val PROBE_TIMEOUT_MS = 3_000
         private const val UNREACHABLE_MEMORY_MS = 5_000L
